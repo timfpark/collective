@@ -43,9 +43,14 @@ pub(in crate::filesystem::corpus) fn build(
             objects: graph.objects,
         });
     }
-    build_with(layout, layout, rows, reverse, |store, name, node| {
-        Profile::Flat.entry(store, name, node)
-    })
+    build_with(
+        layout,
+        layout,
+        rows,
+        reverse,
+        |store, name, node| Profile::Flat.entry(store, name, node),
+        store_batch,
+    )
 }
 
 pub(in crate::filesystem::corpus) fn build_with<P>(
@@ -54,6 +59,7 @@ pub(in crate::filesystem::corpus) fn build_with<P>(
     rows: impl Iterator<Item = Row>,
     reverse: bool,
     mut file: impl FnMut(&mut Objects, String, Node) -> Result<DirectoryEntry, Error>,
+    mut pages: impl FnMut(&mut Objects, Vec<EncodedObject>) -> Result<ObjectRef, Error>,
 ) -> Result<Graph<P>, Error> {
     let mut store = Objects::new();
     let mut directories = BTreeMap::from([(String::new(), Vec::new())]);
@@ -74,7 +80,7 @@ pub(in crate::filesystem::corpus) fn build_with<P>(
         if reverse {
             entries.reverse();
         }
-        let child = store_batch(&mut store, layout.encode(entries, DRAFT)?)?;
+        let child = pages(&mut store, layout.encode(entries, DRAFT)?)?;
         if path.is_empty() {
             return Graph::reachable(profile, child, store);
         }

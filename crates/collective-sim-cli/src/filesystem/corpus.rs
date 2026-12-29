@@ -13,6 +13,7 @@ mod history;
 mod hybrid;
 mod identity;
 mod logical;
+mod manifests;
 pub(crate) mod reads;
 pub(crate) mod shards;
 mod sizes;
@@ -71,6 +72,7 @@ pub(crate) enum Case {
     Sizes,
     Trees,
     Combined,
+    Manifests,
 }
 
 impl Case {
@@ -87,6 +89,7 @@ impl Case {
             Self::Sizes => "sizes",
             Self::Trees => "trees",
             Self::Combined => "combined",
+            Self::Manifests => "manifests",
         }
     }
 }
@@ -128,6 +131,7 @@ struct Request {
 enum Fault {
     Missing,
     Corrupt,
+    DropOnce,
 }
 
 #[derive(Default)]
@@ -254,6 +258,7 @@ impl Workload {
             Case::Sizes => sizes::populate(&mut w)?,
             Case::Trees => trees::populate(&mut w)?,
             Case::Combined => combined::populate(&mut w)?,
+            Case::Manifests => manifests::populate(&mut w)?,
         }
         w.schedule(case)?;
         Ok(w)
@@ -263,6 +268,9 @@ impl Workload {
         let mut rng = ChaCha20Rng::from_seed_u64(self.draw.request);
         if case == Case::Combined {
             return combined::schedule(self, &mut rng);
+        }
+        if case == Case::Manifests {
+            return manifests::schedule(self, &mut rng);
         }
         for (target, checkpoint) in self.checkpoints.iter().enumerate() {
             let mut ask = |path: &str, op: Op| -> Result<(), Error> {
@@ -391,6 +399,7 @@ impl Workload {
             let fault = match r.fault? {
                 Fault::Missing => "not_found",
                 Fault::Corrupt => "corrupt_bytes",
+                Fault::DropOnce => "drop_first_attempt",
             };
             Some(object([
                 ("target_index", Json::uint(i as u64)),
@@ -481,6 +490,7 @@ impl Corpus {
         let fingerprint = hash(&inputs)?;
         let controls = match case {
             Case::Combined => ready(combined::check(&workload))?,
+            Case::Manifests => ready(manifests::check(&workload))?,
             Case::Trees => ready(trees::check(&workload))?,
             Case::Sizes => ready(sizes::check(&workload))?,
             _ => vec![ready(flat::check(case, &workload))?],
@@ -519,6 +529,10 @@ pub(crate) fn execute(case: Case, output: Option<&Path>) -> Result<(), Error> {
         Case::Combined => (
             "combined",
             layout_report(ready(combined::check(&workload))?),
+        ),
+        Case::Manifests => (
+            "file_manifests",
+            layout_report(ready(manifests::check(&workload))?),
         ),
         _ => ("control", ready(flat::check(case, &workload))?.report),
     };

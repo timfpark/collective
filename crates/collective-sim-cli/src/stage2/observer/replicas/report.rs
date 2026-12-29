@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::experiment::{locked_dag_inputs, object};
 use crate::json::JsonValue as Json;
-use crate::runner::{RunError, SeedTrial, run_single_seed, run_single_seed_inner};
+use crate::runner::{Experiment, RunError, run_single_seed, run_single_seed_inner};
 use crate::scorecard::{SIMULATOR_VERSION, SeedRunResult};
 use crate::suite::SuiteTier;
 
@@ -318,7 +318,7 @@ pub(crate) fn execute(
                 &profile.config,
                 seed,
                 None,
-                Some(SeedTrial::Replicas(&mut report)),
+                Some(Experiment::Replicas(&mut report)),
                 #[cfg(test)]
                 false,
             )?;

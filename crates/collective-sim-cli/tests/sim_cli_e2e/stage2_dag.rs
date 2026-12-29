@@ -94,6 +94,72 @@ fn replica_experiment_replays_the_control_and_reconciles_sparse_holder_changes()
 }
 
 #[test]
+fn traffic_experiment_joins_every_charge_to_a_bounded_attempt() {
+    let dir = TempTestDir::new("traffic-experiment");
+    let path = dir.path("traffic.json");
+    let output = Command::new(BIN_PATH)
+        .current_dir(repo_root())
+        .args(["traffic-experiment", "--seeds=1000", "--output"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_compare_succeeded("traffic-experiment", &output);
+    let text = fs::read_to_string(path).unwrap();
+    assert!(!text.contains("oak-central") && !text.contains("cedar-uni"));
+    let report = TestJson::parse_and_assert_canonical_key_order(&text);
+    let report = report.obj();
+    let runs = report["runs"].arr();
+    assert_eq!(runs.len(), 2);
+    for (run, name) in runs.iter().zip(["direct", "tor"]) {
+        assert_eq!(run.obj()["profile"].as_str(), name);
+        let traffic = run.obj()["traffic"].obj();
+        let attempts = traffic["attempts"].arr();
+        assert!(attempts.len() as u64 <= report["max_attempts_per_run"].as_u64());
+        let mut sent = BTreeMap::new();
+        for interval in traffic["intervals"].arr() {
+            for charge in interval.obj()["charges"].arr() {
+                let charge = charge.arr();
+                let attempt = attempts[charge[0].as_u64() as usize].arr();
+                assert_eq!(attempt[0], charge[0]);
+                assert!(!attempt[1].is_null());
+                let category = attempt[6].as_str();
+                *sent.entry(category).or_insert(0) += charge[1].as_u64() + charge[3].as_u64();
+                if attempt[4].as_str() == "v1.roots.announce" {
+                    assert!(matches!(
+                        attempt[5].as_str(),
+                        "initial_placement" | "incremental_edit"
+                    ));
+                    assert_eq!(category, "discovery_announcement");
+                    assert_eq!(attempt[7].as_str(), "control");
+                }
+            }
+        }
+        let whole = traffic["whole"].obj();
+        assert_eq!(sent.len(), 6);
+        assert_eq!(
+            sent.values().sum::<u64>(),
+            whole["total"].obj()["sender_only_bytes"].as_u64()
+        );
+        for (category, cost) in whole["by_category"].obj() {
+            assert_eq!(
+                cost.obj()["sender_only_bytes"].as_u64(),
+                sent.get(category.as_str()).copied().unwrap_or(0)
+            );
+        }
+        assert_eq!(
+            whole["by_category"].obj()["unattributed"].obj()["sender_only_bytes"].as_u64(),
+            0
+        );
+    }
+    assert_eq!(
+        run_cli(&["traffic-experiment", "--seeds=90000"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
 fn stage2_dag_dual_profile_separate_process_determinism_check() {
     let dir = TempTestDir::new("stage2-dual-determinism");
     let dual_profile_path =

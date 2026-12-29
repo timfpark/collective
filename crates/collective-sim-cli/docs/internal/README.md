@@ -23,6 +23,8 @@ object keys on output.
    holders before starting background replication.
 4. Follow the [Stage 2 lifecycle and observer](./stage2.md) through the last
    virtual instant, then the [scoring and comparison path](./scoring.md).
+   The optional [traffic experiment](../external/traffic-experiment.md)
+   uses the same path and checks the result against an unmetered replay.
 
 ## Read a library citation
 
@@ -190,6 +192,16 @@ selects inline or indexed content by verified schema, not the oracle.
 Check the [whole logical image](../../src/filesystem/corpus/combined/measure.rs)
 even when the flat control cannot build it. See the
 [Smoke case and expected failures](../external/filesystem-experiment.md#combined-public-tree).
+
+The [manifest trial](../../src/filesystem/corpus/manifests.rs) reuses that
+writer and reader with ordered directories in all three arms. For FSX-18
+use `manifests::evaluate(Manifest::Adaptive, ...)` and only its gated
+graphs. Choose from the final length and occurrence count **before**
+consulting the index cache. Audit the complete ordered leaves across
+arms, not root identity across policies. `ManifestChecks` pairs actual
+cold file metadata calls with flat by network, seed and target. See the
+[development run](../external/filesystem-manifests.md). Do not add it to
+the protected trials here.
 
 The [archive runner](../../src/filesystem/corpus/reads.rs) seeds the
 publisher from those checked graphs only. Keep the [expected paths](../../src/filesystem/corpus/reads/audit.rs)

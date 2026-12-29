@@ -162,6 +162,16 @@ struct ActiveTx {
     counter_scoped: bool,
 }
 
+impl ActiveTx {
+    fn bytes_at(&self, now: InstantNs) -> u64 {
+        serialized_bytes_in(
+            now.saturating_duration_since(self.started_at),
+            self.bits_per_sec,
+            self.bytes,
+        )
+    }
+}
+
 struct WaitingTx {
     id: u64,
     bytes: u64,
@@ -239,6 +249,19 @@ impl LinkQueue {
         })
     }
 
+    pub(super) fn active_bytes_for(&self, counter: &OutboundWireCounter, now: InstantNs) -> u64 {
+        let state = self.state.lock().expect("link queue lock poisoned");
+        state
+            .active
+            .as_ref()
+            .filter(|a| {
+                a.tx_counter
+                    .as_ref()
+                    .is_some_and(|c| c.same_counter(counter))
+            })
+            .map_or(0, |a| a.bytes_at(now))
+    }
+
     /// Return total exact integer bytes serialized onto this link up through
     /// the current monotonic simulation timestamp, along with exact
     /// per-[`OperationId`] totals including any in-flight active
@@ -248,11 +271,7 @@ impl LinkQueue {
         let state = self.state.lock().expect("link queue lock poisoned");
         let mut by_op = state.completed_bytes_by_op.clone();
         let active_bytes = state.active.as_ref().map_or(0, |a| {
-            let partial = serialized_bytes_in(
-                now.saturating_duration_since(a.started_at),
-                a.bits_per_sec,
-                a.bytes,
-            );
+            let partial = a.bytes_at(now);
             if partial > 0
                 && let Some(op_id) = &a.op
             {
@@ -275,11 +294,7 @@ impl LinkQueue {
         if let Some(a) = state.active.as_ref()
             && !a.counter_scoped
         {
-            let partial = serialized_bytes_in(
-                now.saturating_duration_since(a.started_at),
-                a.bits_per_sec,
-                a.bytes,
-            );
+            let partial = a.bytes_at(now);
             if partial > 0
                 && let Some(op_id) = &a.op
             {
@@ -398,8 +413,7 @@ impl LinkQueue {
                 (None, None, Vec::new())
             } else if state.active.as_ref().is_some_and(|a| a.id == tx_id) {
                 let active = state.active.take().expect("checked active tx must exist");
-                let elapsed = now.saturating_duration_since(active.started_at);
-                let partial = serialized_bytes_in(elapsed, active.bits_per_sec, active.bytes);
+                let partial = active.bytes_at(now);
                 state.record_completed_bytes(partial, active.op.as_ref(), active.counter_scoped);
                 if let Some(counter) = &active.tx_counter {
                     counter.add_tx(partial);

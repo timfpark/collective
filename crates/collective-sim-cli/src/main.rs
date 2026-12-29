@@ -12,7 +12,7 @@
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
 //!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `filesystem-experiment`, `directory-experiment`,
 //!   `filesystem-benchmark`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
-//!   `transfer-experiment`, `replica-experiment`, `compare`, `record`, and `history`.
+//!   `transfer-experiment`, `replica-experiment`, `traffic-experiment`, `compare`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
 //! - `reconnect`: verified returns to a known service with and without scoped updates.
 //! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
@@ -43,6 +43,7 @@
 //! - `filesystem`: supplemental verified reads and a layout-independent archive corpus.
 //! - `recovery`: separate full-copy vs hybrid trials on fixed ADR 0015 cuts.
 //! - `transfer`: paired shard admissions under source loss, optionally pipelined.
+//! - `traffic`: opt-in per-request attribution for the whole-DAG smoke scenario.
 //! - `fixture`: internal Stage 1 library workload fixture
 //!   (`Collection` -> `Book` -> `Page`) in the namespaced draft
 //!   (`0x82`) layered over `collective-host`'s schema-agnostic Merkle
@@ -97,6 +98,7 @@ mod runner;
 mod scorecard;
 mod stage2;
 mod suite;
+mod traffic;
 mod transfer;
 
 use std::env;
@@ -195,6 +197,9 @@ fn main() -> ExitCode {
             output.as_deref(),
             diagnostics,
         )),
+        Ok(CliCommand::TrafficExperiment { seeds, output }) => {
+            finish_experiment(traffic::execute(&seeds, output.as_deref()))
+        }
         Ok(CliCommand::ShardExperiment(args)) => finish_experiment(experiment::execute(&args)),
         Ok(CliCommand::Compare(args)) => execute_compare(&args),
         Ok(CliCommand::Record(args)) => execute_record(&args),

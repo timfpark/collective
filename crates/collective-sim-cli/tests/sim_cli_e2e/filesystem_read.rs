@@ -994,6 +994,146 @@ fn filesystem_sizes_pair_only_eligible_reads_and_distinguish_payload_from_wire()
 }
 
 #[test]
+#[ignore = "opt-in FSX-15 manifest transitions and 256 MiB capacity probe"]
+fn filesystem_manifests_pair_gear_leaves_and_limit_every_supported_cold_read() {
+    let local = TestJson::parse_and_assert_canonical_key_order(&run_report(
+        "filesystem-corpus",
+        &["--case=manifests"],
+    ));
+    let result = TestJson::parse_and_assert_canonical_key_order(&run_report(
+        "filesystem-experiment",
+        &["--case=manifests", "--seeds=1000..=1004"],
+    ));
+    let report = result.obj();
+    assert_eq!(report["workload"], local.obj()["workload"]);
+    assert_eq!(report["fixture_sha256"], local.obj()["fixture_sha256"]);
+    let targets = report["workload"].obj()["requests"].arr();
+    let controls = local.obj()["file_manifests"].obj()["layouts"].arr();
+    let mut leaves = BTreeMap::new();
+    let mut flat = BTreeMap::new();
+    let layouts = report["layouts"].arr();
+    assert_eq!(layouts.len(), 3);
+    for (i, layout) in layouts.iter().map(TestJson::obj).enumerate() {
+        assert_eq!(layout["control"], controls[i]);
+        let control = layout["control"].obj();
+        let arm = control["manifest"].as_str();
+        assert_eq!(arm, ["flat", "indexed", "adaptive"][i]);
+        assert!(control["replay_passed"].as_bool() && control["history_independent"].as_bool());
+        let rows: BTreeMap<_, _> = control["checkpoints"]
+            .arr()
+            .iter()
+            .map(|c| (c.obj()["id"].as_str(), c.obj()))
+            .collect();
+        for (&id, row) in &rows {
+            if arm == "flat" && matches!(id, "parts-257" | "indexed-append" | "regrow" | "large") {
+                assert_eq!(row["status"].as_str(), "unsupported");
+                assert!(!row.contains_key("root_cid"));
+                continue;
+            }
+            let scan = row["files"]
+                .arr()
+                .iter()
+                .map(TestJson::obj)
+                .find(|f| f["path"].as_str() == "shelf/scan.bin")
+                .unwrap();
+            let digest = &scan["ordered_parts_sha256"];
+            assert_eq!(*leaves.entry(id).or_insert(digest), digest);
+            let count = scan["part_count"].as_u64();
+            let expected = if scan["length"].as_u64() <= 16_384 {
+                "inline"
+            } else if arm == "indexed" || count > 256 {
+                "file-index"
+            } else {
+                "flat"
+            };
+            assert_eq!(scan["representation"].as_str(), expected, "{arm} {id}");
+            match id {
+                "parts-255" => assert_eq!(count, 255),
+                "parts-256" | "max-flat" => {
+                    assert_eq!(count, 256);
+                    assert_eq!(scan["distinct_data_cids"].as_u64(), 1);
+                }
+                "parts-257" | "large" => {
+                    assert_eq!(count, 257);
+                    assert_eq!(scan["length"].as_u64() > 256 << 20, id == "large");
+                    let work = row["work"].obj();
+                    let delta = row["delta"].obj();
+                    assert_eq!(delta["retained_parts"].as_u64(), 256);
+                    assert!(work["bytes_encoded"].as_u64() > delta["new_object_bytes"].as_u64());
+                    assert!(work["objects_encoded"].as_u64() > delta["objects_changed"].as_u64());
+                }
+                _ => {}
+            }
+        }
+        for (a, b) in [
+            ("original", "undo-insert"),
+            ("overwrite", "overwrite-via-insert"),
+            ("page_16384", "restore_16384"),
+            ("parts-256", "truncate"),
+            ("parts-255", "undo-parts"),
+        ] {
+            assert_eq!(rows[a]["root_cid"], rows[b]["root_cid"]);
+            assert_eq!(rows[a]["reachable_sha256"], rows[b]["reachable_sha256"]);
+        }
+        for network in ["direct", "tor"] {
+            let profile = layout["profiles"].obj()[network].obj();
+            let checks = profile["cold_file_metadata"].arr();
+            let runs = profile["runs"].arr();
+            assert_eq!(checks.len(), 5);
+            assert_eq!(runs.len(), checks.len());
+            for (check, run) in checks.iter().zip(runs) {
+                assert_eq!(check.obj()["seed"], run.obj()["seed"]);
+                assert_eq!(check.obj()["over_limit"].as_u64() > 0, arm == "indexed");
+                let operations = run.obj()["operations"].arr();
+                assert_eq!(operations.len(), 4 * targets.len());
+                for (target, phases) in targets.iter().zip(operations.as_chunks::<4>().0) {
+                    let id = target.obj()["checkpoint"].as_str();
+                    if rows[id]["status"].as_str() == "unsupported" {
+                        assert!(
+                            phases
+                                .iter()
+                                .all(|p| p.obj()["outcome"].as_str() == "unsupported"
+                                    && p.obj()["observation"].is_null())
+                        );
+                        continue;
+                    }
+                    assert!(phases[1..].iter().all(|p| p.obj()["verified"].as_bool()));
+                    let costs = |n: usize| phases[n].obj()["observation"].obj()["costs"].obj();
+                    assert_eq!(costs(3)["wire_bytes"].as_u64(), 0);
+                    let key = (
+                        network,
+                        run.obj()["seed"].as_u64(),
+                        phases[0].obj()["target_index"].as_u64(),
+                    );
+                    let metadata = costs(0)["file_metadata_requests"].as_u64();
+                    let data = costs(0)["data_requests"].as_u64();
+                    if arm == "flat" {
+                        flat.insert(key, (metadata, data));
+                    } else if let Some(&(baseline, payload)) = flat.get(&key) {
+                        assert_eq!(data, payload);
+                        if arm == "adaptive" {
+                            assert!(metadata <= baseline + 2);
+                        }
+                    }
+                    match phases[0].obj()["operation"].as_str() {
+                        "large_tail" | "wide_tail" => {
+                            assert_eq!(costs(0)["useful_bytes"].as_u64(), 65536);
+                            assert_eq!(costs(0)["data_requests"].as_u64(), 2);
+                        }
+                        "retry_data" => assert_eq!(costs(0)["retries"].as_u64(), 1),
+                        "missing_data" | "corrupt_data" | "wide_corrupt_data" => {
+                            assert!(!phases[0].obj()["verified"].as_bool());
+                            assert_eq!(costs(0)["useful_bytes"].as_u64(), 0);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "opt-in FSX-13b composition and 256 MiB capacity boundary"]
 fn filesystem_combined_pairs_only_representable_public_trees_and_checks_faults() {
     let run = TestJson::parse_and_assert_canonical_key_order(&run_report(

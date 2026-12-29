@@ -83,6 +83,10 @@ pub enum CliCommand {
         output: Option<PathBuf>,
         diagnostics: bool,
     },
+    TrafficExperiment {
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
     ShardExperiment(Box<ExperimentArgs>),
     Compare(CompareArgs),
     Record(RecordArgs),
@@ -217,9 +221,9 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli holdout [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--extra-seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli library-replay [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
-     collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million|history|fill|chunks|hybrid|sizes|trees|combined>] [--output <json>]\n  \
+     collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million|history|fill|chunks|hybrid|sizes|trees|combined|manifests>] [--output <json>]\n  \
      collective-sim-cli filesystem-benchmark --case <sizes|trees|quick|million> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--output <json>]\n  \
-     collective-sim-cli filesystem-experiment [--case <quick|edits|parts|million|sizes|trees|combined>] [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli filesystem-experiment [--case <quick|edits|parts|million|sizes|trees|combined|manifests>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-experiment full --output <json> [--raw-dir <dir>]\n  \
      collective-sim-cli filesystem-experiment holdout --frozen-full <json> --extra-seeds <list> --output <json> [--raw-dir <dir>] [--jobs <n>]\n  \
      collective-sim-cli filesystem-shard-experiment --vary <chunk-target|chunker|inline-cutoff|file-index|directory> [--seeds <list>] [--output <json>]\n  \
@@ -230,6 +234,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli reconnect-experiment [--audit] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli transfer-experiment [--pipeline] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli replica-experiment [--diagnostics] [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli traffic-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli shard-experiment <smoke|full|holdout> --vary <factor> --output <json> [--jobs <n>] [--target-bytes <n>] [--scenario <name>]... [--seeds <list>] [--shape <deep|wide>]\n  \
      collective-sim-cli recovery-experiment <smoke|full|holdout> --output <json> [--k <sources>] [--m <parity>] [--hot-replicas <n>] [--boundary-tier <off|coded|full>] [--jobs <n>] [--scenario <name>]... [--seeds <list>]\n  \
      collective-sim-cli compare --baseline <path> --candidate <path> --thresholds <path> [--markdown-out <path>] [--json-out <path>] [--allow-rebaseline-audit]\n  \
@@ -258,7 +263,7 @@ pub fn usage_text() -> &'static str {
                                   sizes <fixed|fastcdc-gear|rabin64>-<64|256|512|1024>, inline-1 or inline-16\n  \
        --hardware <description>   Public CPU, RAM and temporary storage description (benchmark only)\n  \
        --rustc <version>          Compiler version used for this build (benchmark only)\n  \
-       --case <name>              quick (default), edits (8 MiB), parts (up to 257 MiB), million (names), sizes (inline cutoffs, chunk targets and 64 KiB reads), trees (flat vs fixed and anchored indexes), combined (ordered directories, inline and indexed files), history (filesystem-corpus identity gate), fill (filesystem-corpus fixed vs local cuts), chunks (filesystem-corpus fixed vs Gear vs Rabin), hybrid (filesystem-corpus incremental rechunking)\n\n\
+       --case <name>              quick (default), edits (8 MiB), parts (up to 257 MiB), million (names), sizes (inline cutoffs, chunk targets and 64 KiB reads), trees (flat vs fixed and anchored indexes), combined (ordered directories, inline and indexed files), manifests (inline, flat or indexed over matched Gear leaves), history (filesystem-corpus identity gate), fill (filesystem-corpus fixed vs local cuts), chunks (filesystem-corpus fixed vs Gear vs Rabin), hybrid (filesystem-corpus incremental rechunking)\n\n\
      Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
        library-replay             Verify public and keyed library citations\n  \
        filesystem-read            List, open and reread a verified file\n  \
@@ -273,6 +278,7 @@ pub fn usage_text() -> &'static str {
        --pipeline                 Also test two concurrent providers (transfer-experiment only)\n  \
        replica-experiment         Measure whole-DAG copies and availability on the Stage 2 smoke control\n  \
        --diagnostics              Include bounded synthetic host/CID changes in replica-experiment JSON\n  \
+       traffic-experiment         Attribute Stage 2 smoke traffic by initiating work and charged interface\n  \
        --seeds <list>             Subset of 1000..=1004 (default: all five)\n  \
        --output <json>            Save the fixture and replay-checked observations\n\n\
      Bootstrap and filesystem evidence (fixed policies, no seed subsets):\n  \
@@ -365,13 +371,14 @@ where
         | "bootstrap-experiment"
         | "reconnect-experiment"
         | "replica-experiment"
+        | "traffic-experiment"
         | "transfer-experiment") => parse_fixture_args(cmd, &items[1..]),
         "shard-experiment" | "recovery-experiment" => ExperimentArgs::parse(&items[0], &items[1..]),
         "compare" => parse_compare_args(&items[1..]),
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'traffic-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -420,6 +427,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                     "sizes" if command != "directory-experiment" => Case::Sizes,
                     "trees" if command != "directory-experiment" => Case::Trees,
                     "combined" if command != "directory-experiment" => Case::Combined,
+                    "manifests" if command != "directory-experiment" => Case::Manifests,
                     "million" => Case::Million,
                     "history" if command == "filesystem-corpus" => Case::History,
                     "fill" if command == "filesystem-corpus" => Case::Fill,
@@ -505,6 +513,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             diagnostics,
         },
         "bootstrap-experiment" => CliCommand::BootstrapExperiment { seeds, output },
+        "traffic-experiment" => CliCommand::TrafficExperiment { seeds, output },
         "reconnect-experiment" => CliCommand::ReconnectExperiment {
             seeds,
             output,

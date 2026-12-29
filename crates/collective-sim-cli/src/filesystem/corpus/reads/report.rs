@@ -10,6 +10,7 @@ use std::sync::Arc;
 use collective_sim::Simulator;
 use collective_transport::DEFAULT_CALL_TIMEOUT;
 
+use super::audit::ManifestChecks;
 use super::{Answer, Error, Plan, RETRIES, Run, Sample, run};
 use crate::experiment::object;
 use crate::filesystem::corpus::{Case, Corpus, PUBLISHER_BUDGET, Report, Workload, sizes};
@@ -65,20 +66,38 @@ fn costs(samples: &[&Sample]) -> Json {
         ("reply_bytes_per_useful_byte", per_byte(rx)),
         ("wire_bytes_per_useful_byte", per_byte(tx + rx)),
     ]);
-    if matches!(samples[0].case, Case::Sizes | Case::Combined)
-        && let Json::Object(fields) = &mut result
+    if matches!(
+        samples[0].case,
+        Case::Sizes | Case::Combined | Case::Manifests
+    ) && let Json::Object(fields) = &mut result
     {
         let metadata_requests = sum(|s| s.metadata_requests);
         let metadata_tx = sum(|s| s.metadata_request_bytes);
         let leaves = sum(|s| s.leaf_payload_bytes);
         let body = sum(|s| s.remote_body_bytes);
-        if samples[0].case == Case::Combined {
+        if matches!(samples[0].case, Case::Combined | Case::Manifests) {
             let directory = sum(|s| s.directory_requests);
             fields.insert("directory_requests".into(), Json::uint(directory));
             fields.insert(
                 "file_metadata_requests".into(),
                 Json::uint(metadata_requests - directory),
             );
+        }
+        if samples[0].case == Case::Manifests {
+            fields.extend([
+                (
+                    "logical_lookups".into(),
+                    Json::uint(sum(|s| s.lookups.len() as u64)),
+                ),
+                (
+                    "serial_fetches".into(),
+                    Json::uint(requests - sum(|s| s.retries)),
+                ),
+                (
+                    "peak_cache_bytes".into(),
+                    Json::opt_uint(samples.iter().map(|s| s.cache_bytes).max()),
+                ),
+            ]);
         }
         fields.extend([
             ("metadata_requests".into(), Json::uint(metadata_requests)),
@@ -276,7 +295,13 @@ pub(super) fn profile(
     ]))
 }
 
-fn paired(plan: Plan, seeds: &[u64], links: &Links, text: &mut String) -> Result<Json, Error> {
+fn paired(
+    plan: Plan,
+    seeds: &[u64],
+    links: &Links,
+    text: &mut String,
+    mut manifests: Option<&mut ManifestChecks>,
+) -> Result<Json, Error> {
     let plan = Arc::new(plan);
     let mut profiles = BTreeMap::new();
     writeln!(
@@ -286,6 +311,7 @@ fn paired(plan: Plan, seeds: &[u64], links: &Links, text: &mut String) -> Result
     for (name, transport) in PROFILES {
         let (profile_hash, config) = links.broadband(name, PUBLISHER_BUDGET)?;
         let mut runs = Vec::new();
+        let mut checks = Vec::new();
         for &seed in seeds {
             let replay = || {
                 run(&mut Simulator::with_seed(seed), &config, transport, &plan)
@@ -295,12 +321,18 @@ fn paired(plan: Plan, seeds: &[u64], links: &Links, text: &mut String) -> Result
             if first != replay()? {
                 return Err(format!("{name} / seed {seed}: archive replay mismatch").into());
             }
+            if let Some(audit) = &mut manifests {
+                checks.push(audit.record(name, seed, &plan, &first)?);
+            }
             runs.push((seed, first));
         }
-        profiles.insert(
-            name.to_owned(),
-            profile(name, profile_hash, &plan, &runs, text)?,
-        );
+        let mut result = profile(name, profile_hash, &plan, &runs, text)?;
+        if !checks.is_empty()
+            && let Json::Object(fields) = &mut result
+        {
+            fields.insert("cold_file_metadata".into(), Json::Array(checks));
+        }
+        profiles.insert(name.to_owned(), result);
     }
     Ok(Json::Object(profiles))
 }
@@ -324,6 +356,7 @@ pub(in crate::filesystem::corpus) fn measure(
     } = corpus;
     let label = match case {
         Case::Combined => "composition only, not single-factor evidence",
+        Case::Manifests => "file manifests over matched Gear leaves",
         Case::Trees => "file trees",
         Case::Sizes => "inline cutoffs and chunk targets",
         _ => "flat control",
@@ -334,19 +367,24 @@ pub(in crate::filesystem::corpus) fn measure(
     );
     let passed = controls.iter().all(|c| c.report.passed);
     let mut results = Vec::new();
-    if case == Case::Sizes {
+    if matches!(case, Case::Sizes | Case::Manifests) {
         results.push(("combined_inputs", sizes::combined_inputs(&controls)?));
     }
-    if matches!(case, Case::Trees | Case::Sizes | Case::Combined) {
+    if matches!(
+        case,
+        Case::Trees | Case::Sizes | Case::Combined | Case::Manifests
+    ) {
         let mut layouts = Vec::new();
+        let mut manifests = (case == Case::Manifests).then(ManifestChecks::default);
         for control in controls {
             text.push_str(&control.report.summary);
-            let profiles = if control.report.passed {
+            let profiles = if control.report.passed && (manifests.is_none() || passed) {
                 paired(
                     Plan::new(case, requests.clone(), control.graphs)?,
                     seeds,
                     links,
                     &mut text,
+                    manifests.as_mut(),
                 )?
             } else {
                 Json::Null
@@ -364,6 +402,7 @@ pub(in crate::filesystem::corpus) fn measure(
             seeds,
             links,
             &mut text,
+            None,
         )?;
         results.extend([("control", control.report.json), ("profiles", profiles)]);
     }

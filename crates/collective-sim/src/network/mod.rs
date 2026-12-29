@@ -42,6 +42,7 @@ pub use scoped::{
 };
 pub use telemetry::{
     HostNetworkTelemetry, NetworkTelemetrySnapshot, OperationWireTelemetry, OutboundWireCounter,
+    RequestWireMeter, RequestWireSnapshot,
 };
 pub use transport::SimPeerTransport;
 

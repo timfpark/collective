@@ -8,6 +8,7 @@ use collective_fs::draft::directory::EntryKind;
 use collective_fs::draft::file::FilePart;
 use collective_fs::draft::file_index::IndexEntry;
 use collective_object::Cid;
+use sha2::{Digest, Sha256};
 
 use super::graph::{Graph, Profile};
 use super::{Case, DATA_SEED, Error, Json, combined, object};
@@ -34,7 +35,7 @@ impl Nodes {
         }
         let mut pending = vec![(String::new(), graph.root.clone())];
         while let Some((parent, reference)) = pending.pop() {
-            let entries = if graph.profile == Profile::Combined {
+            let entries = if matches!(graph.profile, Profile::Ordered(_)) {
                 let directory = combined::Directory::load(graph, &reference)?;
                 nodes.pages.extend(directory.pages);
                 directory.entries
@@ -98,6 +99,15 @@ pub(super) fn parts_json(parts: &[FilePart]) -> Json {
             })
             .collect(),
     )
+}
+
+pub(super) fn ordered_parts_sha256(parts: &[FilePart]) -> Json {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update(part.length.to_be_bytes());
+        hash.update(part.child.cid().as_canonical_bytes());
+    }
+    Json::string(format!("{:x}", hash.finalize()))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -302,11 +312,11 @@ pub(super) fn compare_with_seed(
         ("reachable_bytes_equal", Json::Bool(reachable_equal)),
         ("first_difference", difference),
     ]);
-    if matches!(case, Case::Trees | Case::Combined)
+    if matches!(case, Case::Trees | Case::Combined | Case::Manifests)
         && let Json::Object(fields) = &mut evidence
     {
         fields.insert("file_index_levels_equal".into(), Json::Bool(indexes_equal));
-        if case == Case::Combined {
+        if matches!(case, Case::Combined | Case::Manifests) {
             fields.insert("directory_pages_equal".into(), Json::Bool(pages_equal));
         }
     }

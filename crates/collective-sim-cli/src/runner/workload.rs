@@ -33,7 +33,7 @@ use crate::fixture::{
 use crate::stage2::{ActiveEdition, LogicalLeafEntry, Stage2Observer};
 
 use super::lifecycle::resolve_dag_leaf_path;
-use super::wire::WithWireCounter;
+use super::wire::WireScope;
 use super::{RunError, record_fatal};
 
 // ---------------------------------------------------------------------------
@@ -586,7 +586,7 @@ pub(super) async fn execute_read_target(
     col_truth: Option<&Arc<CollectionReadTruth>>,
     obs_read: &Stage2Observer,
     env_resolvers: Option<&Arc<BTreeMap<usize, Arc<DraftAccessGrantResolver>>>>,
-    attempt_wire: &OutboundWireCounter,
+    attempt_wire: &WireScope,
     read_cancel: CancellationToken,
     local_deadline: Option<(&Arc<dyn Clock>, DurationNs)>,
 ) -> ReadAttemptOutcome {
@@ -603,7 +603,7 @@ pub(super) async fn execute_read_target(
                         page,
                         read_cancel.clone(),
                     ));
-                    let mut read_fut = pin!(WithWireCounter::new(attempt_wire.clone(), inner_read));
+                    let mut read_fut = pin!(attempt_wire.wrap(inner_read));
                     if let Some((clock, deadline_dur)) = local_deadline {
                         match select_biased(read_fut.as_mut(), pin!(clock.sleep(deadline_dur)))
                             .await
@@ -630,7 +630,7 @@ pub(super) async fn execute_read_target(
                         page,
                         read_cancel.clone(),
                     ));
-                    let mut read_fut = pin!(WithWireCounter::new(attempt_wire.clone(), inner_read));
+                    let mut read_fut = pin!(attempt_wire.wrap(inner_read));
                     if let Some((clock, deadline_dur)) = local_deadline {
                         match select_biased(read_fut.as_mut(), pin!(clock.sleep(deadline_dur)))
                             .await
@@ -701,7 +701,7 @@ pub(super) async fn execute_read_target(
                         &path,
                         read_cancel.clone(),
                     ));
-                    let mut read_fut = pin!(WithWireCounter::new(attempt_wire.clone(), inner_read));
+                    let mut read_fut = pin!(attempt_wire.wrap(inner_read));
                     if let Some((clock, deadline_dur)) = local_deadline {
                         match select_biased(read_fut.as_mut(), pin!(clock.sleep(deadline_dur)))
                             .await
@@ -723,7 +723,7 @@ pub(super) async fn execute_read_target(
                         &path,
                         read_cancel.clone(),
                     ));
-                    let mut read_fut = pin!(WithWireCounter::new(attempt_wire.clone(), inner_read));
+                    let mut read_fut = pin!(attempt_wire.wrap(inner_read));
                     if let Some((clock, deadline_dur)) = local_deadline {
                         match select_biased(read_fut.as_mut(), pin!(clock.sleep(deadline_dur)))
                             .await
@@ -915,7 +915,7 @@ pub(super) fn schedule_reader_workload(
                         col_truth.as_ref(),
                         &obs_read,
                         env_resolvers.as_ref(),
-                        &attempt_wire,
+                        &WireScope::read(&attempt_wire, item.seq, eligible),
                         read_cancel,
                         Some((&clock, deadline_dur)),
                     )
@@ -992,7 +992,7 @@ pub(super) fn schedule_reader_workload(
                     col_truth.as_ref(),
                     &host_obs,
                     env_resolvers.as_ref(),
-                    &host_wire,
+                    &WireScope::read(&host_wire, item.seq, eligible),
                     host_cancel,
                     None,
                 )

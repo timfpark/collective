@@ -19,6 +19,7 @@ use collective_object::{
 use collective_storage::LocalStoreError;
 use sha2::{Digest, Sha256};
 
+use super::manifests::Manifest;
 use super::{Answer, Edit, Error, Node, Op, chunks, combined, flat, trees};
 use crate::filesystem::DRAFT;
 
@@ -36,7 +37,7 @@ pub(super) enum Profile {
     Chunks(chunks::Policy),
     Sizes(chunks::Policy, FileSchema),
     Trees(Option<Grouping>),
-    Combined,
+    Ordered(Manifest),
 }
 
 impl Profile {
@@ -55,7 +56,7 @@ impl Profile {
             Self::Trees(Some(Grouping::Anchored)) => {
                 "public-file-index-anchored8-16-64kib-v1".into()
             }
-            Self::Combined => "public-ordered32x8-file-v3-inline16384-index-v1-anchored8-16-fastcdc-gear-65536-262144-1048576-v1".into(),
+            Self::Ordered(manifest) => manifest.id(),
         }
     }
 
@@ -65,7 +66,7 @@ impl Profile {
             Self::Fixed(p) | Self::Local(p) => MAX_DATA_BYTES * usize::from(p) / 100,
             Self::Chunks(policy) | Self::Sizes(policy, _) => policy.target(),
             Self::Trees(_) => trees::LEAF_BYTES,
-            Self::Combined => combined::GEAR.target(),
+            Self::Ordered(_) => combined::GEAR.target(),
             _ => pages::TARGET,
         }
     }
@@ -73,7 +74,7 @@ impl Profile {
     pub fn file_schema(self) -> FileSchema {
         match self {
             Self::Sizes(_, schema) => schema,
-            Self::Combined => FileSchema::Inline16KiB,
+            Self::Ordered(_) => FileSchema::Inline16KiB,
             _ => FileSchema::V1,
         }
     }
@@ -81,7 +82,7 @@ impl Profile {
     pub fn chunk_policy(self) -> Option<chunks::Policy> {
         match self {
             Self::Chunks(policy) | Self::Sizes(policy, _) => Some(policy),
-            Self::Combined => Some(combined::GEAR),
+            Self::Ordered(_) => Some(combined::GEAR),
             _ => None,
         }
     }
@@ -109,7 +110,7 @@ impl Profile {
         if matches!(self, Self::Trees(_)) {
             return Err("tree comparisons require the shared ordered leaf input".into());
         }
-        if self == Self::Combined {
+        if matches!(self, Self::Ordered(_)) {
             return Err("combined imports require the ordered catalog writer".into());
         }
         let mut store = Objects::new();
@@ -298,7 +299,9 @@ impl Graph {
 
     pub fn file_layout(&self, reference: &ObjectRef) -> Result<FileLayout, Error> {
         let root = match self.profile {
-            Profile::Combined => FileRoot::decode_combined(reference, self.raw(reference)?)?,
+            Profile::Ordered(policy) => {
+                FileRoot::decode_ordered(policy, reference, self.raw(reference)?)?
+            }
             Profile::Trees(Some(grouping)) => FileRoot::Index(IndexNode::decode_root(
                 reference,
                 self.raw(reference)?,
@@ -315,6 +318,11 @@ impl Graph {
                     ..FileLayout::default()
                 };
                 layout.visit(self, root)?;
+                if let Profile::Ordered(policy) = self.profile
+                    && !policy.indexed(layout.length, layout.parts.len())
+                {
+                    return Err("noncanonical index for a representable flat file".into());
+                }
                 Ok(layout)
             }
             FileRoot::File(file) => Ok(FileLayout {
@@ -425,8 +433,8 @@ impl Graph {
     }
 
     pub async fn answer(&self, path: &str, op: &Op) -> Result<Answer, Error> {
-        if self.profile == Profile::Combined {
-            return combined::answer(self.root.clone(), path, op, async |cid| {
+        if let Profile::Ordered(policy) = self.profile {
+            return combined::answer(policy, self.root.clone(), path, op, async |cid| {
                 self.objects
                     .get(cid)
                     .cloned()

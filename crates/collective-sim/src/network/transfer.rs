@@ -173,6 +173,7 @@ pub(super) struct TransferLease {
     op: OperationId,
     wire_counter: Option<OutboundWireCounter>,
     responder_counter: Option<OutboundWireCounter>,
+    counter_scoped: bool,
     inner: Arc<Mutex<TransferLeaseInner>>,
 }
 
@@ -182,11 +183,13 @@ impl TransferLease {
         outbound_permit: Option<OwnedSemaphorePermit>,
         wire_counter: Option<OutboundWireCounter>,
         responder_counter: Option<OutboundWireCounter>,
+        counter_scoped: bool,
     ) -> Self {
         Self {
             op,
             wire_counter,
             responder_counter,
+            counter_scoped,
             inner: Arc::new(Mutex::new(TransferLeaseInner {
                 disconnected: false,
                 outbound_permit,
@@ -212,9 +215,8 @@ impl TransferLease {
         self.responder_counter.clone()
     }
 
-    pub(super) fn has_wire_counter(&self) -> bool {
-        // Internal observations must not change the caller's accounting split.
-        self.wire_counter.is_some() && self.responder_counter.is_none()
+    pub(super) fn counter_scoped(&self) -> bool {
+        self.counter_scoped
     }
 
     pub(super) fn cancel_tracker(&self) -> CancelTracker {

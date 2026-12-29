@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use collective_fs::draft::file_index::BuildWork;
-use sha2::{Digest, Sha256};
 
+use super::super::identity::ordered_parts_sha256;
 use super::{Edition, Error, Json, Leaves, object};
 
 #[derive(Default)]
@@ -62,13 +62,7 @@ impl Edition {
         fresh: (&Self, &Leaves),
         text: &mut String,
     ) -> Result<Json, Error> {
-        let mut ordered = Sha256::new();
-        let mut data = BTreeSet::new();
-        for part in &leaves.parts {
-            ordered.update(part.length.to_be_bytes());
-            ordered.update(part.child.cid().as_canonical_bytes());
-            data.insert(part.child.cid());
-        }
+        let data: BTreeSet<_> = leaves.parts.iter().map(|p| p.child.cid()).collect();
         let layout = self.graph.file_layout(&self.file)?;
         let interior: BTreeSet<_> = layout
             .levels
@@ -128,10 +122,7 @@ impl Edition {
             ("file_cid", Json::string(self.file.cid().to_text())),
             ("reachable_sha256", Json::string(self.graph.digest())),
             ("part_count", Json::uint(leaves.parts.len() as u64)),
-            (
-                "ordered_parts_sha256",
-                Json::string(format!("{:x}", ordered.finalize())),
-            ),
+            ("ordered_parts_sha256", ordered_parts_sha256(&leaves.parts)),
             ("file_level_widths", Json::Array(widths)),
             ("intermediate_nodes", Json::uint(indexes.count)),
             ("intermediate_bytes", Json::uint(indexes.bytes)),
