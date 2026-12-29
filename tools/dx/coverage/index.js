@@ -36,37 +36,48 @@ function changes(ref, revision) {
 }
 
 function checkProfiles(env) {
+  const children = new Set(fs.readdirSync(env.COLLECTIVE_DX_CHILDREN));
+  const crashes = new Set();
+  let ambiguous = false;
+  for (const name of children) {
+    if (!name.startsWith("crash-")) continue;
+    const victim = /^crash-(collective|walkthrough)-([1-9]\d*)$/.exec(name);
+    if (!victim) {
+      ambiguous = true;
+      continue;
+    }
+    const [, harness, pid] = victim;
+    // Session tests re-exec the test binary. Only the walkthrough registers
+    // a CLI profile, and its victim cannot stand in for a surviving child.
+    if (harness === "walkthrough" && !children.delete(`walkthrough-${pid}`)) ambiguous = true;
+    if (crashes.has(pid)) ambiguous = true;
+    crashes.add(pid);
+    children.delete(name);
+  }
+  const result = (childProblem) => ({ childProblem, deliberateCrashes: crashes.size });
+  if (!fs.existsSync(env.COLLECTIVE_BIN)) return result("missing-cli-binary");
+  if (children.has("nested-build")) return result("unverified-nested-build");
+  const killedChild = children.delete("killed-child");
+  if (ambiguous) return result("ambiguous-child-profile");
+
   const target = env.CARGO_LLVM_COV_TARGET_DIR;
-  if (!fs.existsSync(env.COLLECTIVE_BIN)) return "missing-cli-binary";
   const profiles = new Set();
   for (const name of fs.readdirSync(target)) {
     const pid = /^.+-(\d+)\.profraw$/.exec(name)?.[1];
-    if (pid && fs.statSync(path.join(target, name)).size) profiles.add(pid);
+    if (!pid || !fs.statSync(path.join(target, name)).size) continue;
+    // The export is already merged. A conflicting profile could have supplied
+    // the child-only hit, so it cannot be credited to another process.
+    if (crashes.has(pid)) return result("ambiguous-child-profile");
+    profiles.add(pid);
   }
   const required = new Set(["cli", "walkthrough", "filesystem"]);
-  let nestedBuild = false;
-  let missingProfile = false;
-  let killedChild = false;
-  for (const name of fs.readdirSync(env.COLLECTIVE_DX_CHILDREN)) {
-    if (name === "nested-build") {
-      nestedBuild = true;
-      continue;
-    }
-    if (name === "killed-child") {
-      killedChild = true;
-      continue;
-    }
-    const [harness, pid] = name.split("-");
-    if (!profiles.has(pid)) {
-      missingProfile = true;
-      continue;
-    }
-    required.delete(harness);
+  for (const name of children) {
+    const child = /^(\w+)-(\d+)$/.exec(name);
+    if (!child || !profiles.has(child[2])) return result("missing-child-profile");
+    required.delete(child[1]);
   }
-  if (nestedBuild) return "unverified-nested-build";
-  if (missingProfile) return "missing-child-profile";
-  if (required.size) return "missing-child-harness";
-  return killedChild ? "killed-child" : null;
+  if (required.size) return result("missing-child-harness");
+  return result(killedChild ? "killed-child" : null);
 }
 
 function instrument(isolated, execute = spawnSync) {
@@ -94,7 +105,7 @@ function instrument(isolated, execute = spawnSync) {
     ], { env, stdio: "inherit" });
     if (result.error) throw result.error;
     const exported = result.status === 0 && fs.existsSync(output) ? JSON.parse(fs.readFileSync(output)) : null;
-    return { exported, status: result.status, signal: result.signal, childProblem: checkProfiles(env) };
+    return { exported, status: result.status, signal: result.signal, ...checkProfiles(env) };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -123,7 +134,10 @@ function collect(metadata, scope, diff, run, cost) {
       metric: "coverage.cost", scope: "workspace", status: "ok", unit: "ms", value: Math.round(cost),
     }],
   });
-  return { record, details };
+  const report = [render(record), ...details, ""].join("\n");
+  const evidence = `${report}Confirmed crash-recovery SIGKILLs: ${run.deliberateCrashes}. ` +
+    "Unflushed counters from those processes are omitted; no hits are inferred.\n";
+  return { record, details, report, evidence };
 }
 
 function main(args) {
@@ -149,14 +163,13 @@ function main(args) {
   const scope = productionScope(workspace, capture("rustc", ["--print", "cfg"]).trim().split("\n"));
   const run = instrument(scope.isolated);
   checkRevision(metadata.revision);
-  const { record, details } = collect(metadata, scope, diff, run, performance.now() - start);
-  const text = [render(record), ...details, ""].join("\n");
+  const { record, report, evidence } = collect(metadata, scope, diff, run, performance.now() - start);
   const file = `target/dx/${record.run}.json`;
   const options = { flag: "wx", mode: 0o600 };
   fs.mkdirSync("target/dx", { recursive: true, mode: 0o700 });
   fs.writeFileSync(file, JSON.stringify(record), options);
-  fs.writeFileSync(`target/dx/${record.evidence}`, text, options);
-  console.log(`${text}collective.dx: ${file}`);
+  fs.writeFileSync(`target/dx/${record.evidence}`, evidence, options);
+  console.log(`${report}collective.dx: ${file}`);
   process.exitCode = run.status ?? (128 + os.constants.signals[run.signal]);
 }
 

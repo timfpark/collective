@@ -1,6 +1,8 @@
 //! Run each owner and client in its own process. Only this test executable
 //! accepts a fixture, and every case uses a new private IPC namespace.
 
+#[path = "../../tests/support/crash.rs"]
+mod crash;
 mod join;
 mod open;
 mod serve;
@@ -156,6 +158,11 @@ fn wait_until(mut ready: impl FnMut() -> bool) {
 struct Running(Option<Child>);
 
 impl Running {
+    fn crash(mut self) {
+        crash::for_recovery(self.0.as_mut().unwrap());
+        self.0 = None;
+    }
+
     fn signal(&self, signal: Signal) {
         let pid = self.0.as_ref().unwrap().id().try_into().unwrap();
         kill_process(Pid::from_raw(pid).unwrap(), signal).unwrap();
@@ -243,8 +250,6 @@ impl Drop for Running {
         if let Some(child) = &mut self.0 {
             let _ = child.kill();
             let status = child.wait().unwrap();
-            // Crash-recovery cases can pass even though this process never
-            // got to flush the counters for its session.
             if status.code().is_none()
                 && let Some(dir) = env::var_os("COLLECTIVE_DX_CHILDREN")
             {
@@ -650,6 +655,33 @@ fn a_role_flag_without_checked_details_is_not_a_status_report() {
 }
 
 #[test]
+fn recovery_records_only_the_live_child_it_killed() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let dir = PrivateDir::new();
+    let spawn = || {
+        Command::new("/bin/cat")
+            .env_clear()
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut lost = spawn();
+    lost.kill().unwrap();
+    assert_eq!(lost.wait().unwrap().signal(), Some(Signal::KILL.as_raw()));
+    assert!(crash::try_crash(&mut lost, Some(&dir.0)).is_err());
+    assert!(fs::read_dir(&dir.0).unwrap().next().is_none());
+
+    let mut victim = spawn();
+    crash::try_crash(&mut victim, Some(&dir.0)).unwrap();
+    let status = victim.try_wait().unwrap().unwrap();
+    assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
+    let marker = format!("crash-collective-{}", victim.id());
+    assert!(dir.0.join(marker).is_file());
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}
+
+#[test]
 fn stop_sweeps_the_stale_reader_and_live_share_even_after_an_unsafe_host() {
     for (command, unsafe_host) in [("stop", false), (RECOVER, false), (RECOVER, true)] {
         let dir = PrivateDir::new();
@@ -657,7 +689,7 @@ fn stop_sweeps_the_stale_reader_and_live_share_even_after_an_unsafe_host() {
         dir.wait_status("Reader: joined");
         let share = dir.spawn("share");
         dir.wait_status("Serving: 1 snapshot");
-        drop(reader);
+        reader.crash();
         let host = dir.0.join("a/host");
         if unsafe_host {
             crate::control::directory(&host, true).unwrap().unwrap();
@@ -702,7 +734,7 @@ fn stale_unsafe_and_missing_leased_endpoints_never_imply_absence() {
     uncertain();
     unknown(dir.spawn(RECOVER));
     fs::rename(dir.0.join("saved"), &path).unwrap();
-    drop(host); // abrupt exit, leaving a refused socket but no lease
+    host.crash(); // Leave a refused socket but no lease.
     uncertain();
     assert!(path.exists());
     assert!(!dir.0.join("a/reader").exists());
@@ -714,7 +746,7 @@ fn recovery_does_not_remove_leased_linked_or_non_private_crash_leftovers() {
     let dir = PrivateDir::new();
     let host = dir.spawn("host");
     dir.wait_status("Foreground host");
-    drop(host);
+    host.crash();
     let owner = dir.0.join("a/host");
     let path = owner.join("control.sock");
     let mut lease = crate::control::directory(&owner, false).unwrap().unwrap();

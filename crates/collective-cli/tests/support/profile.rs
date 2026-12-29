@@ -35,8 +35,7 @@ pub fn expect_profile(pid: u32) {
     }
 }
 
-// Crash-recovery tests intentionally SIGKILL a live child before it can flush
-// counters; clear its expected PID and record `killed-child` instead.
+// A cleanup kill is always a coverage gap, never a confirmed recovery step.
 #[allow(dead_code)]
 pub fn killed_child(pid: u32) {
     if let Some(dir) = env::var_os("COLLECTIVE_DX_CHILDREN") {

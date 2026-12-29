@@ -2,7 +2,7 @@
 title: "Engineering health: developer feedback and test effectiveness"
 description: How to tell what made a check slower and which changed behavior still needs a test.
 author: Collective contributors
-ms.date: 2026-12-27
+ms.date: 2026-12-28
 ms.topic: reference
 keywords:
   - adr
@@ -24,6 +24,10 @@ change leaves untested. Collect a baseline before warning about slowdowns.
 Confirm them on comparable runs. A coverage percentage is a reason to
 look at a test, not evidence that it checks the right thing.
 
+**Keep crash-recovery tests in coverage.** Allow missing counters only
+when the test confirms its deliberate `SIGKILL` of a live child. Count
+all executable locations and credit only observed hits.
+
 **Collective owns the measurements and the decisions.** A contributor
 and continuous integration (CI) must be able to produce and interpret
 the same report without Fabrica, the issue automation runner. Reuse its
@@ -35,7 +39,8 @@ sets advisory developer experience policy, not a ninth dimension of
 existing check, timeout, workflow, tool installation, merge rule, product
 baseline, threshold or scenario.
 
-Status: Accepted
+Status: Accepted; amended 2026-12-28 by
+[ADR 0029](./0029-crash-recovery-coverage.md)
 
 ## Which wait got longer?
 
@@ -205,8 +210,14 @@ recompilation change both the binary and its execution.
    through that isolation, using a private absolute path unique per run,
    binary and process (`%m-%p.profraw`). Wait for exits, merge profiles
    with the matching binaries and verify a line reached only in a child.
-   Missing counters, killed children or an uninstrumented nested build
-   make the affected result partial.
+   Missing counters, unexpected kills (including cleanup) or an unverified
+   nested build make the affected result partial. Under
+   [ADR 0029](./0029-crash-recovery-coverage.md), a recovery test must
+   explicitly kill a live child, wait for it and verify that `SIGKILL`
+   caused its death. Exempt only that child's unflushed counters. It
+   cannot satisfy a required harness or child-only hit. Report the number
+   of such deaths and the omission only in `<run>.txt`, not in the
+   version 1 JSON record.
 2. **Count production code.** For each crate count executable lines and,
    separately, regions (source spans with their own counters). A hit
    means a positive merged count. Count each source location once even
