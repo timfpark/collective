@@ -226,11 +226,19 @@ changed lines by repository path and line number. Keep both local.
   Review this filter when introducing new ways to declare modules.
 - The runner points `COLLECTIVE_BIN` at this build's debug CLI. It checks
   for a separate profile from each isolated CLI process and a hit in
-  each command-line entrypoint (CLI and simulator). A missing profile,
-  killed child, nested CLI build or missing expected map makes the affected
-  totals **partial**. Some session recovery tests deliberately kill a
-  process. Observed counts for incomplete runs are diagnostic only, not
-  comparison samples.
+  each command-line entrypoint (CLI and simulator). A missing required
+  profile or hit, unexpected kill (including cleanup), nested CLI build
+  or missing expected map makes affected totals **partial** and affected
+  changed lines **unavailable**. Observed counts for incomplete runs are
+  diagnostic only, not comparison samples.
+
+**[Crash recovery](./adrs/0029-crash-recovery-coverage.md) is the sole
+exception.** A test must explicitly kill a live child, wait for it and
+verify `SIGKILL`. Only `<run>.txt` reports how many processes died this
+way and notes the omitted counters. One test can kill several processes.
+None can supply a required profile or entrypoint hit. All executable
+lines and regions still count, so code reached only by those children
+can appear uncovered even in an `ok` sample.
 
 ## Benchmark a revision
 

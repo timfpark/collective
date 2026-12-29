@@ -18,7 +18,11 @@ exit codes and the two output streams separately. They and the walkthrough
 use the [isolated command builder](../../tests/support/profile.rs).
 During [local coverage](../../../../docs/check-timing.md#measure-coverage-separately)
 only the absolute `LLVM_PROFILE_FILE` destination passes through environment
-clearing. Record child IDs in the parent and wait for exits. Follow
+clearing. Record child IDs in the parent and wait for exits. For deliberate
+crash recovery, both the session tests and walkthrough use `Running::crash`
+to [verify the kill](../../tests/support/crash.rs) and record the harness
+and process ID. Never use `drop` to simulate a crash: cleanup kills still
+make coverage partial. Follow
 [ADR 0019](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 when adding commands.
 

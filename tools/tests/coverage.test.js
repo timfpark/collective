@@ -156,7 +156,7 @@ rename to ${build}
 `,
 };
 const replay = (run = {}, changes = diff) => collect(metadata, scope, changes, {
-  exported, childProblem: null, status: 0, signal: null, ...run,
+  exported, childProblem: null, deliberateCrashes: 0, status: 0, signal: null, ...run,
 }, 321.4);
 function sample(record, name, scope = "workspace") {
   const item = record.samples.find((s) => s.metric === `coverage.${name}` && s.scope === scope);
@@ -273,62 +273,62 @@ it("uses a fresh debug CLI and detects missing profiles, killed children and nes
   for (const dir of runs) assert.ok(!fs.existsSync(dir));
 });
 
-it("classifies a deliberately killed walkthrough child and applies deterministic child-check precedence", () => {
-  const scenarios = [
-    [
-      "killed-child",
-      (target, children) => {
-        for (const [pid, harness] of [[0, "cli"], [1, "walkthrough"], [2, "filesystem"]]) {
-          fs.writeFileSync(path.join(children, `${harness}-${pid}`), "");
-          fs.writeFileSync(path.join(target, `123_0-${pid}.profraw`), "profile");
-        }
-        // Deliberately SIGKILLed walkthrough child: expectation cleared and marker written.
-        const killed = path.join(children, "walkthrough-9");
-        fs.writeFileSync(killed, "");
-        fs.unlinkSync(killed);
-        fs.writeFileSync(path.join(children, "killed-child"), "");
-      },
-    ],
-    [
-      "unverified-nested-build",
-      (target, children) => {
-        // Unmatched PID sorts before nested-build and must not mask it.
-        fs.writeFileSync(path.join(children, "cli-1"), "");
-        fs.writeFileSync(path.join(children, "killed-child"), "");
-        fs.writeFileSync(path.join(children, "nested-build"), "");
-        fs.writeFileSync(path.join(target, "123_0-2.profraw"), "profile");
-      },
-    ],
-    [
-      "missing-child-profile",
-      (_target, children) => {
-        fs.writeFileSync(path.join(children, "cli-1"), "");
-        fs.writeFileSync(path.join(children, "killed-child"), "");
-      },
-    ],
-    [
-      "missing-child-harness",
-      (target, children) => {
-        for (const [pid, harness] of [[0, "cli"], [1, "walkthrough"]]) {
-          fs.writeFileSync(path.join(children, `${harness}-${pid}`), "");
-          fs.writeFileSync(path.join(target, `123_0-${pid}.profraw`), "profile");
-        }
-        fs.writeFileSync(path.join(children, "killed-child"), "");
-      },
-    ],
-  ];
-  for (const [expected, setup] of scenarios) {
-    const run = instrument(scope.isolated, (_command, args, { env }) => {
-      const target = env.CARGO_LLVM_COV_TARGET_DIR;
-      fs.mkdirSync(path.join(target, "debug"));
-      fs.writeFileSync(env.COLLECTIVE_BIN, "");
-      setup(target, env.COLLECTIVE_DX_CHILDREN);
-      fs.writeFileSync(args.at(-1), JSON.stringify(exported));
-      return { status: 0, signal: null };
-    });
-    const { record } = replay(run);
-    assert.equal(sample(record, "lines", "collective-cli").status, "partial");
-    assert.equal(sample(record, "lines", "collective-cli").reason, expected);
+const survivors = ["cli-1", "walkthrough-2", "filesystem-3"];
+function withCrashes(markers, profiles = [1, 2, 3], data = exported) {
+  return instrument(scope.isolated, (_, args, { env }) => {
+    const target = env.CARGO_LLVM_COV_TARGET_DIR;
+    fs.mkdirSync(path.join(target, "debug"));
+    fs.writeFileSync(env.COLLECTIVE_BIN, "");
+    for (const name of [
+      ...markers, "walkthrough-4", "crash-walkthrough-4", "crash-collective-5", "crash-collective-6",
+    ]) fs.writeFileSync(path.join(env.COLLECTIVE_DX_CHILDREN, name), "");
+    for (const pid of profiles) fs.writeFileSync(path.join(target, `123_0-${pid}.profraw`), "profile");
+    fs.writeFileSync(args.at(-1), JSON.stringify(data));
+    return { status: 0, signal: null };
+  });
+}
+
+it("reports confirmed deaths only in text evidence without changing hits, totals or diff semantics", () => {
+  const run = withCrashes(survivors);
+  for (const changes of [diff, { ...diff, patch: "" }, { base: null, patch: null }]) {
+    const { record, report, evidence } = replay(run, changes);
+    const ordinary = replay({}, changes);
+    assert.deepEqual(record, ordinary.record);
+    assert.equal(report, ordinary.report);
+    assert.doesNotMatch(report, /SIGKILL|unflushed/i);
+    assert.match(evidence, /Confirmed crash-recovery SIGKILLs: 3\. Unflushed counters .* omitted/);
+  }
+  const { record } = replay(run);
+  for (const name of ["collective-cli", "workspace"]) {
+    const changed = sample(record, "changed_lines", name);
+    assert.deepEqual([changed.status, changed.value, changed.total], ["ok", 1, 2]);
+  }
+});
+
+it("never lets a confirmed crash satisfy a required child check or mask another loss", () => {
+  const missingMap = { ...parent, files: parent.files.filter((f) => f.filename !== cli) };
+  for (const [reason, markers, profiles, data] of [
+    ["killed-child", [...survivors, "killed-child"]],
+    ["unverified-nested-build", ["cli-7", "killed-child", "nested-build"]],
+    ["missing-child-profile", ["cli-7", "killed-child"]],
+    ["missing-child-profile", [...survivors, "walkthrough-7"]],
+    ["missing-child-profile", [...survivors, "cli-5"]],
+    ["missing-child-harness", ["cli-1", "filesystem-3", "killed-child"], [1, 3]],
+    ["missing-child-counter", survivors, [1, 2, 3], { ...exported, data: [parent] }],
+    ["missing-map", survivors, [1, 2, 3], { ...exported, data: [missingMap] }],
+    ["ambiguous-child-profile", survivors, [1, 2, 3, 4]],
+    ["ambiguous-child-profile", [...survivors, "crash-walkthrough-7"]],
+    ["ambiguous-child-profile", [...survivors, "crash-collective-4"]],
+  ]) {
+    const { record, evidence } = replay(withCrashes(markers, profiles, data));
+    for (const name of ["collective-cli", "workspace"]) {
+      for (const metric of ["lines", "regions", "changed_lines"]) {
+        const status = metric === "changed_lines" ? "missing" : "partial";
+        assert.deepEqual(sample(record, metric, name), { metric: `coverage.${metric}`, scope: name, status, reason });
+      }
+    }
+    assert.equal(sample(record, "lines", "collective-fs").status, "ok");
+    if (reason === "killed-child") assert.match(evidence, /Confirmed crash-recovery SIGKILLs: 3\./);
   }
 });
 
