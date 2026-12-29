@@ -174,10 +174,12 @@ function difference(s, row, pairs) {
   }
   const prior = median(row.recent.map((p) => p[1]));
   const delta = s.value - prior;
-  if (!duration(s)) return { prior: `${number(prior)} ${s.unit}`, change: `${signed(delta)} ${s.unit}` };
+  if (s.unit !== "ms") return { prior: `${number(prior)} ${s.unit}`, change: `${signed(delta)} ${s.unit}` };
+  const change = `${signed(delta / 1000)} s`;
+  if (!duration(s)) return { prior: seconds(prior), change };
   return {
     prior: `${seconds(prior)} (initial ${seconds(row.initial)})`,
-    change: `${signed(delta / 1000)} s` + (prior ? ` (${signed(100 * delta / prior)}%)` : ""),
+    change: change + (prior ? ` (${signed(100 * delta / prior)}%)` : ""),
     note: verdict(s, prior, pairs),
   };
 }
@@ -277,4 +279,4 @@ function command([file, ...args]) {
   return compare(read(file), history, options);
 }
 
-module.exports = { WINDOW, BLOCK, advance, table, compare, command };
+module.exports = { WINDOW, BLOCK, advance, ineligible, table, compare, command };

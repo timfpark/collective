@@ -12,6 +12,7 @@ const { sample, workloads } = require("../dx/benchmark/build");
 const { observe } = require("../dx/check");
 const { Check } = require("../dx/collector");
 const { history: mainHistory, publish } = require("../dx/history");
+const { advance, table } = require("../dx/trends");
 
 const sha = (n) => n.toString(16).padStart(8, "0") + "a".repeat(32);
 const ms = (value, metric = "test.build") => sample(metric, "workspace", value, "ms");
@@ -119,32 +120,44 @@ test("warm edits use 500 ms; binary size and dependencies are cost diagnostics, 
   assert.doesNotMatch(text, /slowdown|unconfirmed/);
 });
 
-test("a build dispatch measuring another revision cannot seed scheduled main history", async () => {
-  const metadata = check(1);
+test("quiet nights and off-revision dispatches preserve the previous benchmark window and drift anchor", async () => {
+  const metadata = check(21);
   const cli = workloads({ features: {} })[0];
+  const release = (n, value) => build(check(n), cli, [sample(cli.metric, cli.scope, value, "ms")]);
+  const batch = (n, value) => build(check(n), { id: "batch" }, [ms(value, "build.cost")]);
+  const prior = [];
+  advance(prior, window((n) => [release(n, 60000), batch(n, 180000)]).flat());
   const files = new Map([
-    ["build.release-cli.json", build(metadata, cli, [sample(cli.metric, cli.scope, 60000, "ms")])],
-    ["build.batch.json", build(metadata, { id: "batch" }, [ms(180000, "build.cost")])],
+    ["build.release-cli.json", release(21, 70000)],
+    ["build.batch.json", batch(21, 181000)],
+    ["comparison.dx", {
+      version: 1, repo: metadata.repo, revision: metadata.revision, run: "21", job: "1021", attempt: 1,
+      through: 20, onMain: true, diagnostics: "42", unavailable: false, groups: prior, skipped: "",
+    }],
   ]);
   const repository = { full_name: metadata.repo };
   const run = {
-    id: 1, repository, head_repository: repository, run_attempt: 1, head_branch: "main", head_sha: sha(1),
+    id: 21, repository, head_repository: repository, run_attempt: 1, head_branch: "main", head_sha: sha(21),
     conclusion: "success", event: "schedule", path: ".github/workflows/build-benchmark.yml",
   };
   const responses = new Map([
-    ["workflows/build-benchmark.yml/runs?branch=main&status=success&per_page=100", { workflow_runs: [
-      { ...run, id: 3, event: "workflow_dispatch", display_title: `Build benchmark ${sha(5)}` },
-      { ...run, id: 2, run_attempt: 2 }, run,
+    ["artifacts?per_page=100", { total_count: 101, artifacts: [] }],
+    ["workflows/build-benchmark.yml/runs?branch=main&status=success&per_page=100&page=1", { workflow_runs: [
+      { ...run, id: 49, event: "workflow_dispatch", display_title: `Build benchmark ${sha(5)}` },
+      { ...run, id: 48, run_attempt: 2 }, ...Array.from({ length: 25 }, (_, i) => ({ ...run, id: 47 - i })),
+      run, { ...run, id: 20, head_sha: sha(20) },
     ] }],
-    ["runs/1/artifacts?name=dx-build-1-1", { artifacts: [
-      { id: 42, name: "dx-build-1-1", size_in_bytes: 2000, workflow_run: run },
+    ["runs/21/artifacts?name=dx-build-21-1", { artifacts: [
+      { id: 42, name: "dx-build-21-1", size_in_bytes: 2000, workflow_run: run },
     ] }],
-    ["runs/1/jobs", { jobs: [{ name: "benchmark", id: 1001, run_id: 1, run_attempt: 1,
-      conclusion: "success", head_sha: sha(1) }] }],
+    ["runs/21/jobs", { jobs: [{ name: "benchmark", id: 1021, run_id: 21, run_attempt: 1,
+      conclusion: "success", head_sha: sha(21) }] }],
     ["artifacts/42/zip", files],
   ]);
-  const { groups } = await mainHistory(check(4), "build", async (url) => responses.get(url), (data) => data);
-  assert.deepEqual(groups.map((g) => g.last.invocation).sort(), ["build.batch", "build.release-cli"]);
+  const { groups, through } = await mainHistory(check(50), "build", async (url) => responses.get(url), (data) => data);
+  assert.equal(through, 21);
+  assert.match(table(release(50, 78000), groups), /60 s \(initial 60 s\).*unconfirmed/);
+  assert.match(table(batch(50, 185000), groups), /180 s \| 185 s \| \+5 s \| cost diagnostic/);
 });
 
 test("coverage compares per-scope percentages and denominators, not changed-line percentages or partial counts", () => {
@@ -201,11 +214,23 @@ test("Actions and offline replay share the same table, anchored drift, provenanc
   const repo = template.repo;
   let downloads = 0;
   async function get(endpoint) {
-    if (endpoint.startsWith("workflows/")) return { workflow_runs: [...artifacts.keys()].map((id) => ({
-      id, repository: { full_name: repo }, head_repository: { full_name: repo },
-      run_attempt: 1, head_branch: "main", head_sha: sha(id), conclusion: "success", event: "push",
-      path: ".github/workflows/ci.yml",
-    })) };
+    if (endpoint === "artifacts?per_page=100") return {
+      total_count: artifacts.size, artifacts: [...artifacts.keys()].map((id) => ({
+        id, name: `dx-check-${id}-1`, size_in_bytes: 512,
+        workflow_run: { id, head_branch: "main", head_sha: sha(id) },
+      })),
+    };
+    if (endpoint.startsWith("workflows/")) {
+      const params = new URLSearchParams(endpoint.split("?")[1]);
+      const size = Number(params.get("per_page"));
+      const offset = (Number(params.get("page")) - 1) * size;
+      const ids = [...artifacts.keys(), 22].sort((a, b) => b - a);
+      return { total_count: ids.length, workflow_runs: ids.slice(offset, offset + size).map((id) => ({
+        id, repository: { full_name: repo }, head_repository: { full_name: repo },
+        run_attempt: 1, head_branch: "main", head_sha: sha(id), conclusion: "success", event: "push",
+        path: ".github/workflows/ci.yml",
+      })) };
+    }
     const [, number, action] = endpoint.split("/");
     const id = Number(number);
     if (action === "jobs") return { jobs: [{ name: "Repository checks", id: 1000 + id,
@@ -214,8 +239,7 @@ test("Actions and offline replay share the same table, anchored drift, provenanc
       downloads++;
       return artifacts.get(id);
     }
-    return { artifacts: [{ id, name: `dx-check-${id}-1`, size_in_bytes: 512,
-      workflow_run: { id, head_branch: "main", head_sha: sha(id) } }] };
+    throw new Error(`unexpected per-run request: ${endpoint}`);
   }
   async function publishCheck(n, fetch = get) {
     const tmp = path.join(root, String(n));
@@ -234,21 +258,26 @@ test("Actions and offline replay share the same table, anchored drift, provenanc
     return { dir, text: fs.readFileSync(summary, "utf8") };
   }
   for (const record of window((n) => check(n))) artifacts.set(Number(record.run), new Map([["check.json", record]]));
-  const first = await publishCheck(21);
-  assert.equal(downloads, 20);
-  assert.match(first.text, /unconfirmed.*\/runs\/21\/artifacts\/123/);
-  for (let n = 22; n <= 31; n++) await publishCheck(n);
-  const { dir, text } = await publishCheck(32);
-  assert.equal(downloads, 31);
-  assert.match(text, /78 s \(initial 60 s\).*sustained drift.*00000015aaaa/);
+  const unknown = check(21);
+  unknown.environment.fetch = "unknown";
+  artifacts.set(21, new Map([["check.json", unknown]]));
+  // Run 22 has no artifact. Reaching 20 measurements now requires page two.
+  const first = await publishCheck(23);
+  assert.equal(downloads, 21);
+  assert.match(first.text, /1 missing or skipped artifacts, 1 unknown conditions/);
+  assert.match(first.text, /unconfirmed.*\/runs\/23\/artifacts\/123/);
+  for (let n = 24; n <= 33; n++) await publishCheck(n);
+  const { dir, text } = await publishCheck(34);
+  assert.equal(downloads, 32);
+  assert.match(text, /78 s \(initial 60 s\).*sustained drift.*00000017aaaa/);
   const offline = execFileSync(process.execPath, [require.resolve("../dx"), "--replay", dir], { encoding: "utf8" });
   assert.equal(offline, text);
   const warnings = t.mock.method(console, "error", () => {});
-  artifacts.get(32).get("check.json").job = "12345";
-  const invalid = await publishCheck(33);
+  artifacts.get(34).get("check.json").job = "12345";
+  const invalid = await publishCheck(35);
   assert.match(invalid.text, /history unavailable.*showing this run only/);
   assert.doesNotMatch(invalid.text, /slowdown|unconfirmed|sustained drift/);
-  const failed = await publishCheck(34, async () => { throw new Error("offline"); });
+  const failed = await publishCheck(36, async () => { throw new Error("offline"); });
   assert.match(failed.text, /fetch failed.*\n\n.*\n.*\n.*78 s.*No comparison/);
   assert.equal(warnings.mock.callCount(), 2);
 });

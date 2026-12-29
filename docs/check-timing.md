@@ -137,8 +137,10 @@ node tools/dx --replay downloaded/
 ```
 
 The [Actions reader](../tools/dx/history.js) uses read-only access to
-look back up to 20 successful first runs on `main`. It verifies the
-workflow, branch, tested revision, job and artifact. The compact
+find 20 successful first measurements among up to 100 `main` runs.
+Quiet nights, missing artifacts and unknown conditions do not take
+slots in the window. The reader verifies the workflow, branch, tested
+revision, job and artifact. The compact
 `comparison.dx` file holds the **inputs** to this run's comparison:
 the prior windows, initial medians, drift intervals and diagnostic
 artifact ID. A later run can reuse that window and fetch just the newer

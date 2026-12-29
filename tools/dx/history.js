@@ -5,7 +5,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { MAX_BYTES, MAX_SAMPLES, read, revision, validate, validateSample } = require("./index");
-const { WINDOW, BLOCK, advance, table } = require("./trends");
+const { shouldMeasure } = require("./benchmark/plan");
+const { WINDOW, BLOCK, advance, ineligible, table } = require("./trends");
 
 const LIMIT = 2 ** 21;
 const snapshotName = "comparison.dx";
@@ -116,12 +117,16 @@ function trustedRun(run, repo, kind) {
       (run.event === "workflow_dispatch" && run.display_title === `Build benchmark ${run.head_sha}`));
 }
 
-async function download(run, kind, get, unzip) {
+async function download(run, kind, index, get, unzip) {
   const prefix = `runs/${run.id}`;
   const name = `dx-${kind}-${run.id}-1`;
-  const { artifacts } = await get(`${prefix}/artifacts?name=${name}`);
-  const artifact = artifacts.find((item) => item.name === name && !item.expired);
-  if (!artifact) return null;
+  const matches = (item) => item.name === name && item.workflow_run?.id === run.id;
+  let artifact = index.artifacts.find(matches);
+  // In a busy repository even yesterday's benchmark may be off the first page.
+  if (!artifact && index.total_count > index.artifacts.length) {
+    artifact = (await get(`${prefix}/artifacts?name=${name}`)).artifacts.find(matches);
+  }
+  if (!artifact || artifact.expired) return null;
   const origin = artifact.workflow_run;
   requireData(origin.id === run.id && origin.head_branch === "main" && origin.head_sha === run.head_sha &&
     positive(artifact.id) && positive(artifact.size_in_bytes) && artifact.size_in_bytes <= LIMIT);
@@ -148,32 +153,55 @@ async function download(run, kind, get, unzip) {
 
 async function history(record, kind, get, unzip = unpack) {
   const workflow = kind === "check" ? "ci" : "build-benchmark";
-  const result = await get(`workflows/${workflow}.yml/runs?branch=main&status=success&per_page=100`);
-  const runs = result.workflow_runs.filter((run) => run.id < Number(record.run) && trustedRun(run, record.repo, kind))
-    .sort((a, b) => b.id - a.id).slice(0, WINDOW);
+  // A single benchmark page covers the 90-day retention period, including
+  // quiet nights. Keep the common PR lookup small and page only across gaps.
+  const pageSize = kind === "check" ? WINDOW : 100;
+  const list = (page) => get(`workflows/${workflow}.yml/runs?branch=main&status=success&per_page=${pageSize}&page=${page}`);
+  const [first, index] = await Promise.all([list(1), get("artifacts?per_page=100")]);
   const records = [];
+  const revisions = new Set();
   let groups;
-  let through = null;
+  let through = 0;
+  let newest = null;
   let missing = 0;
-  for (const run of runs) {
-    // The last summary carries its input window. Fill any intervening runs
-    // that were still in progress then, rather than downloading it all again.
-    if (through && run.id <= through) break;
-    const prior = await download(run, kind, get, unzip);
-    if (!prior) {
-      missing++;
-      continue;
+  for (let page = 1; page * pageSize <= 100; page++) {
+    const { workflow_runs: runs } = page === 1 ? first : await list(page);
+    const trusted = runs.filter((r) => r.id < Number(record.run) && trustedRun(r, record.repo, kind))
+      .sort((a, b) => b.id - a.id);
+    const pending = kind === "check" ? trusted :
+      trusted.filter((r, i) => shouldMeasure(r.event, r.head_sha, trusted.slice(i + 1)));
+    // Usually only the latest snapshot is needed. Bootstrap older records in
+    // small batches, counting measured revisions rather than workflow runs.
+    while (pending.length && pending[0].id > through && revisions.size < WINDOW) {
+      const width = Math.min(records.length ? 4 : 1, WINDOW - revisions.size);
+      const batch = pending.splice(0, width).filter((r) => r.id > through);
+      const results = await Promise.all(batch.map((run) => download(run, kind, index, get, unzip)));
+      for (const [n, prior] of results.entries()) {
+        const run = batch[n];
+        if (run.id <= through) break;
+        if (!prior) {
+          missing++;
+          continue;
+        }
+        newest ??= run.id;
+        records.push(...prior.records);
+        if (prior.records.some((r) => !ineligible(r))) revisions.add(run.head_sha);
+        if (!groups && prior.snapshot && !prior.snapshot.unavailable) {
+          groups = prior.snapshot.groups;
+          through = prior.snapshot.through ?? 0;
+        }
+      }
     }
-    records.push(...prior.records);
-    if (!groups && prior.snapshot && !prior.snapshot.unavailable) {
-      groups = prior.snapshot.groups;
-      through = prior.snapshot.through;
-    }
+    const oldest = Math.min(...runs.map((r) => r.id));
+    if (runs.length < pageSize || page * pageSize >= first.total_count ||
+        revisions.size >= WINDOW || through >= oldest) break;
+    if (index.total_count === index.artifacts.length && !index.artifacts.some((a) =>
+      a.name.startsWith(`dx-${kind}-`) && a.workflow_run?.head_branch === "main" && a.workflow_run.id < oldest)) break;
   }
   groups ??= [];
   const excluded = advance(groups, records);
   const skipped = [missing && `${missing} missing or skipped artifacts`, excluded].filter(Boolean).join(", ");
-  return { groups, skipped, through: runs[0]?.id ?? null, unavailable: false };
+  return { groups, skipped, through: newest, unavailable: false };
 }
 
 function actions(env) {
@@ -202,7 +230,7 @@ async function publish(kind, env, get = actions(env), unzip = unpack) {
   try {
     prior = await history(record, kind, get, unzip);
   } catch (error) {
-    console.error(`::warning::collective.dx: main history unavailable (${error.code ?? error.name})`);
+    console.error(`::warning::collective.dx: main history unavailable (${error.name === "TimeoutError" ? "timeout" : error.code ?? error.name})`);
     prior = { groups: [], skipped: "", through: null, unavailable: true };
   }
   const data = checkSnapshot({ version: 1, repo, revision, run, job, attempt, onMain,
