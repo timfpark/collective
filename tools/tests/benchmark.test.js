@@ -1,9 +1,13 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { test } = require("node:test");
 const { context } = require("../dx/collector");
-const { render } = require("../dx");
+const { read, render } = require("../dx");
 const { record } = require("../dx/benchmark");
 const { dependencies, patch, run, sample, verifyBuild, workloads } = require("../dx/benchmark/build");
 const { shouldMeasure } = require("../dx/benchmark/plan");
@@ -51,6 +55,39 @@ test("optional shipping builds, default builds and primed edits cannot share an 
   assert.equal(edit.environment.target_origin, "existing");
   assert.ok(edit.environment.warmed_by);
   assert.match(render(edit), /build.edit.*500 ms/);
+});
+
+test("prerelease and unreadable toolchains still publish a wrong-toolchain batch", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "collective-benchmark-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.cpSync(path.resolve(__dirname, "../dx"), path.join(root, "tools/dx"), { recursive: true });
+  function stub(name, script) {
+    fs.writeFileSync(path.join(root, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  }
+  stub("git", `echo ${"a".repeat(40)}`);
+  stub("tar", `: > Cargo.lock\necho 'channel = "1.2.3"' > rust-toolchain.toml`);
+  stub("rustc", 'echo "$TEST_RUSTC"');
+  stub("cargo", 'echo "$TEST_CARGO"');
+
+  const host = "x86_64-unknown-linux-gnu";
+  for (const [rust, cargo, expected] of [
+    [`release: 1.2.3-nightly\nhost: ${host}`, "cargo 1.2.3", [null, "1.2.3", host]],
+    ["release: 1.2.3\nhost: invalid/host", "cargo 1.2.3-beta.1", ["1.2.3", null, null]],
+    ["unrecognized", "unrecognized", [null, null, null]],
+  ]) {
+    const result = spawnSync(process.execPath, ["tools/dx/benchmark"], {
+      cwd: root, encoding: "utf8",
+      env: { ...process.env, PATH: `${root}${path.delimiter}${process.env.PATH}`, GITHUB_ACTIONS: "false",
+        TEST_RUSTC: rust, TEST_CARGO: cargo },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /build\.fetch partial \(wrong-toolchain\)/, result.stderr);
+    const out = /^Results: (.+)$/m.exec(result.stdout)[1];
+    const batch = read(path.join(root, out, "records/build.batch.json"));
+    assert.equal(batch.outcome.failure_class, "setup");
+    const { environment } = batch;
+    assert.deepEqual([environment.rustc, environment.cargo, environment.target], expected);
+  }
 });
 
 test("a spent budget stops before starting the next command", () => {

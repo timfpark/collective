@@ -211,4 +211,6 @@ if (require.main === module) {
   }
 }
 
-module.exports = { MAX_FAILURES, MAX_SAMPLES, label, validateSample, validate, deduplicate, read, render, coverageRatio };
+module.exports = {
+  MAX_FAILURES, MAX_SAMPLES, id, label, version, validateSample, validate, deduplicate, read, render, coverageRatio,
+};

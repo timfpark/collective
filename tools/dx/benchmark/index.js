@@ -7,7 +7,7 @@ const path = require("node:path");
 const { performance } = require("node:perf_hooks");
 const { parseArgs } = require("node:util");
 const { context } = require("../collector");
-const { render, validate } = require("..");
+const { id: isId, render, validate, version: isVersion } = require("..");
 const { Failure, run, workloads, sample, build } = require("./build");
 
 const fetchSpec = { id: "fetch", metric: "build.fetch", scope: "workspace" };
@@ -58,10 +58,13 @@ function prepare(trial, metadata) {
   environment.lockfile = createHash("sha256").update(source("Cargo.lock")).digest("hex");
   const pin = /^channel\s*=\s*"(\d+\.\d+\.\d+)"/m.exec(source("rust-toolchain.toml"))?.[1];
   const rust = run("rustc", ["-vV"], trial).stdout;
-  environment.rustc = /^release: (\S+)$/m.exec(rust)?.[1];
-  environment.target = /^host: (\S+)$/m.exec(rust)?.[1];
-  environment.cargo = /^cargo (\S+)/.exec(run("cargo", ["--version"], trial).stdout)?.[1];
-  if (!pin || environment.rustc !== pin || environment.cargo !== pin) throw new Failure("wrong-toolchain", "setup");
+  const rustc = /^release: (\S+)$/m.exec(rust)?.[1];
+  const target = /^host: (\S+)$/m.exec(rust)?.[1];
+  environment.rustc = isVersion(rustc) ? rustc : null;
+  environment.target = isId(target) ? target : null;
+  const cargo = /^cargo (\S+)/.exec(run("cargo", ["--version"], trial).stdout)?.[1];
+  environment.cargo = isVersion(cargo) ? cargo : null;
+  if (!isVersion(pin) || rustc !== pin || cargo !== pin) throw new Failure("wrong-toolchain", "setup");
   if (metadata.source === "actions" && environment.target !== "x86_64-unknown-linux-gnu") {
     throw new Failure("wrong-build-host", "setup");
   }

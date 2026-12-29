@@ -119,10 +119,15 @@ node tools/dx/benchmark --revision "$(git rev-parse HEAD~1)"
 ```
 
 The default is the committed `HEAD`, not uncommitted edits. The runner
-unpacks that commit into temporary storage. It times `cargo fetch --locked`
-separately and reports observed downloads and registry packages already
-cached. All builds then run offline with four jobs, compiler wrappers
-disabled and Cargo timing reports enabled.
+unpacks that commit into temporary storage. If `rustc` or Cargo doesn't
+match the pinned version, the runner stops before fetching and reports
+`wrong-toolchain` in `build.batch`. The record uses `null` for prerelease
+or unrecognized versions and invalid host identifiers.
+
+The runner times `cargo fetch --locked` separately and reports observed
+downloads and registry packages already cached. All builds then run
+offline with four jobs, compiler wrappers disabled and Cargo timing
+reports enabled.
 
 - Clean releases use separate empty output and intermediate directories
   for the shipping CLI and the default workspace. The CLI measurement
