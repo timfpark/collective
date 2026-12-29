@@ -75,7 +75,7 @@ function itemEnd(items, start) {
 
 function analyze(source, flags, inactive) {
   const items = tokens(source);
-  const excluded = new Set();
+  const excluded = new Map();
   const modules = [];
   let expected = false;
   for (let i = 0; i < items.length; i++) {
@@ -90,7 +90,7 @@ function analyze(source, flags, inactive) {
           (attr.startsWith("cfg(") && !enabled(attr.slice(4, -1), flags, inactive))) {
         if (inner) return null;
         i = itemEnd(items, end + 1);
-        for (let n = line; n <= items[i].line; n++) excluded.add(n);
+        for (let n = line; n <= items[i].line; n++) excluded.set(n, attr);
       } else {
         i = end;
       }

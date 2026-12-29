@@ -55,7 +55,11 @@ function readMaps(scope, exported) {
       for (const [line, col, end, endCol, hits, id, , kind] of regions) {
         const file = sources[id];
         // Kind 0 is a code region, not a gap, expansion or skipped region.
-        if (kind !== 0 || !file || file.excluded.has(line)) continue;
+        if (kind !== 0 || !file) continue;
+        if (file.excluded.has(line)) {
+          if (file.excluded.get(line) === "cfg(test)") file.excludedTest ??= line;
+          continue;
+        }
         if (![line, col, end, endCol].every((n) => Number.isSafeInteger(n) && n > 0) ||
             end < line || end > file.length) throw new Error("invalid LLVM region");
         merge(file.regions, `${line}:${col}-${end}:${endCol}`, hits);
@@ -107,12 +111,15 @@ function measure(scope, exported, patch, childProblem) {
   }
   for (const [path, file] of files) {
     const { crate, lines, regions, changed, expected, probe } = file;
+    if (file.excludedTest) details.push(`Excluded mapped #[cfg(test)] line: ${path}:${file.excludedTest}`);
     if ((expected || lines.size || regions.size) && (!lines.size || !regions.size)) {
       gaps.set(crate, "missing-map");
       if (exported) details.push(`Incomplete map: ${path}`);
     } else if (probe !== undefined && !lines.get(probe)) {
       if (!gaps.has(crate)) gaps.set(crate, "missing-child-counter");
       details.push(`Missing child-only hit: ${path}${probe ? `:${probe}` : ""}`);
+    } else if (probe !== undefined && !childProblem) {
+      details.push(`Child-only hit: ${path}:${probe}`);
     }
     const totals = byCrate.get(crate);
     totals.lines.total += lines.size;
@@ -172,4 +179,32 @@ function measure(scope, exported, patch, childProblem) {
   return { samples, details };
 }
 
-module.exports = { measure };
+// A successful command alone does not certify that all maps and profiles
+// were collected. A first run can be complete without a diff base.
+function completeCoverage(record) {
+  const { environment, outcome, recipe, samples } = record;
+  if (outcome.status !== "ok" || !environment.image || !environment.rustc || !environment.cargo ||
+      !environment.target || !recipe.instrumentation.startsWith("cargo-llvm-cov-")) return false;
+  const scopes = new Set(samples.map((s) => s.scope));
+  if (!scopes.has("collective-cli") || scopes.has("collective-parity") ||
+      !samples.some((s) => s.metric === "coverage.cost" && s.scope === "workspace" && s.status === "ok" && s.unit === "ms")) {
+    return false;
+  }
+  for (const scope of scopes) {
+    for (const name of measures) {
+      const s = samples.find((item) => item.scope === scope && item.metric === `coverage.${name}`);
+      if (!s) return false;
+      if (name === "changed_lines") {
+        if (!record.base) {
+          if (s.status !== "missing" || s.reason !== "missing-merge-base") return false;
+          continue;
+        }
+        if (s.status === "skipped" && s.reason === "not-applicable") continue;
+      } else if (!s.value) return false;
+      if (s.status !== "ok" || s.unit !== "count" || !s.total) return false;
+    }
+  }
+  return true;
+}
+
+module.exports = { completeCoverage, measure };

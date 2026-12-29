@@ -6,9 +6,13 @@ const os = require("node:os");
 const path = require("node:path");
 const { after, it } = require("node:test");
 const { read, render } = require("../dx");
+const { spawnUntil } = require("../dx/budget");
 const { context } = require("../dx/collector");
-const { collect, instrument } = require("../dx/coverage");
+const { actionsContext, changes, collect, instrument } = require("../dx/coverage");
+const { plan } = require("../dx/coverage/plan");
+const { completeCoverage } = require("../dx/coverage/report");
 const { productionScope } = require("../dx/coverage/scope");
+const { publish, replay: replaySummary } = require("../dx/history");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "collective-coverage-test-"));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -184,6 +188,9 @@ it("merges child-only hits, excludes test-only Rust, and sums distinct locations
   }
   assert.match(render(record), /coverage\.regions 6\/8 count \(75\.00%/);
   assert.match(details.join("\n"), /collective-cli:extra.*target_os="macos"/);
+  assert.ok(details.includes(`Child-only hit: ${cli}:2`));
+  assert.ok(details.includes(`Excluded mapped #[cfg(test)] line: ${cli}:9`));
+  assert.ok(details.includes("Excluded packages: collective-parity, collective-mount"));
   assert.deepEqual(record.samples.filter((s) => s.unit === "ms").map((s) => [s.metric, s.value]), [["coverage.cost", 321]]);
   assert.equal(record.recipe.instrumentation, "cargo-llvm-cov-0.8.5");
   assert.ok(!JSON.stringify(record).includes(root));
@@ -237,7 +244,7 @@ it("uses a fresh debug CLI and detects missing profiles, killed children and nes
     const run = instrument(scope.isolated, (command, args, { env }) => {
       assert.equal(command, "cargo");
       assert.deepEqual(args.slice(0, -2), [
-        "llvm-cov", "--locked", "--offline", "--workspace", "--json", "--exclude", "collective-mount",
+        "llvm-cov", "--locked", "--offline", "--workspace", "--json", "--no-clean", "--exclude", "collective-mount",
       ]);
       const target = env.CARGO_LLVM_COV_TARGET_DIR;
       assert.ok(path.isAbsolute(target));
@@ -343,4 +350,116 @@ it("discards an unfinished export on termination but retains the coverage cost f
   assert.equal(sample(record, "lines").status, "partial");
   assert.equal(sample(record, "changed_lines").status, "missing");
   assert.equal(sample(record, "cost").value, 321);
+});
+
+it("records timeout gaps and elapsed cost even if preparation consumed the budget", () => {
+  const expired = spawnUntil(0, "not-a-command", [], {});
+  const stopped = instrument([], (...args) => spawnUntil(0, ...args));
+  for (const [input, run] of [[undefined, expired], [scope, stopped]]) {
+    const { record, evidence } = collect(metadata, input, diff, run, 1020001);
+    assert.equal(record.outcome.failure_class, "timeout");
+    assert.equal(record.outcome.exit_code, 124);
+    assert.equal(record.outcome.diagnostic_only, true);
+    assert.equal(sample(record, "cost").value, 1020001);
+    assert.equal(sample(record, "lines").status, "partial");
+    assert.equal(sample(record, "changed_lines").status, "missing");
+    assert.equal(sample(record, "regions", input ? "collective-cli" : "workspace").reason, "budget-exhausted");
+    assert.match(evidence, /time budget exhausted/);
+    assert.equal(completeCoverage(record), false);
+  }
+});
+
+function job(revision, run = 100) {
+  const dir = fs.mkdtempSync(path.join(root, "job-"));
+  return {
+    RUNNER_TEMP: dir, GITHUB_OUTPUT: path.join(dir, "output"), GITHUB_STEP_SUMMARY: path.join(dir, "summary"),
+    GITHUB_REPOSITORY: metadata.repo, GITHUB_RUN_ID: String(run), GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_EVENT_NAME: "schedule", GITHUB_REF: "refs/heads/main", GITHUB_SHA: revision,
+    DX_REVISION: revision, DX_IMAGE: `rust@sha256:${"d".repeat(64)}`, DX_JOB: String(run + 1000),
+    DX_DIAGNOSTICS: "12345",
+  };
+}
+
+function actionsRecord(env, problem = null, base = diff) {
+  const input = structuredClone(metadata);
+  input.revision = env.DX_REVISION;
+  Object.assign(input.environment, { rustc: "1.100.0", cargo: "1.100.0", target: "x86_64-unknown-linux-gnu" });
+  actionsContext(input, env);
+  return collect(input, scope, base, {
+    exported, status: 0, signal: null, deliberateCrashes: 3, childProblem: problem,
+  }, 123456).record;
+}
+
+async function prepare(env, runs) {
+  const repository = { full_name: env.GITHUB_REPOSITORY };
+  const jobs = (id, sha, attempt) => ({
+    name: "coverage", head_sha: sha, id: id + 1000, run_id: id, run_attempt: attempt,
+    started_at: "2026-01-01T00:00:00Z", conclusion: "success",
+  });
+  const workflow = runs.map(({ id, record, sha, event, conclusion }) => ({
+    id, head_sha: sha ?? record.revision, head_branch: "main", path: ".github/workflows/coverage.yml",
+    repository, head_repository: repository, event: event ?? "schedule", conclusion: conclusion ?? "success",
+    run_attempt: record?.attempt ?? 1, display_title: `Coverage trial ${record?.revision}`,
+  }));
+  async function get(endpoint) {
+    if (endpoint === `jobs/${env.DX_JOB}`) return jobs(Number(env.GITHUB_RUN_ID), env.GITHUB_SHA, 1);
+    if (endpoint.startsWith("workflows/coverage.yml/")) return { workflow_runs: workflow, total_count: runs.length };
+    if (endpoint === "artifacts?per_page=100") {
+      const artifacts = workflow.filter((run, i) => runs[i].record).map((run) => ({
+        id: run.id, workflow_run: run, name: `dx-coverage-${run.id}-${run.run_attempt}`, size_in_bytes: 2000,
+      }));
+      return { artifacts, total_count: artifacts.length };
+    }
+    const id = Number(endpoint.split("/")[1]);
+    const run = workflow.find((r) => r.id === id);
+    if (endpoint === `runs/${id}/jobs`) return { jobs: [jobs(id, run.head_sha, run.run_attempt)] };
+    if (endpoint === `artifacts/${id}/zip`) return runs.find((r) => r.id === id).record;
+    throw new Error(`unexpected request ${endpoint}`);
+  }
+  await plan(env, get, (record) => new Map([["coverage.json", record]]));
+  return fs.readFileSync(env.GITHUB_OUTPUT, "utf8");
+}
+
+it("skips only an exact measured main revision, not later skipped, failed, partial or unrelated runs", async () => {
+  const last = metadata.revision;
+  const current = "c".repeat(40);
+  const previous = actionsRecord(job(last, 1), null, changes(null, last));
+  assert.equal(sample(previous, "changed_lines").reason, "missing-merge-base");
+  const runs = [
+    { id: 1, record: previous },
+    { id: 2, record: actionsRecord(job(current, 2), "missing-child-profile") },
+    { id: 3, sha: current },
+    { id: 4, sha: current, conclusion: "failure" },
+    { id: 5, sha: current, event: "workflow_dispatch", record: actionsRecord(job("e".repeat(40), 5)) },
+  ];
+  assert.match(await prepare(job(current), runs), new RegExp(`measure=true\\nrevision=${current}\\nbase=${last}\\n`));
+  const same = job(last);
+  assert.match(await prepare(same, runs), /measure=false/);
+  assert.match(fs.readFileSync(same.GITHUB_STEP_SUMMARY, "utf8"), /Skipped: main is still at measured/);
+  assert.match(await prepare(job(current), []), /measure=true\nrevision=.*\nbase=\n/);
+  const retry = actionsRecord({ ...job(current, 6), GITHUB_RUN_ATTEMPT: "2" });
+  assert.match(await prepare(job(current), [...runs, { id: 6, record: retry }]), /measure=false/);
+});
+
+it("always dispatches the requested checkout and explicit base and replays the same Actions table offline", async () => {
+  const env = { ...job("c".repeat(40)), GITHUB_EVENT_NAME: "workflow_dispatch",
+    DX_REVISION: metadata.revision, DX_BASE: diff.base };
+  const previous = actionsRecord(job(metadata.revision, 1));
+  const output = await prepare(env, [{ id: 1, record: previous }]);
+  assert.match(output, new RegExp(`measure=true\\nrevision=${metadata.revision}\\nbase=${diff.base}\\n`));
+  const record = actionsRecord(env);
+  assert.equal(record.environment.image, "d".repeat(64));
+  assert.equal(record.environment.runner, "ubuntu-24.04");
+  assert.equal(completeCoverage(record), true);
+  const dir = path.join(env.RUNNER_TEMP, "dx-coverage/records");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "coverage.json"), JSON.stringify(record));
+  await publish("coverage", env, () => { throw new Error("unexpected second history fetch"); });
+  const summary = fs.readFileSync(env.GITHUB_STEP_SUMMARY, "utf8");
+  assert.equal(summary, `${replaySummary(dir)}\n`);
+  assert.match(summary, /changed-line misses: 100\.txt.*runs\/100\/artifacts\/12345/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "comparison.dx"))).onMain, false);
+  assert.throws(() => actionsContext(structuredClone(metadata), { ...env, DX_REVISION: env.GITHUB_SHA }), /provenance/);
+  await assert.rejects(prepare({ ...env, DX_REVISION: "--invalid" }, []), /full commit SHAs/);
+  await assert.rejects(prepare({ ...env, DX_BASE: "main\nmeasure=false" }, []), /full commit SHAs/);
 });
