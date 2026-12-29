@@ -36,6 +36,50 @@ fn group<'a>(report: &'a Json, phase: &str, kind: &str) -> &'a BTreeMap<String, 
 }
 
 #[test]
+fn manifests_charge_retries_reject_bad_tails_and_gate_each_cold_read() {
+    use crate::filesystem::corpus::{combined::SCAN, manifests};
+
+    let mut w = Workload::default();
+    w.add(
+        "original",
+        Origin::Import(vec![(SCAN, Source::Binary(2 * WINDOW))]),
+    )
+    .unwrap();
+    w.schedule(Case::Manifests).unwrap();
+    let controls = ready(manifests::check(&w)).unwrap();
+    let mut checks = audit::ManifestChecks::default();
+    for control in controls {
+        let policy = control.graphs[0].as_ref().unwrap().profile;
+        let plan =
+            Arc::new(Plan::new(Case::Manifests, w.requests.clone(), control.graphs).unwrap());
+        let mut run = simulate(&mut Simulator::with_seed(1000), &plan).unwrap();
+        checks.record("direct", 1000, &plan, &run).unwrap();
+        for (request, visit) in w.requests.iter().zip(&run.visits) {
+            let cold = visit.one_shot.as_ref().unwrap();
+            match request.kind() {
+                "missing_data" | "corrupt_data" => {
+                    assert!(cold.failure.is_some() && cold.leaf_payload_bytes > 0);
+                    assert_eq!(cold.useful_bytes, 0);
+                }
+                "retry_data" => {
+                    assert_eq!(cold.requests.len(), cold.lookups.len() + 1);
+                    assert_eq!(cold.round_trips, cold.lookups.len() as u64);
+                    assert_eq!(cold.useful_bytes, WINDOW as u64);
+                }
+                _ => {}
+            }
+            assert!(visit.repeat.as_ref().unwrap().requests.is_empty());
+        }
+        // A single expensive target may not disappear in a percentile.
+        if policy == Profile::Ordered(manifests::Manifest::Adaptive) {
+            let last = run.visits.last_mut().unwrap().one_shot.as_mut().unwrap();
+            last.metadata_requests += 3;
+            assert!(checks.record("direct", 1000, &plan, &run).is_err());
+        }
+    }
+}
+
+#[test]
 fn sizing_counts_real_intersecting_leaves_not_target_strides_or_siblings() {
     use crate::filesystem::corpus::{MIB, SCAN};
 

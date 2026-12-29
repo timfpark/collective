@@ -8,6 +8,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use collective_host::{CachePolicy, GetObjectRequest, OP_GET_OBJECT};
 use collective_object::Cid;
@@ -116,6 +117,7 @@ struct Sample {
     request_bytes: u64,
     reply_bytes: u64,
     useful_bytes: u64,
+    cache_bytes: u64,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -174,6 +176,7 @@ struct LastObjectFault {
     reader: HostId,
     cid: Cid,
     fault: Fault,
+    dropped: AtomicBool,
 }
 
 impl NetworkFaultHook for LastObjectFault {
@@ -185,6 +188,10 @@ impl NetworkFaultHook for LastObjectFault {
             FaultDecision::Inject(match self.fault {
                 Fault::Missing => SimFaultAction::Fail(TransportError::NotFound),
                 Fault::Corrupt => SimFaultAction::bit_flip(0, 1),
+                Fault::DropOnce if self.dropped.swap(true, Ordering::SeqCst) => {
+                    return FaultDecision::PassThrough;
+                }
+                Fault::DropOnce => SimFaultAction::SilentDrop,
             })
         } else {
             FaultDecision::PassThrough
@@ -238,6 +245,7 @@ fn run(
                     .expect("verified path includes root")
                     .clone(),
                 fault,
+                dropped: AtomicBool::new(false),
             }))
         });
         let data = Arc::clone(plan);

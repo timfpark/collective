@@ -191,6 +191,16 @@ Check the [whole logical image](../../src/filesystem/corpus/combined/measure.rs)
 even when the flat control cannot build it. See the
 [Smoke case and expected failures](../external/filesystem-experiment.md#combined-public-tree).
 
+The [manifest trial](../../src/filesystem/corpus/manifests.rs) reuses that
+writer and reader with ordered directories in all three arms. For FSX-18
+use `manifests::evaluate(Manifest::Adaptive, ...)` and only its gated
+graphs. Choose from the final length and occurrence count **before**
+consulting the index cache. Audit the complete ordered leaves across
+arms, not root identity across policies. `ManifestChecks` pairs actual
+cold file metadata calls with flat by network, seed and target. See the
+[development run](../external/filesystem-manifests.md). Do not add it to
+the protected trials here.
+
 The [archive runner](../../src/filesystem/corpus/reads.rs) seeds the
 publisher from those checked graphs only. Keep the [expected paths](../../src/filesystem/corpus/reads/audit.rs)
 out of `Session::fetch`: intersect the range with the complete ordered

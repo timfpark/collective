@@ -27,6 +27,8 @@ pub(super) struct Edition {
     indexes: BTreeMap<Cid, Arc<FileIndex>>,
     pub work: Work,
     pub groups: BuildWork,
+    pub peak_buffer_bytes: usize,
+    pub peak_parts: usize,
 }
 
 struct Writer {
@@ -36,6 +38,8 @@ struct Writer {
     indexes: BTreeMap<Cid, Arc<FileIndex>>,
     work: Work,
     groups: BuildWork,
+    peak_buffer_bytes: usize,
+    peak_parts: usize,
 }
 
 impl Writer {
@@ -45,7 +49,7 @@ impl Writer {
                 Layout::Flat,
                 Policy::new(Algorithm::Fixed, WINDOW, MIB, MIB)?,
             ),
-            Profile::Combined => (Layout::Ordered, GEAR),
+            Profile::Ordered(_) => (Layout::Ordered, GEAR),
             _ => return Err("unexpected composition policy".into()),
         };
         Ok(Self {
@@ -55,6 +59,8 @@ impl Writer {
             indexes: BTreeMap::new(),
             work: Work::default(),
             groups: BuildWork::default(),
+            peak_buffer_bytes: 0,
+            peak_parts: 0,
         })
     }
 
@@ -66,11 +72,14 @@ impl Writer {
             indexes: self.indexes,
             work: self.work,
             groups: self.groups,
+            peak_buffer_bytes: self.peak_buffer_bytes,
+            peak_parts: self.peak_parts,
         }
     }
 
     fn leaf(&mut self, store: &mut Objects, bytes: &[u8]) -> Result<FilePart, Error> {
         let leaf = part(store, bytes)?;
+        self.peak_buffer_bytes = self.peak_buffer_bytes.max(bytes.len());
         self.work.parts_encoded += 1;
         self.work.bytes_scanned += leaf.length;
         self.work.data_bytes_encoded += store[leaf.child.cid()].len() as u64;
@@ -78,12 +87,12 @@ impl Writer {
     }
 
     fn pages(
-        &mut self,
+        work: &mut Work,
         store: &mut Objects,
         batch: Vec<EncodedObject>,
     ) -> Result<ObjectRef, Error> {
-        self.work.ancestors_touched += batch.len() as u64;
-        self.work.metadata_bytes_encoded += batch
+        work.ancestors_touched += batch.len() as u64;
+        work.metadata_bytes_encoded += batch
             .iter()
             .map(|o| o.raw_bytes().len() as u64)
             .sum::<u64>();
@@ -97,34 +106,54 @@ impl Writer {
                 .entry(node.cid().clone())
                 .or_insert_with(|| node.raw_bytes().into());
         }
-        self.groups = index.work();
-        self.work.ancestors_touched += self.groups.nodes_encoded;
-        self.work.metadata_bytes_encoded += self.groups.bytes_encoded;
+        let work = index.work();
+        self.groups.references_scanned += work.references_scanned;
+        self.groups.groups += work.groups;
+        self.groups.nodes_reused += work.nodes_reused;
+        self.groups.nodes_encoded += work.nodes_encoded;
+        self.groups.bytes_encoded += work.bytes_encoded;
+        self.work.ancestors_touched += work.nodes_encoded;
+        self.work.metadata_bytes_encoded += work.bytes_encoded;
         self.indexes.insert(root.cid().clone(), Arc::new(index));
         root
     }
 
+    fn indexed(&self, length: usize, count: usize) -> bool {
+        matches!(self.profile, Profile::Ordered(policy) if policy.indexed(length as u64, count))
+    }
+
+    fn multipart(
+        &mut self,
+        store: &mut Objects,
+        length: usize,
+        parts: Vec<FilePart>,
+    ) -> Result<ObjectRef, Error> {
+        self.peak_parts = self.peak_parts.max(parts.len());
+        if self.indexed(length, parts.len()) {
+            return Ok(self.index(store, FileIndex::build(Grouping::Anchored, &parts, DRAFT)?));
+        }
+        self.groups.references_scanned += parts.len() as u64;
+        self.work
+            .ancestor(store, &self.profile.file_schema().multipart(parts)?)
+    }
+
     fn file(&mut self, store: &mut Objects, content: &Content) -> Result<ObjectRef, Error> {
         let schema = self.profile.file_schema();
-        let file = if content.len() <= schema.inline_limit() {
-            schema.inline(&content.range(0..content.len()))?
-        } else {
-            let mut parts = Vec::new();
-            let mut offset = 0;
-            for length in self.cuts.scan(content.batches()).lengths {
-                parts.push(self.leaf(store, &content.range(offset..offset + length))?);
-                offset += length;
-            }
-            if offset != content.len() {
-                return Err("incomplete combined file cuts".into());
-            }
-            if self.profile == Profile::Combined {
-                return Ok(self.index(store, FileIndex::build(Grouping::Anchored, &parts, DRAFT)?));
-            }
-            self.groups.references_scanned += parts.len() as u64;
-            schema.multipart(parts)?
-        };
-        self.work.ancestor(store, &file)
+        if content.len() <= schema.inline_limit() {
+            self.peak_buffer_bytes = self.peak_buffer_bytes.max(content.len());
+            let file = schema.inline(&content.range(0..content.len()))?;
+            return self.work.ancestor(store, &file);
+        }
+        let mut parts = Vec::new();
+        let mut offset = 0;
+        for length in self.cuts.scan(content.batches()).lengths {
+            parts.push(self.leaf(store, &content.range(offset..offset + length))?);
+            offset += length;
+        }
+        if offset != content.len() {
+            return Err("incomplete combined file cuts".into());
+        }
+        self.multipart(store, offset, parts)
     }
 
     fn entry(
@@ -137,7 +166,7 @@ impl Writer {
             Node::File(content) => (EntryKind::File, self.file(store, &content)?),
             Node::Directory => (
                 EntryKind::Directory,
-                self.pages(store, self.layout.encode(vec![], DRAFT)?)?,
+                Self::pages(&mut self.work, store, self.layout.encode(vec![], DRAFT)?)?,
             ),
         };
         Ok(DirectoryEntry { name, kind, child })
@@ -153,6 +182,7 @@ impl Writer {
         patch: Vec<u8>,
     ) -> Result<ObjectRef, Error> {
         let file = old.file_layout(child)?;
+        self.peak_parts = self.peak_parts.max(file.parts.len());
         let length = usize::try_from(file.length)?;
         if edit.end > length {
             return Err("combined splice outside file".into());
@@ -165,6 +195,7 @@ impl Writer {
                 return Err("expected old file contents".into());
             };
             self.work.prior_bytes_decoded += file.length;
+            self.peak_buffer_bytes = length.max(new_length);
             bytes.splice(edit, patch);
             return self.file(store, &Content::Bytes(Arc::new(bytes)));
         }
@@ -182,6 +213,7 @@ impl Writer {
             return Err("expected old splice window".into());
         };
         self.work.prior_bytes_decoded += bytes.len() as u64;
+        self.peak_buffer_bytes = bytes.len();
         bytes.splice(edit.start - start..edit.end - start, patch);
         let scan = resume_cuts(
             self.cuts,
@@ -191,6 +223,7 @@ impl Writer {
             &mut bytes,
             &mut self.work,
         )?;
+        self.peak_buffer_bytes = self.peak_buffer_bytes.max(bytes.len());
         let mut insert = Vec::new();
         let mut rest = bytes.as_slice();
         for length in scan.lengths {
@@ -201,7 +234,11 @@ impl Writer {
         if !rest.is_empty() || scan.bytes_scanned != bytes.len() {
             return Err("incomplete combined splice scan".into());
         }
-        if self.profile == Profile::Combined {
+        // Only after choosing from the final occurrence count may we reuse
+        // a prior index. Crossing either way rewraps the same ordered leaves.
+        let count = file.parts.len() - window.len() + insert.len();
+        if self.indexed(new_length, count) && self.indexed(length, file.parts.len()) {
+            self.peak_parts = self.peak_parts.max(count);
             let index = self
                 .indexes
                 .get(child.cid())
@@ -210,22 +247,23 @@ impl Writer {
         }
         let mut parts = file.parts;
         parts.splice(window, insert);
-        self.groups.references_scanned += parts.len() as u64;
-        self.work
-            .ancestor(store, &self.profile.file_schema().multipart(parts)?)
+        self.multipart(store, new_length, parts)
     }
 }
 
 impl Edition {
     pub fn import(profile: Profile, image: &Image, reverse: bool) -> Result<Self, Error> {
         let mut writer = Writer::new(profile)?;
+        let mut directories = Work::default();
         let graph = build_with(
             profile,
             writer.layout,
             image.entries(),
             reverse,
             |store, name, node| writer.entry(store, name, node),
+            |store, pages| Writer::pages(&mut directories, store, pages),
         )?;
+        writer.work = writer.work.combined(directories);
         Ok(writer.finish(graph))
     }
 
@@ -297,7 +335,7 @@ impl Edition {
             }
         };
         let batch = reader.edit(parent, change).await?;
-        let root = writer.pages(&mut store, batch)?;
+        let root = Writer::pages(&mut writer.work, &mut store, batch)?;
         Ok(writer.finish(Graph::reachable(old.profile, root, store)?))
     }
 }

@@ -80,6 +80,9 @@ These commands produce separate reports, never inputs to `compare`:
   `filesystem-corpus` to compare file indexes over identical data leaves.
   Use [`--case combined`](./filesystem-experiment.md#combined-public-tree)
   to check one mixed public tree against the flat control.
+  Use [`--case manifests`](./filesystem-manifests.md) here or in
+  `filesystem-corpus` to switch between inline bytes, a flat list and
+  an index on the same ordered data leaves.
   The separate [Full and protected runs](./filesystem-experiment.md#full-and-protected-runs)
   cover both sweeps, the composition, directories and all five filesystem
   shard factors.

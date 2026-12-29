@@ -237,6 +237,18 @@ where
     ) -> Result<Vec<u8>, ReadError<E>> {
         let target = self.locate(path).await?;
         let file = self.file(&target).await?;
+        self.read_file_root(&file, range).await
+    }
+
+    /// Read a file already verified by [`FileSchema::decode`], for example
+    /// after a simulation catalog lookup. The caller selects the exact schema
+    /// when decoding the root. Fetch only intersecting data, never the root
+    /// again. `None` reads the whole file.
+    pub async fn read_file_root(
+        &mut self,
+        file: &File,
+        range: Option<Range<u64>>,
+    ) -> Result<Vec<u8>, ReadError<E>> {
         let length = file.byte_len();
         let range = range.unwrap_or(0..length);
         if range.start > range.end || range.end > length {

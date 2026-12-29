@@ -2,7 +2,7 @@
 //! not from a dry run of `Reader`. Compare it with both sides of the host API:
 //! the reader's lookups (including hits) and the simulator's decoded calls.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use collective_fs::draft::catalog::{FANOUT, PAGE_SIZE};
@@ -12,9 +12,13 @@ use collective_host::{PeerClientError, ReadError};
 use collective_object::{Cid, ObjectRef};
 use collective_transport::TransportError;
 
-use super::{Answer, Error, Fault, Graph, Objects, Op, RETRIES, Request, Sample, Session, Target};
+use super::{
+    Answer, Error, Fault, Graph, Objects, Op, Plan, RETRIES, Request, Run, Sample, Session, Target,
+};
 use crate::filesystem::corpus::combined;
 use crate::filesystem::corpus::graph::{FileLayout, Profile, reader_answer};
+use crate::filesystem::corpus::manifests::Manifest;
+use crate::filesystem::corpus::{Json, object};
 use crate::filesystem::{DRAFT, Lookup};
 
 pub(super) struct Access {
@@ -129,7 +133,7 @@ impl Access {
     }
 
     pub(super) fn plan(graph: &Graph, request: &Request) -> Result<Self, Error> {
-        let (mut cids, file) = if graph.profile == Profile::Combined {
+        let (mut cids, file) = if matches!(graph.profile, Profile::Ordered(_)) {
             Self::ordered_path(graph, request)?
         } else {
             Self::flat_path(graph, request)?
@@ -214,8 +218,8 @@ impl Session {
         let request = &target.request;
         let before = transport.telemetry();
         let start_ns = self.reader.clock().now().as_nanos();
-        let result = if access.profile == Profile::Combined {
-            combined::answer(root, &request.path, &request.op, async move |cid| {
+        let result = if let Profile::Ordered(policy) = access.profile {
+            combined::answer(policy, root, &request.path, &request.op, async move |cid| {
                 source.fetch(cid).await
             })
             .await
@@ -231,7 +235,7 @@ impl Session {
         if retained && (before != after || !requests.is_empty() || result.is_err()) {
             return Err("fully retained operation failed or used the network".into());
         }
-        if let Some(fault) = fault {
+        if let Some(fault @ (Fault::Missing | Fault::Corrupt)) = fault {
             let Some(FsError::Fetch {
                 cid,
                 source: ReadError::FetchFailed { last_error, .. },
@@ -295,10 +299,18 @@ impl Session {
             request_bytes: after.tx_bytes - before.tx_bytes,
             reply_bytes: after.rx_bytes - before.rx_bytes,
             useful_bytes,
+            cache_bytes: store.usage_snapshot().live_object_bytes,
         };
         sample.audit(access, objects, &mut held, &lookups)?;
         if fault == Some(Fault::Corrupt) && sample.corrupt_rejections != 1 {
             return Err("corrupt archive reply was not rejected exactly once".into());
+        }
+        if fault == Some(Fault::DropOnce)
+            && (sample.failure.is_some()
+                || sample.retries != 1
+                || lookups.last().is_none_or(|last| last.attempts != 2))
+        {
+            return Err("dropped archive request did not complete on its single retry".into());
         }
         if store.live_object_cids() != held || store.durable_object_cids() != held {
             return Err("reader retained more or less than the verified path".into());
@@ -310,6 +322,83 @@ impl Session {
             return Err("GetObject trace disagrees with transport counters".into());
         }
         Ok(sample)
+    }
+}
+
+/// Keep the actual flat one-shot calls by network, seed and target. Neither
+/// height nor an average over requests can establish the per-read limit.
+#[derive(Default)]
+pub(super) struct ManifestChecks {
+    flat: BTreeMap<(&'static str, u64), BTreeMap<usize, u64>>,
+}
+
+impl ManifestChecks {
+    pub(super) fn record(
+        &mut self,
+        network: &'static str,
+        seed: u64,
+        plan: &Plan,
+        run: &Run,
+    ) -> Result<Json, Error> {
+        const LIMIT: u64 = 2;
+        let flat = self.flat.entry((network, seed)).or_default();
+        let mut matched = 0;
+        let mut maximum = 0;
+        let mut excess = 0;
+        for (i, (target, visit)) in plan.targets.iter().zip(&run.visits).enumerate() {
+            let Some(access) = &target.access else {
+                continue;
+            };
+            let Profile::Ordered(policy) = access.profile else {
+                return Err("unexpected manifest directory layout".into());
+            };
+            let cold = visit
+                .one_shot
+                .as_ref()
+                .ok_or("missing cold manifest read")?;
+            let rejected = matches!(target.request.fault, Some(Fault::Missing | Fault::Corrupt));
+            if cold.failure.is_some() != rejected
+                || [&visit.cold_list, &visit.after_listing, &visit.repeat]
+                    .iter()
+                    .any(|s| s.as_ref().is_none_or(|s| s.failure.is_some()))
+            {
+                return Err(format!(
+                    "{network} seed {seed} target {i}: unexpected manifest outcome"
+                )
+                .into());
+            }
+            if matches!(target.request.op, Op::List(_)) {
+                continue;
+            }
+            let requests = cold.metadata_requests - cold.directory_requests;
+            if policy == Manifest::Flat {
+                flat.insert(i, requests);
+            }
+            let Some(&baseline) = flat.get(&i) else {
+                continue; // Capacity only, not a zero-cost flat read.
+            };
+            matched += 1;
+            let extra = requests.saturating_sub(baseline);
+            maximum = maximum.max(extra);
+            if extra > LIMIT {
+                excess += 1;
+                if policy == Manifest::Adaptive {
+                    return Err(format!(
+                        "{network} seed {seed} target {i}: {requests} serial file metadata calls vs {baseline} flat"
+                    ).into());
+                }
+            }
+        }
+        if matched == 0 || matched != flat.len() {
+            return Err("incomplete matched cold manifest reads".into());
+        }
+        Ok(object([
+            ("seed", Json::uint(seed)),
+            ("matched_reads", Json::uint(matched as u64)),
+            ("allowed_extra_requests", Json::uint(LIMIT)),
+            ("max_extra_requests", Json::uint(maximum)),
+            ("over_limit", Json::uint(excess)),
+        ]))
     }
 }
 
