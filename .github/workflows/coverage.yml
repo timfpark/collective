@@ -111,9 +111,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dx-coverage-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/dx-coverage/records/coverage.json
-            ${{ runner.temp }}/dx-coverage/records/comparison.dx
+          path: ${{ runner.temp }}/dx-coverage/records
           retention-days: 90
           if-no-files-found: error
 
