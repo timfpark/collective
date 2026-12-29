@@ -1,9 +1,14 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { describe, it } = require("node:test");
 const { Check, context } = require("../dx/collector");
-const { deduplicate, render, validate } = require("../dx");
+const { finish, report } = require("../dx/ci");
+const { deduplicate, read, render, validate } = require("../dx");
 
 const metadata = context();
 const build = "Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 02s";
@@ -163,6 +168,96 @@ describe("collective.dx v1", () => {
     assert.throws(() => deduplicate([more, { ...more, samples: [{ ...ratio, value: 3 }] }]), /conflicting sample/);
     assert.throws(() => deduplicate([record, { ...record, pr: 12 }]), /conflicting invocation/);
     assert.throws(() => validate(record, { job: "different-job" }), /provenance/);
+  });
+
+  describe("Actions check timing", () => {
+    const identity = {
+      repo: metadata.repo, revision: "1".repeat(40), pr: 9, head: "2".repeat(40), base: "3".repeat(40),
+      run: "10", job: "20", attempt: 1, image: "a".repeat(64),
+    };
+    const job = {
+      run_id: 10, id: 20, run_attempt: 1, name: "Repository checks", head_sha: identity.head,
+      url: `https://api.github.com/repos/${identity.repo}/actions/jobs/20`,
+      created_at: "2026-12-28T00:00:01Z", started_at: "2026-12-28T00:00:07Z",
+      status: "in_progress", completed_at: null,
+    };
+    const stamp = (ms) => ({ ms, boot: "boot", namespace: "clock" });
+    const marks = { start: stamp(25), entry: stamp(75), end: stamp(200100) };
+    function check(failure = false) {
+      const record = replay([
+        [0, 3, "version cargo 1.100.0"], [0, 3, "version rustc 1.100.0"],
+        [1, 3, "start test.node"], [2, 1, failure ? "not ok 1 - timing" : "ok 1 - timing"],
+        [3, 3, failure ? "end 1" : "end 0"],
+      ], failure ? 1 : 0);
+      return { ...record, revision: identity.revision };
+    }
+
+    it("keeps service, container and check clocks separate and adds completion only for the matching job", () => {
+      const live = report(check(), identity, [job], marks);
+      assert.equal(sample(live, "ci.queue").value, 6000);
+      assert.equal(sample(live, "ci.setup").value, 50);
+      assert.equal(sample(live, "ci.devcontainer").value, 200075);
+      assert.equal(sample(live, "check.total").value, 200000);
+      assert.equal(sample(live, "ci.job").reason, "job-in-progress");
+      const completed = { ...job, status: "completed", completed_at: "2026-12-28T00:04:47Z" };
+      assert.equal(sample(finish(live, completed), "ci.job").value, 280000);
+      assert.throws(() => finish(live, { ...completed, head_sha: identity.revision }), /matching/);
+      assert.throws(() => report(check(), { ...identity, revision: identity.head }, [job], marks), /provenance/);
+      const unknown = report(check(), identity, [], { ...marks, entry: { ...stamp(75), boot: "other" } });
+      assert.equal(sample(unknown, "ci.devcontainer").value, 200075);
+      assert.match(render(unknown), /ci.setup missing.*ci.queue missing/);
+    });
+
+    it("links only verified retries and counts confirmed test outcomes, not a changed run or setup failure", () => {
+      const first = report(check(true), identity, [job], marks);
+      assert.equal(sample(first, "ci.not_retried").value, 1);
+      assert.match(render(first), /Failed tests: test.node::timing/);
+      const retry = { ...identity, job: "21", attempt: 2 };
+      const jobs = [{ ...job, status: "completed", conclusion: "failure" }];
+      const success = report(check(), retry, jobs, marks, first);
+      assert.equal(success.retry_of.job, first.job);
+      assert.match(render(success), /Retry of: 10\/20 attempt 1/);
+      assert.equal(sample(success, "ci.retry_pass").value, 1);
+      assert.equal(sample(success, "ci.retry_pass").total, 1);
+      assert.equal(sample(success, "ci.not_retried").value, 0);
+      const failed = report(check(true), retry, jobs, marks, first);
+      assert.equal(sample(failed, "ci.retry_pass").value, 0);
+      assert.equal(failed.outcome.exit_code, 1);
+      const setup = check();
+      setup.outcome = replay([[0, 3, "start setup.tools"]], 127).outcome;
+      assert.equal(sample(report(setup, retry, jobs, marks, first), "ci.retry_pass").reason, "no-confirmed-retry");
+      const changed = report(check(), { ...retry, image: "b".repeat(64) }, jobs, marks, first);
+      assert.equal(changed.retry_of, null);
+      assert.equal(sample(changed, "ci.retry_pass").status, "skipped");
+      assert.equal(report(check(), retry, [], marks, first).retry_of, null);
+    });
+
+    it("replays a failed check offline, retains evidence on summary failure and rejects substituted input", (t) => {
+      const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "dx-report-"));
+      t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+      const local = check(true);
+      fs.mkdirSync(path.join(cwd, "target/dx"), { recursive: true });
+      fs.writeFileSync(path.join(cwd, "target/dx", local.evidence), JSON.stringify(local));
+      function publish(attempt, revision, summary) {
+        const tmp = path.join(cwd, attempt);
+        fs.mkdirSync(tmp);
+        return spawnSync(process.execPath, [require.resolve("../dx/ci"), "report"], {
+          cwd, encoding: "utf8", env: {
+            GITHUB_REPOSITORY: identity.repo, GITHUB_SHA: revision, GITHUB_RUN_ID: "10", GITHUB_RUN_ATTEMPT: "1",
+            DX_JOB: "20", DX_CHECK: "failure", RUNNER_TEMP: tmp, GITHUB_STEP_SUMMARY: path.join(cwd, summary),
+          },
+        });
+      }
+      assert.equal(publish("first", identity.revision, "summary").status, 0);
+      const record = read(path.join(cwd, "first/dx-ci/check.json"));
+      assert.ok(fs.readFileSync(path.join(cwd, "summary"), "utf8").includes(render(record)));
+      assert.equal(record.outcome.exit_code, 1);
+      assert.equal(sample(record, "ci.queue").status, "missing");
+      assert.notEqual(publish("second", identity.revision, ".").status, 0);
+      assert.deepEqual(read(path.join(cwd, "second/dx-ci/check.json")), record);
+      assert.notEqual(publish("wrong", identity.head, "summary").status, 0);
+      assert.ok(!fs.existsSync(path.join(cwd, "wrong/dx-ci/check.json")));
+    });
   });
 
   it("rejects unsafe or unbounded fields, unknown schemas and contradictory sample shapes", () => {

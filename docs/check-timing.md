@@ -63,6 +63,54 @@ state. Unknown or absent context is not evidence of a clean build.
 Records omit logs, credentials and machine paths. Test titles that
 cannot be stored as bounded identifiers get stable digests instead.
 
+## Read a CI check
+
+The [Linux job](../.github/workflows/ci.yml) runs the same check once.
+It uses a temporary Cargo home with the
+[Microsoft crates.io proxy](../.github/cargo-proxy.toml), leaving local
+Cargo settings alone. Its Actions summary separates these elapsed times:
+
+- `ci.queue` is job creation to runner start, not the time waiting for
+  review. Missing Actions metadata leaves a gap.
+- `ci.setup` is the start of the dev-container step to entry into the
+  check. The runner and container must share a monotonic clock. Otherwise
+  use `ci.devcontainer`, the combined step including setup and check.
+  Neither includes checkout or job teardown.
+- `check.total` and its phases come from the check itself. `ci.job`
+  includes checkout and teardown, so it is pending during the job.
+
+Download `dx-check-<run>-<attempt>` (90 days) and run
+`node tools/dx check.json` to reproduce the summary offline. The
+`dx-details-<run>-<attempt>` artifact (14 days) lists every observation,
+not just the slowest suites. Treat downloaded files as data, never code.
+Collection and upload failures produce warnings, not a second check or a
+replacement for the original result.
+
+After completion, use the numeric job ID in the summary to retrieve
+Actions' final timestamps. From a trusted checkout with the downloaded
+file, run the following, substituting the job ID:
+
+```sh
+gh api repos/timfpark/collective/actions/jobs/JOB_ID > job.json
+node tools/dx/ci.js finish check.json job.json > completed.json
+node tools/dx completed.json
+```
+
+Use the completed record **instead of** the live one. The
+[reader](../tools/dx/ci.js) checks the repository, run, job, attempt and
+revision. For pull requests, Actions reports the head commit; the
+record also identifies the tested merge and base. Keep run data out of Git.
+
+An existing rerun can link to the preceding attempt of the same check.
+The recipe, environment, inputs and tested revision must match. No
+automatic retry is added. `ci.first_failures` counts assertion failures by
+test (by suite if no test is known). `ci.retry_pass` shows confirmed
+passes over confirmed retries. `ci.not_retried` counts failures without
+a confirmed retry as of that attempt. A setup failure is not a failed
+assertion; a passing retry does not erase the first failure. Do not mix
+retries, failed checks, missing conditions or gaps into the baseline of
+20 comparable first runs on distinct `main` revisions.
+
 ## Measure coverage separately
 
 Use a clean checkout on Linux or macOS with `cargo-llvm-cov` and the
