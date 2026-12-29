@@ -1,12 +1,15 @@
 //! Version 1 disk evidence. No free-form hostnames, paths, log text, environment
 //! strings or user data. A pair shares its entire experimental key by construction.
 
+pub mod safety;
+
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{self, Analysis};
 use crate::schedule::{Candidate, Condition, Repetition, Run, repetitions};
 use crate::stats::{ANALYSIS_SEED, RESAMPLES};
-use crate::telemetry::{Failure, LIMITS, Limits, Observation};
+use crate::telemetry::{LIMITS, Limits, Observation};
+pub use safety::Safety;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -70,16 +73,6 @@ pub struct Machine {
     pub series: Vec<Series>,
 }
 
-/// Supplied by the separate recovery, protection and reservation exercises.
-/// An absent or unfinished assessment is not evidence of safety.
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Safety {
-    pub candidate: Candidate,
-    pub complete: bool,
-    pub failures: Vec<Failure>,
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Series {
@@ -110,6 +103,13 @@ pub struct Report {
 }
 
 fn public_command(argv: &[String]) -> bool {
+    if let [bin, command, machine, extra @ ..] = argv
+        && bin == "collective-storage-trial"
+        && command == "safety"
+    {
+        return machine.parse::<u32>().is_ok_and(|n| n > 0)
+            && (extra.is_empty() || extra == ["--self-test"]);
+    }
     if let [bin, command, ..] = argv
         && bin == "collective-storage-trial"
         && command == "run"

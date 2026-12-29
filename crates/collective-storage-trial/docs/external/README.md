@@ -5,6 +5,7 @@ From the workspace root:
 ```sh
 cargo run --locked -p collective-storage-trial -- schedule
 cargo run --locked -p collective-storage-trial -- self-test blog 1
+cargo run --locked -p collective-storage-trial -- safety 1 --self-test
 cargo run --locked -p collective-storage-trial -- analyze < measurements.json
 ```
 
@@ -18,6 +19,39 @@ cargo run --locked -p collective-storage-trial -- analyze < measurements.json
   not a simulated scorecard or a release decision. Only supply the
   declared public metadata, synthetic input hashes and failure codes.
   Invalid input is an error. A valid comparison can find **no winner**.
+
+## Check safety before comparing speeds
+
+```sh
+cargo run --release --locked -p collective-storage-trial -- safety 1
+```
+
+`safety <machine>` runs all three protected layouts in fresh private
+temporary directories on Linux/ext4 or macOS/APFS. Use the same positive
+machine number and build as for timing. The shorter `--self-test` runs
+the whole three-save history but samples cuts on the third save and
+fewer process deaths. It always reports `complete: false`.
+
+- Compare each restart with the memory trace, including the shared photo
+  after releasing edition 1. Test damage, unavailable keys, exact space
+  limits and two standalone processes trying to save from the same base.
+- Inspect filenames and complete file contents without unlocking them.
+  Capture the write-ahead log (WAL), free pages and transient files before
+  cleanup. Check known matches in memory before each scan.
+- Read `evidence.machines[].safety[].trials` for the injection boundary,
+  ordered flush events, case counts and failure codes. Copy the `safety`
+  array and corresponding public command into the matched machine's
+  evidence for `analyze`. Keep failed reports. A failed check exits
+  nonzero and disqualifies that candidate across machines.
+
+SQLite uses a **virtual file system (VFS) proxy**: replay WAL frames and
+checkpoint page images, limit file writes in a child and kill workers at
+known boundaries. This does not intercept SQLite's internal sync calls.
+Killing a process tests restart and lock release, not power loss.
+`complete` covers the synthetic suite only. With
+`hardware_power_loss_tested: false`, a passing trial cannot qualify a
+winner without [separate evidence](../../../../docs/adrs/0025-local-storage-and-crash-consistency.md#vetoes-before-speed).
+Host command forwarding and a real volume audit are not tested here.
 
 ## Measure one scheduled block
 
@@ -84,5 +118,4 @@ expense. A missing device-write counter prevents a speed verdict, not a
 feasibility finding for the sole safe candidate.
 
 See [the trial rules](../../../../docs/adrs/0025-local-storage-and-crash-consistency.md#matched-disk-trials)
-for verification and human review requirements. Fault injection,
-power-loss tests and cold-image scanning are separate work.
+for verification and human review requirements.

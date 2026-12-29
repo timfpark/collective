@@ -170,6 +170,58 @@ fn redb_rejects_an_observed_single_phase_commit() {
 }
 
 #[test]
+fn redb_recovers_cleanly_if_recovery_required_clears_before_repair_finishes() {
+    let input = Workload::tiny();
+    let key = input.leaf(1, 0);
+    let expected = input.nodes[&key].bytes.clone();
+    fixture(|live| {
+        let mut engine = Disk::create(live, Candidate::Redb, Protection::Diagnostic).unwrap();
+        engine.put(key, expected.clone()).unwrap();
+        engine.flush().unwrap();
+        // Capture the live database before clean drop, then clear redb's
+        // RECOVERY_REQUIRED header bit (0x02 at byte 9) to simulate a crash
+        // during end_repair() before allocator state is durably committed.
+        let mut bytes = fs::read(live.join("data")).unwrap();
+        assert_ne!(bytes[9] & 0x02, 0);
+        bytes[9] &= !0x02;
+        fixture(|copy| {
+            let dir = PrivateDirectory::anchor(copy, &File::open(copy).unwrap()).unwrap();
+            dir.create_file("lock").unwrap();
+            dir.create_file("data").unwrap().write_all(&bytes).unwrap();
+            let mut recovered = Disk::cold(copy, Candidate::Redb, Protection::Diagnostic, 1);
+            recovered.begin_phase().unwrap();
+            let Backend::Redb(db) = &mut recovered.session.as_mut().unwrap().db else {
+                unreachable!()
+            };
+            assert!(db.check_integrity().unwrap());
+            assert_eq!(recovered.get(&key).unwrap().as_ref(), Some(&expected));
+            drop(recovered);
+            let mut again = Disk::cold(copy, Candidate::Redb, Protection::Diagnostic, 1);
+            again.begin_phase().unwrap();
+            assert_eq!(again.get(&key).unwrap().as_ref(), Some(&expected));
+            assert_eq!(again.keys().unwrap(), vec![key]);
+        });
+    });
+}
+
+#[test]
+fn a_corrupted_database_header_fails_with_vetoing_corrupt_local_data() {
+    for candidate in Candidate::ALL {
+        fixture(|path| {
+            let mut engine = Disk::create(path, candidate, protected()).unwrap();
+            engine.finish_phase().unwrap();
+            let db_path = path.join("data");
+            let mut bytes = fs::read(&db_path).unwrap();
+            bytes[0] ^= 1;
+            fs::write(&db_path, bytes).unwrap();
+            let error = engine.begin_phase().unwrap_err();
+            assert_eq!(error, Failure::CorruptLocalData, "{candidate:?}");
+            assert!(error.vetoes());
+        });
+    }
+}
+
+#[test]
 fn a_damaged_root_checkpoint_prevents_even_an_empty_reopen() {
     for candidate in Candidate::ALL {
         fixture(|path| {
@@ -179,7 +231,7 @@ fn a_damaged_root_checkpoint_prevents_even_an_empty_reopen() {
                 .as_mut()
                 .unwrap()
                 .db
-                .write(&engine.meter.syncs, |tx| {
+                .write(&engine.meter.syncs, &probe::Probe::default(), |tx| {
                     tx.put(&[], b"not a checkpoint", true)
                 })
                 .unwrap();

@@ -41,7 +41,9 @@ pub fn check_interrupt() -> Result<()> {
     Ok(())
 }
 
-fn disposable<T>(operation: impl FnOnce(&Path, &PrivateDirectory) -> Result<T>) -> Result<T> {
+pub(crate) fn disposable<T>(
+    operation: impl FnOnce(&Path, &PrivateDirectory) -> Result<T>,
+) -> Result<T> {
     check_interrupt()?;
     let temp = tempfile::Builder::new()
         .prefix(PREFIX)
@@ -57,7 +59,7 @@ fn disposable<T>(operation: impl FnOnce(&Path, &PrivateDirectory) -> Result<T>) 
     outcome
 }
 
-fn wait(child: &mut Child, timeout: Duration) -> Result<ExitStatus> {
+pub(crate) fn wait(child: &mut Child, timeout: Duration) -> Result<ExitStatus> {
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
@@ -94,37 +96,41 @@ fn provision(pipe: &mut impl Write) -> Result<Protection> {
     prime_device_counters();
     SodiumProtection::provision(
         None,
-        |id, key| {
-            for bytes in [
-                id.format_version.to_be_bytes().as_slice(),
-                &id.store,
-                &id.generation,
-                key.as_bytes(),
-            ] {
-                pipe.write_all(bytes)
-                    .map_err(|_| ProtectionError::Unavailable)?;
-            }
-            Ok(())
-        },
+        |id, key| send_item(pipe, id, key.as_bytes()).map_err(|_| ProtectionError::Unavailable),
         || Ok(()),
     )
     .map(Protection::Protected)
     .map_err(|_| Failure::Protection)
 }
 
-fn unlock(pipe: &mut impl Read) -> Result<Protection> {
-    prime_device_counters();
+pub(crate) fn send_item(
+    pipe: &mut impl Write,
+    id: StoreIdentity,
+    key: &[u8; 32],
+) -> io::Result<()> {
+    pipe.write_all(&id.format_version.to_be_bytes())?;
+    pipe.write_all(&id.store)?;
+    pipe.write_all(&id.generation)?;
+    pipe.write_all(key)
+}
+
+pub(crate) fn read_identity(pipe: &mut impl Read) -> Result<StoreIdentity> {
     let mut version = [0; 4];
     let mut store = [0; 16];
     let mut generation = [0; 16];
     pipe.read_exact(&mut version)?;
     pipe.read_exact(&mut store)?;
     pipe.read_exact(&mut generation)?;
-    let id = StoreIdentity {
+    Ok(StoreIdentity {
         format_version: u32::from_be_bytes(version),
         store,
         generation,
-    };
+    })
+}
+
+fn unlock(pipe: &mut impl Read) -> Result<Protection> {
+    prime_device_counters();
+    let id = read_identity(pipe)?;
     SodiumProtection::unlock(
         id,
         |_, key| {
@@ -137,7 +143,15 @@ fn unlock(pipe: &mut impl Read) -> Result<Protection> {
     .map_err(|_| Failure::Protection)
 }
 
-fn measure() -> Result<Observation> {
+pub(crate) fn send_job(pipe: &mut impl Write, job: &impl Serialize) -> Result<()> {
+    let header = serde_json::to_vec(job).map_err(|_| Failure::Io)?;
+    let length = u16::try_from(header.len()).map_err(|_| Failure::Io)?;
+    pipe.write_all(&length.to_be_bytes())?;
+    pipe.write_all(&header)?;
+    Ok(())
+}
+
+pub(crate) fn read_job<T: serde::de::DeserializeOwned>() -> Result<(T, File)> {
     let mut pipe = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     if !pipe.metadata()?.file_type().is_fifo() {
         return Err(Failure::Protection);
@@ -146,20 +160,33 @@ fn measure() -> Result<Observation> {
     pipe.read_exact(&mut length)?;
     let mut bytes = vec![0; usize::from(u16::from_be_bytes(length))];
     pipe.read_exact(&mut bytes)?;
-    let job: Job = serde_json::from_slice(&bytes).map_err(|_| Failure::Io)?;
+    Ok((
+        serde_json::from_slice(&bytes).map_err(|_| Failure::Io)?,
+        pipe,
+    ))
+}
+
+pub(crate) fn worker_root(device: u64, inode: u64) -> Result<PrivateDirectory> {
     let root = std::env::current_dir()?;
     let trusted = File::open(".")?;
     let metadata = trusted.metadata()?;
-    if !(1..=REPETITIONS).contains(&job.seed)
-        || root.parent() != Some(&std::env::temp_dir().canonicalize()?)
+    if root.parent() != Some(&std::env::temp_dir().canonicalize()?)
         || !root
             .file_name()
             .is_some_and(|s| s.as_encoded_bytes().starts_with(PREFIX.as_bytes()))
-        || (metadata.dev(), metadata.ino()) != (job.device, job.inode)
+        || (metadata.dev(), metadata.ino()) != (device, inode)
     {
         return Err(Failure::Protection);
     }
-    let private = PrivateDirectory::anchor(&root, &trusted).map_err(|_| Failure::Protection)?;
+    PrivateDirectory::anchor(&root, &trusted).map_err(|_| Failure::Protection)
+}
+
+fn measure() -> Result<Observation> {
+    let (job, mut pipe) = read_job::<Job>()?;
+    if !(1..=REPETITIONS).contains(&job.seed) {
+        return Err(Failure::Protection);
+    }
+    let private = worker_root(job.device, job.inode)?;
     let protection = if job.protected {
         unlock(&mut pipe)?
     } else {
@@ -171,7 +198,7 @@ fn measure() -> Result<Observation> {
         return Err(Failure::IncorrectBytes);
     }
     private.recheck()?;
-    let path = root.join(STORE);
+    let path = std::env::current_dir()?.join(STORE);
     let phase = job.condition.phase;
     let mut disk = match job.condition.cache_state {
         CacheState::Warm => {
@@ -238,10 +265,7 @@ fn arm(
             inode: meta.ino(),
         };
         let (reader, mut writer) = io::pipe()?;
-        let header = serde_json::to_vec(&job).map_err(|_| Failure::Io)?;
-        let length = u16::try_from(header.len()).map_err(|_| Failure::Io)?;
-        writer.write_all(&length.to_be_bytes())?;
-        writer.write_all(&header)?;
+        send_job(&mut writer, &job)?;
         let protection = if protected {
             provision(&mut writer)?
         } else {
@@ -276,13 +300,47 @@ fn message(failure: Failure) -> &'static str {
     }
 }
 
-pub fn run(run: Run<'_>, args: &[String]) -> std::result::Result<(), &'static str> {
+fn setup(machine: u32, args: &[String]) -> std::result::Result<Evidence, &'static str> {
     for signal in [SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
         signal_hook::flag::register(signal, &INTERRUPTED)
             .map_err(|_| "cannot supervise trial cleanup")?;
     }
     let build = environment::build(args).map_err(message)?;
-    let host = disposable(|path, _| environment::host(run.machine, path)).map_err(message)?;
+    let host = disposable(|path, _| environment::host(machine, path)).map_err(message)?;
+    Ok(Evidence {
+        schema_version: 1,
+        build,
+        machines: vec![Machine {
+            host,
+            safety: vec![],
+            series: vec![],
+        }],
+    })
+}
+
+pub fn safety(machine: u32, args: &[String]) -> std::result::Result<(), &'static str> {
+    let mut evidence = setup(machine, args)?;
+    let self_test = args.len() == 3;
+    for candidate in Candidate::ALL {
+        check_interrupt().map_err(message)?;
+        evidence.machines[0]
+            .safety
+            .push(crate::engine::disk::safety::run(candidate, self_test));
+    }
+    let report = report::companion(evidence)?;
+    crate::emit(&report)?;
+    if report.evidence.machines[0]
+        .safety
+        .iter()
+        .any(|s| (!self_test && !s.complete) || !s.failures.is_empty())
+    {
+        return Err("storage safety trial failed; inspect the reported failure codes");
+    }
+    Ok(())
+}
+
+pub fn run(run: Run<'_>, args: &[String]) -> std::result::Result<(), &'static str> {
+    let mut evidence = setup(run.machine, args)?;
     let input = Workload::generate(run.condition.case, run.seed);
     let mut series = Vec::new();
     let mut failure = None;
@@ -307,15 +365,7 @@ pub fn run(run: Run<'_>, args: &[String]) -> std::result::Result<(), &'static st
         });
         check_interrupt().map_err(message)?;
     }
-    let evidence = Evidence {
-        schema_version: 1,
-        build,
-        machines: vec![Machine {
-            host,
-            safety: vec![],
-            series,
-        }],
-    };
+    evidence.machines[0].series = series;
     crate::emit(&report::companion(evidence)?)?;
     match failure {
         Some(error) => Err(message(error)),

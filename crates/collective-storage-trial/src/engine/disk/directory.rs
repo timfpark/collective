@@ -2,15 +2,17 @@
 //! across connection closes, checkpoints, compaction and reopens.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::fs::{self, File, TryLockError};
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use collective_storage::LookupToken;
 use collective_storage_fs::PrivateDirectory;
 use rustix::fs::{AtFlags, unlinkat};
 
+use super::probe::Probe;
+use crate::report::safety::Event;
 use crate::telemetry::disk::Syncs;
 use crate::telemetry::{DiskBlocks, Failure, Result};
 use crate::workload::Buffer;
@@ -25,6 +27,7 @@ pub(super) struct Directory {
     private: PrivateDirectory,
     lock: File,
     pub db: File,
+    pub probe: Probe,
     objects: u64,
     staging: u64,
 }
@@ -50,7 +53,10 @@ impl Directory {
             }
         };
         let lock = open(LOCK)?;
-        lock.try_lock().map_err(|_| Failure::Io)?;
+        lock.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => Failure::Busy,
+            TryLockError::Error(_) => Failure::Io,
+        })?;
         private.recheck_file(LOCK, &lock)?;
         let db = open(DB)?;
         let directory = Self {
@@ -59,6 +65,7 @@ impl Directory {
             private,
             lock,
             db,
+            probe: Probe::default(),
             objects: 0,
             staging: 0,
         };
@@ -88,7 +95,23 @@ impl Directory {
     }
 
     pub fn sync(&self, syncs: &Syncs) -> Result<()> {
-        sync_handle(&self.root, syncs)
+        self.probe
+            .around(Event::DirectorySync, || sync_handle(&self.root, syncs))
+            .map_err(|_| Failure::Durability)
+    }
+
+    pub fn recovery_sync(&self, syncs: &Syncs) -> Result<()> {
+        match self.private.open_file("data-wal") {
+            Ok(wal) => self.probe.around(Event::RecoverySync, || {
+                sync_handle(&wal, syncs).map_err(|_| Failure::Durability)
+            })?,
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err(Failure::Protection),
+        }
+        self.probe.around(Event::RecoverySync, || {
+            sync_handle(&self.db, syncs).map_err(|_| Failure::Durability)
+        })?;
+        self.sync(syncs)
     }
 
     pub fn fixed_blocks(&self) -> Result<u64> {
@@ -162,9 +185,15 @@ impl Directory {
     /// New names are exclusive and invisible to the committed index until
     /// the metadata transaction. No rename or replacement of shared bytes.
     pub fn stage(&mut self, token: LookupToken, row: &[u8], syncs: &Syncs) -> Result<()> {
-        let mut file = self.private.create_file(&filename(token))?;
-        file.write_all(row)?;
-        sync_handle(&file, syncs)?;
+        self.probe.ciphertext(row);
+        let file = self
+            .probe
+            .around(Event::Create, || self.private.create_file(&filename(token)))?;
+        let write = |offset, bytes: &[u8]| file.write_all_at(bytes, offset);
+        self.probe.write_all(Event::FileWrite, 0, row, write)?;
+        self.probe
+            .sync(Event::FileSync, write, || sync_handle(&file, syncs))
+            .map_err(|_| Failure::Durability)?;
         add(&mut self.staging, file.metadata()?.blocks())
     }
 
@@ -173,24 +202,31 @@ impl Directory {
     }
 
     pub fn remove(&mut self, token: LookupToken) -> Result<()> {
-        let name = filename(token);
-        let file = self.private.open_file(&name)?;
-        let blocks = file.metadata()?.blocks();
-        unlinkat(&self.root, name.as_str(), AtFlags::empty()).map_err(|_| Failure::Io)?;
+        let blocks = self.unlink(token)?;
         self.objects = self
             .objects
             .checked_sub(blocks)
             .ok_or(Failure::IncorrectCharge)?;
         Ok(())
     }
+
+    pub fn unlink(&self, token: LookupToken) -> Result<u64> {
+        let name = filename(token);
+        let file = self.private.open_file(&name)?;
+        let blocks = file.metadata()?.blocks();
+        self.probe.around(Event::Unlink, || {
+            unlinkat(&self.root, name.as_str(), AtFlags::empty()).map_err(|_| Failure::Io)
+        })?;
+        Ok(blocks)
+    }
 }
 
-fn sync_handle(file: &File, syncs: &Syncs) -> Result<()> {
+fn sync_handle(file: &File, syncs: &Syncs) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     let result = syncs.time(|| rustix::fs::fcntl_fullfsync(file));
     #[cfg(target_os = "linux")]
     let result = syncs.time(|| rustix::fs::fsync(file));
-    result.map_err(|_| Failure::Durability)
+    result.map_err(io::Error::from)
 }
 
 fn add(total: &mut u64, blocks: u64) -> Result<()> {

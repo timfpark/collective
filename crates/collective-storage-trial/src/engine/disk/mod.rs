@@ -4,7 +4,10 @@
 
 mod database;
 mod directory;
+mod image;
+mod probe;
 mod protection;
+pub(crate) mod safety;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +18,7 @@ use std::path::{Path, PathBuf};
 use collective_storage::LookupToken;
 
 use super::{Records, TrialEngine};
+use crate::report::safety::Event;
 use crate::schedule::Candidate;
 use crate::telemetry::disk::Meter;
 use crate::telemetry::{EngineCounters, Failure, Result};
@@ -91,15 +95,18 @@ impl Disk {
 
     fn load(&mut self, mut dir: Directory) -> Result<()> {
         let db = Backend::open(self.candidate, &dir, false, &self.meter.syncs)?;
-        let (index, records) = self.protection.load(&db, self.revision)?;
-        self.index = index;
-        self.durable = records;
-        self.live.clone_from(&self.durable);
-        self.staged.clear();
-        self.order.clear();
+        self.authenticate(&db)?;
         self.check_inventory(&db, &mut dir)?;
         self.meter.sample(dir.blocks()?)?;
         self.session = Some(Session { db, dir });
+        Ok(())
+    }
+
+    fn authenticate(&mut self, db: &Backend) -> Result<()> {
+        (self.index, self.durable) = self.protection.load(db, self.revision)?;
+        self.live.clone_from(&self.durable);
+        self.staged.clear();
+        self.order.clear();
         Ok(())
     }
 
@@ -147,14 +154,15 @@ impl Disk {
                     }
                     self.index.insert(*key, page);
                 }
-                None => {
+                None => dir.probe.around(Event::Delete, || {
                     let page = self.index.remove(key).ok_or(Failure::IncorrectInventory)?;
                     if let Some(tx) = &mut batch {
                         tx.remove(&page.token.0)?;
                     } else {
                         retired.push(page.token);
                     }
-                }
+                    Ok::<_, Failure>(())
+                })?,
             }
         }
         Ok(())
@@ -173,7 +181,8 @@ impl Disk {
             dir.sync(&syncs)?;
             self.meter.sample(dir.blocks()?)?;
         }
-        db.write(&syncs, |tx| {
+        let probe = dir.probe.clone();
+        db.write(&syncs, &probe, |tx| {
             if !self.files() {
                 self.apply(revision, dir, Some(tx), &mut retired)?;
             }
@@ -193,12 +202,14 @@ impl Disk {
             dir.sync(&syncs)?;
             self.meter.sample(dir.blocks()?)?;
         }
-        self.revision = revision;
-        self.durable.clone_from(&self.live);
-        self.staged.clear();
-        self.order.clear();
-        self.session = Some(session);
-        Ok(())
+        probe.around(Event::Reply, || {
+            self.revision = revision;
+            self.durable.clone_from(&self.live);
+            self.staged.clear();
+            self.order.clear();
+            self.session = Some(session);
+            Ok(())
+        })
     }
 
     fn contains(&self, key: &Key) -> bool {
@@ -240,6 +251,7 @@ impl TrialEngine for Disk {
     }
 
     fn put(&mut self, key: Key, bytes: Buffer) -> Result<()> {
+        self.session()?;
         if digest(&bytes) != key {
             return Err(Failure::IncorrectBytes);
         }
@@ -258,10 +270,10 @@ impl TrialEngine for Disk {
     }
 
     fn get(&mut self, key: &Key) -> Result<Option<Buffer>> {
+        let session = self.session()?;
         if let Some(change) = self.staged.get(key) {
             return Ok(change.clone());
         }
-        let session = self.session()?;
         let token = self.protection.lookup(key)?;
         let row = if self.files() {
             session.dir.read(token)?
@@ -311,6 +323,7 @@ impl TrialEngine for Disk {
     }
 
     fn save(&mut self, label: u32, entry: Entry, commit: Key) -> Result<()> {
+        self.session()?;
         self.live.save(
             label,
             entry,
@@ -321,10 +334,12 @@ impl TrialEngine for Disk {
     }
 
     fn release(&mut self, labels: RangeInclusive<u32>) -> Result<()> {
+        self.session()?;
         self.live.release(labels)
     }
 
     fn delete(&mut self, key: &Key) -> Result<()> {
+        self.session()?;
         if self.durable.pins.contains(key) || self.live.pins.contains(key) {
             return Err(Failure::PinEviction);
         }
@@ -349,13 +364,18 @@ impl TrialEngine for Disk {
     fn checkpoint(&mut self) -> Result<()> {
         let session = self.session.as_ref().ok_or(Failure::Durability)?;
         self.meter.sample(session.dir.blocks()?)?;
-        session.db.checkpoint(&self.meter.syncs)?;
+        session.dir.probe.around(Event::Checkpoint, || {
+            session.db.checkpoint(&self.meter.syncs)
+        })?;
         self.meter.sample(session.dir.blocks()?)
     }
 
     fn compact(&mut self) -> Result<()> {
         let session = self.session.as_mut().ok_or(Failure::Durability)?;
-        session.db.compact(&self.meter.syncs)?;
+        let probe = &session.dir.probe;
+        probe.around(Event::Compact, || {
+            session.db.compact(&self.meter.syncs, probe)
+        })?;
         self.meter.sample(session.dir.blocks()?)
     }
 

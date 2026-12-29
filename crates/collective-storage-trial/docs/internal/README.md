@@ -12,9 +12,25 @@
   sibling directory, not the measured objects. Never bypass mount checks.
 - [Disk engines](../../src/engine/disk/mod.rs) share staging and accounting.
   [Database barriers](../../src/engine/disk/database.rs) check SQLite
-  pragmas or observe both immediate redb syncs. In the split layout,
+  pragmas or open redb in its v3 format and observe both immediate syncs.
+  In the split layout,
   [files and directory](../../src/engine/disk/directory.rs) sync before
   publication. Unlink only after committing the deletion.
+- [Safety runner](../../src/engine/disk/safety/mod.rs) replays the
+  [memory trace](../../src/engine/disk/safety/trace.rs) on isolated
+  [images](../../src/engine/disk/image.rs). Authenticate only the last
+  acknowledged revision or its single uncertain successor. Recheck all
+  bytes before reclaiming known staging files. Repeat recovery.
+- [I/O probes](../../src/engine/disk/probe.rs) bracket file operations and
+  redb backend calls. The [SQLite proxy](../../src/engine/disk/safety/sqlite.rs)
+  varies one fresh WAL before sync, then keeps it intact while varying
+  checkpoint pages. No probes or forced spills during timing.
+- [Owner workers](../../src/engine/disk/safety/process.rs) use private
+  pipes for lock contention, file size limits and supervisor kills.
+  [Space checks](../../src/engine/disk/safety/budget.rs) reserve measured
+  growth and a recovery copy before staging. [Record mutations](../../src/engine/disk/safety/damage.rs)
+  must fail without updating proofs. The [scanner](../../src/engine/disk/safety/scan.rs)
+  gets fingerprints, not a key or a database connection.
 - [Protection](../../src/engine/disk/protection.rs) uses a checkpoint per
   buffer and a sealed index of page proofs authenticated with the catalog.
   A synthetic digest is not a draft CID. Recheck the exact row on access.
@@ -24,7 +40,9 @@
   not exposed by `rustix` 1.1. [Build and host](../../src/trial/environment.rs)
   metadata exclude hostnames, paths and unrestricted command text.
 - [Analysis](../../src/analysis.rs) checks eligibility before comparing
-  protected runs. Keep [paired statistics](../../src/stats.rs) in seed
+  protected runs. [Safety screening](../../src/report/safety.rs) checks
+  publication order and preserves individual failures on import.
+  Keep [paired statistics](../../src/stats.rs) in seed
   order and [report inputs](../../src/report.rs) free of paths and secrets.
   Extend the public command allowlist alongside future trial commands;
   do not capture arbitrary process arguments.
