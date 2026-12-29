@@ -408,3 +408,25 @@ async fn leave_drains_a_delayed_read_before_alias_reuse_without_cancelling_the_o
     dir.ok("stop");
     host.finish(0);
 }
+
+#[tokio::test]
+async fn eight_joins_with_a_full_length_numbered_label_pass_receipt_check() {
+    let mut objects = Objects::new();
+    let listener = Listener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let peer = listener.local_addr().unwrap();
+    let sessions = Sessions::new(Owner::Host, Preview).unwrap();
+    let stem = "a".repeat(30);
+    let label = format!("{stem}-2");
+    for n in 0..readers::SLOTS {
+        let (root, _) = edition(&mut objects, "page", &[n as u8]);
+        let link = PublicLink::new(root.clone(), &label, peer).unwrap();
+        let text = link.to_string();
+        let (result, ()) = tokio::join!(
+            sessions.join(text.as_bytes(), None),
+            supply(&listener, &root, &objects)
+        );
+        let receipt = result.unwrap().unwrap();
+        let expected = format!("{stem}-{}", n + 2);
+        assert_eq!(reader::check(&link, &receipt[1..]).unwrap().0, expected);
+    }
+}

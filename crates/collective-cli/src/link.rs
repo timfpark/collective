@@ -90,9 +90,12 @@ impl PublicLink {
         format!("{}{suffix}", &self.name[..keep])
     }
 
+    /// A 32-byte name ending in `-2`..=`-slots` collides with one numbered
+    /// suffix, so `slots` distinct slots can reach `slots + 1`.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn allows_alias(&self, alias: &str, slots: usize) -> bool {
-        alias == self.name || (2..=slots).any(|number| alias == self.numbered_alias(number))
+        alias == self.name
+            || (2..=slots.saturating_add(1)).any(|number| alias == self.numbered_alias(number))
     }
 }
 
