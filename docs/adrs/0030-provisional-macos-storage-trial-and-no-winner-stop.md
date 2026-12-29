@@ -97,9 +97,9 @@ all three candidates (`complete: true`, `failures: []`,
 
 | Candidate | Injection boundary | Flush cuts | Recovery cuts | Cold-image scans | Fault & race cases | Failures |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `sqlite` | `sqlite_wal_frame_and_page_image_vfs_proxy` | 118 | 62 | 117 | 298 | 0 |
-| `redb` | `redb_storage_backend` | 248 | 88 | 209 | 56 | 0 |
-| `files` | `file_io_and_sqlite_wal_frame_and_page_image_vfs_proxy` | 162 | 102 | 176 | 216 | 0 |
+| `sqlite` | `sqlite_wal_frame_and_page_image_vfs_proxy` | 116 | 62 | 117 | 297 | 0 |
+| `redb` | `redb_storage_backend` | 280 | 88 | 215 | 53 | 0 |
+| `files` | `file_io_and_sqlite_wal_frame_and_page_image_vfs_proxy` | 162 | 102 | 176 | 209 | 0 |
 
 Because all three candidates passed safety and every warm resource
 limit, all three remain eligible (`not_vetoed: ["sqlite", "redb",
@@ -152,7 +152,7 @@ guarded warm metrics against its rivals:
   and 105.9 MiB / 8.7 MiB for `files`), +75.7% higher `blog/edit`
   device writes than `sqlite`, and +31–101% higher RSS on `blog`/`small`.
 - **`files` (blinded object files plus SQLite WAL metadata):** Lowest
-  peak RSS across all workloads (383–387 MiB on `media`, 43–48 MiB on
+  peak RSS across all workloads (379–387 MiB on `media`, 43–48 MiB on
   `small`), lowest `media` disk footprint (257 MiB on import) and lowest
   write amplification (`media/edit` 114.8 MiB vs 266.8 MiB for `sqlite`
   and 245.8 MiB for `redb`). Trades off severe sync-bound latency on
