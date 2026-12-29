@@ -89,9 +89,11 @@ and observations. Only the first pass counts.
 
 ## Five-seed observations
 
-The second edit (insertion or rename), **control / candidate**. TX is
-transmitted bytes, identical on both profiles across these seeds. Times
-are median virtual seconds to three copies, not CPU or disk times.
+The second edit (first insertion or rename), **control / candidate**.
+The [FSX-13 verdict](../../../../scorecard/records/fsx-13/README.md#three-flushed-copies-and-publisher-loss)
+uses the **second insertion**, `repeat`, for cutter and grouping TX.
+TX is transmitted bytes, identical on both profiles across these seeds.
+Times are median virtual seconds to three copies, not CPU or disk times.
 
 | Factor | New shards | TX bytes | Direct | Simulated Tor |
 | --- | ---: | ---: | ---: | ---: |

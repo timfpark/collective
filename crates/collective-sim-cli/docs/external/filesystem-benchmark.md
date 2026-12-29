@@ -122,5 +122,8 @@ but still sorted the whole catalog for the first 32 names.
 | Million prefix | 39 | 37 | 1265860 | 1307395 | 2620883 | 1971 |
 
 This is [companion evidence](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md#non-simulated-measures-alongside-simulated-scores),
-not a scorecard, threshold or recommendation. [Issue 217](https://github.com/timfpark/collective/issues/217)
-still needs representative small-machine and cold-storage evidence.
+not a scorecard, threshold or recommendation. The
+[FSX-13 evaluation](../../../../scorecard/records/fsx-13/README.md#build-host-companion)
+used a separate three-repeat run for experimental eligibility only.
+Representative small-machine and cold-storage measurements are still
+required for [the human decision](https://github.com/timfpark/collective/issues/218).
