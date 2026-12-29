@@ -75,18 +75,6 @@ jobs:
           DX_BASE: ${{ github.event.pull_request.base.sha }}
         run: node tools/dx/ci.js report
 
-      - name: Save compact timing data
-        id: compact
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 1
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dx-check-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dx-ci/check.json
-          retention-days: 90
-          if-no-files-found: error
-
       - name: Save check diagnostics
         id: details
         if: always()
@@ -97,6 +85,30 @@ jobs:
           name: dx-details-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dx-ci/details.txt
           retention-days: 14
+          if-no-files-found: error
+
+      - name: Compare check timings with main
+        if: always() && steps.report.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DX_JOB: ${{ job.check_run_id }}
+          DX_DIAGNOSTICS: ${{ steps.details.outputs.artifact-id }}
+        run: node tools/dx/history.js check
+
+      - name: Save compact timing data
+        id: compact
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dx-check-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/dx-ci/check.json
+            ${{ runner.temp }}/dx-ci/comparison.dx
+          retention-days: 90
           if-no-files-found: error
 
       - name: Report missing timing evidence

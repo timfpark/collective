@@ -155,6 +155,15 @@ function coverageRatio({ value, total }) {
   return `${value}/${total} count (${(100 * value / total).toFixed(2)}%, ${total - value} missed)`;
 }
 
+function rankings(samples) {
+  const ranked = { "lint.clippy": [], "test.suite": [] };
+  for (const s of samples) {
+    if (s.status === "ok" && Object.hasOwn(ranked, s.metric)) ranked[s.metric].push(s);
+  }
+  for (const items of Object.values(ranked)) items.sort((a, b) => b.value - a.value);
+  return ranked;
+}
+
 function render(document) {
   const { source, run, job, attempt, invocation, outcome, samples, retry_of: retry } = validate(document);
   const status = outcome.diagnostic_only
@@ -165,7 +174,7 @@ function render(document) {
   if (retry) lines.push(`Retry of: ${retry.run}/${retry.job} attempt ${retry.attempt} ${retry.invocation}`);
   const steps = [];
   const gaps = [];
-  const ranked = { "lint.clippy": [], "test.suite": [] };
+  const ranked = rankings(samples);
   for (const s of samples) {
     const name = s.scope === "workspace" ? s.metric : `${s.metric}[${s.scope}]`;
     if (s.status !== "ok") {
@@ -176,7 +185,7 @@ function render(document) {
         gaps.push(`${name} ${status} (${s.reason})`);
       }
     } else if (Object.hasOwn(ranked, s.metric)) {
-      ranked[s.metric].push(s);
+      continue;
     } else if (s.metric.startsWith("coverage.") && s.unit === "count" && s.total > 0) {
       steps.push(`${name} ${coverageRatio(s)}`);
     } else {
@@ -188,7 +197,7 @@ function render(document) {
   for (let i = 0; i < steps.length; i += 4) lines.push(steps.slice(i, i + 4).join("; "));
   for (const [metric, items] of Object.entries(ranked)) {
     if (!items.length) continue;
-    const top = items.sort((a, b) => b.value - a.value).slice(0, 3);
+    const top = items.slice(0, 3);
     lines.push(`${metric} (slowest of ${items.length}): ` +
       top.map((s) => `${s.scope} ${s.value} ${s.unit}`).join("; "));
   }
@@ -201,17 +210,24 @@ function render(document) {
   return lines.join("\n");
 }
 
+module.exports = {
+  MAX_BYTES, MAX_FAILURES, MAX_SAMPLES, id, label, version, revision, validateSample, validate, deduplicate, read,
+  render, coverageRatio, rankings, compare: (...args) => require("./trends").compare(...args),
+};
+
 if (require.main === module) {
   try {
     const files = process.argv.slice(2);
     if (!files.length) throw new Error("usage: node tools/dx <record.json> ...");
-    for (const record of deduplicate(files.map((file) => read(file)))) console.log(render(record));
+    if (files[0] === "--compare") {
+      console.log(require("./trends").command(files.slice(1)));
+    } else if (files[0] === "--replay" && files.length === 2) {
+      console.log(require("./history").replay(files[1]));
+    } else {
+      for (const record of deduplicate(files.map((file) => read(file)))) console.log(render(record));
+    }
   } catch (error) {
-    console.error(`collective.dx: ${error.code ? "cannot read record" : error.message}`);
+    console.error(`collective.dx: ${error.code ? "cannot read record" : error instanceof SyntaxError ? "invalid JSON" : error.message}`);
     process.exitCode = 1;
   }
 }
-
-module.exports = {
-  MAX_FAILURES, MAX_SAMPLES, id, label, version, validateSample, validate, deduplicate, read, render, coverageRatio,
-};
