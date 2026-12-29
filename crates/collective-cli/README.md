@@ -16,12 +16,12 @@ It handles help, version and draft public snapshot links. On Linux and
 macOS it lists verified directories without fetching file contents,
 verifies files over loopback HTTP — once from a link or using a joined
 reader at a prompt or in an explicit foreground host — and can serve one
-confirmed directory snapshot. The outbound-only reader and the share have
-separate in-memory stores, whether standalone or owned by an explicit
-foreground host. `status` reports both roles. `leave` closes only the
-reader and `unserve` withdraws only the share. Private local control
-coordinates sessions per
-[ADR 0019](../../docs/adrs/0019-cli-sessions-and-hosting-consent.md).
+confirmed directory snapshot. Up to eight outbound-only readers share a
+16 MiB cache, separate from the share's in-memory store. `status` reports
+both roles. `leave` closes only the named reader and `unserve` withdraws
+only the share. Private local control coordinates sessions per
+[ADR 0019](../../docs/adrs/0019-cli-sessions-and-hosting-consent.md) and
+[ADR 0028](../../docs/adrs/0028-browsing-joined-collections.md).
 
 The [working-folder model](./docs/internal/README.md#working-folders)
 checks local bindings, compares a whole folder with a verified local

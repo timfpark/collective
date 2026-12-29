@@ -97,26 +97,16 @@ async fn once(parent: Option<&Host>, link: &PublicLink, path: &str) -> Result<Fi
     }
     // This engine never enters a session slot. Dropping the future also
     // drops its task group, temporary store and HTTP pool.
-    let host = engine(parent, Some(link))?;
-    Ok(read(&host, link.root(), path).await)
+    let host = engine(parent, Some(link), None)?;
+    Ok(read(&mut reader::Source::new(&host, None), link.root(), path).await)
 }
 
-pub(super) async fn read(host: &Host, root: &Cid, path: &str) -> FileRead {
-    let mut network = false;
+pub(super) async fn read(source: &mut reader::Source<'_>, root: &Cid, path: &str) -> FileRead {
     let bytes = async {
         let mut fs = Reader::new(
             ObjectRef::public(root.clone()),
             FormatPolicy::AllowDraft,
-            async |cid| {
-                let fetched = host.fetch_object_bytes(cid).await.map_err(|error| {
-                    let local = error.telemetry().local_hits != 0;
-                    let reason = reader::fetch_error(error);
-                    network |= !local && reason != Rejection::UnsupportedCid;
-                    reason
-                })?;
-                network |= fetched.telemetry.remote_fetches != 0;
-                Ok::<_, Rejection>(fetched.raw_bytes)
-            },
+            async |cid| source.fetch(cid).await,
         )
         .map_err(reader::object_error)?;
         fs.read_file(path).await.map_err(|error| match error {
@@ -134,12 +124,15 @@ pub(super) async fn read(host: &Host, root: &Cid, path: &str) -> FileRead {
     .await;
     FileRead {
         root: root.clone(),
-        network,
+        network: source.network,
         bytes,
+        delivery: None,
     }
 }
 
 pub(super) async fn output(read: FileRead, target: &str, mode: &str) -> Result<(), Error> {
+    // The prompt has received the complete result; stdout may block.
+    drop(read.delivery);
     let source = if read.network {
         "Network: Direct (loopback only; not anonymous)"
     } else {

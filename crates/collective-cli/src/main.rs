@@ -38,7 +38,7 @@ Sessions on Linux and macOS:
   ls <alias[/path]>         List a joined directory without opening its children
   open <public-link> <path> Read a file once without joining
   open <alias>/<path>       Read a file from a joined snapshot
-  leave <alias>             Close the reader and discard its cache, not a share
+  leave <alias>             Close only that reader, not a share
   serve <directory>         Review and share one frozen public snapshot
   unserve                   Withdraw the share without stopping a reader or host
   status                    Show owners, reader cache and what others can fetch
@@ -64,10 +64,11 @@ Anyone on this machine could read your share. Only your account controls it.
 Serving stays in the foreground unless an explicit host owns it.
 
 Open writes verified file bytes to stdout and diagnostics to stderr.
+Up to eight readers share a 16 MiB cache. Use the exact alias shown by join.
 At reader>, type 'help' for commands or 'ls' to list the joined root.
-Use 'ls <path>' or 'open <path>' with or without the alias at the prompt.
-In a shell, include the alias for joined reads.
-Use 'status' or 'leave <alias>' at reader>. Ctrl-D also leaves.
+Use 'join <link>' there to add another snapshot. Then 'ls' lists aliases.
+Include the alias in paths after adding a snapshot and always in a shell.
+Use 'status' or 'leave <alias>' at reader>. Ctrl-D closes all its readers.
 Ctrl-C ends what that terminal owns. No uninstall is needed to stop.
 ";
 

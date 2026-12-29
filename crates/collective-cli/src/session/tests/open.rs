@@ -13,7 +13,7 @@ use tokio::time::timeout;
 use super::join::{DRAFT, Objects, child, join, publish, snapshot};
 use super::*;
 
-fn add(objects: &mut Objects, entity: &impl EncodeEntity) -> Cid {
+pub(super) fn add(objects: &mut Objects, entity: &impl EncodeEntity) -> Cid {
     let (cid, bytes) = encode_entity(entity, CompressionCodec::NONE, WriteEncryption::None, DRAFT)
         .unwrap()
         .into_parts();
@@ -21,7 +21,7 @@ fn add(objects: &mut Objects, entity: &impl EncodeEntity) -> Cid {
     cid
 }
 
-fn directory(objects: &mut Objects, entries: &[(&str, EntryKind, &Cid)]) -> Cid {
+pub(super) fn directory(objects: &mut Objects, entries: &[(&str, EntryKind, &Cid)]) -> Cid {
     let entries = entries
         .iter()
         .map(|&(name, kind, cid)| DirectoryEntry {

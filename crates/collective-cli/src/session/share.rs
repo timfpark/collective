@@ -13,7 +13,7 @@ use collective_object::Cid;
 use tokio::sync::RwLockWriteGuard;
 use tokio::task::{spawn_blocking, yield_now};
 
-use super::{Binding, Error, Handlers, Session, Sessions, engine, prompt, tor_only};
+use super::{Error, Handlers, Sessions, Share, engine, prompt, tor_only};
 use crate::control::{Attachment, Confirmation, Prepared, Rejection, Reply};
 use crate::import::{self, Capture};
 use crate::link::{PublicLink, safe_alias};
@@ -195,7 +195,7 @@ impl Ready {
         name: String,
         snapshot: Snapshot,
     ) -> Result<Self, Rejection> {
-        let host = engine(parent, None)?;
+        let host = engine(parent, None, None)?;
         let (root, objects) = snapshot.into_parts();
         // This store is private until activation. No pin, flush, publication
         // or rollback is needed; cancellation drops the whole provisional role.
@@ -217,11 +217,7 @@ impl Ready {
         })
     }
 
-    async fn listen(
-        self,
-        mut slot: RwLockWriteGuard<'_, Option<Session>>,
-        attached: bool,
-    ) -> Reply {
+    async fn listen(self, mut slot: RwLockWriteGuard<'_, Option<Share>>, attached: bool) -> Reply {
         let address = peer::start(&self.host).await?;
         let link =
             PublicLink::new(self.root, &self.name, address).map_err(|_| Rejection::Failed)?;
@@ -236,9 +232,9 @@ impl Ready {
         } else {
             output(&link).map_err(|_| Rejection::Failed)?
         };
-        *slot = Some(Session {
+        *slot = Some(Share {
             host: self.host,
-            binding: Binding::Share(link),
+            link,
         });
         Ok(receipt)
     }

@@ -154,11 +154,12 @@ Other platforms have no control channel or network fallback.
   the same checks without resolving symlinks or falling back to the real
   account. Keep the test and binary guards in sync.
 - Ordinary control requests require a complete frame and end of input.
-  Staged requests keep the client connected during preparation. Commit
-  only after final confirmation. Allow 16 simultaneous exchanges, with
-  a two-second deadline and a 16 KiB control body limit. A successful
-  listing uses a separate bounded reply for up to 256 names, each with
-  an optional directory marker and a newline.
+  Staged requests keep the client connected during preparation. For a
+  join, check the proposed root, alias and suggestion before sending
+  `COMMIT`. Require the same binding in the final reply. Allow 16
+  simultaneous exchanges, with a two-second deadline and a 16 KiB control
+  body limit. A successful listing uses a separate bounded reply for up
+  to 256 names, each with an optional directory marker and a newline.
 - [File exchanges](../../src/control/file.rs) keep the same request cap.
   Monitor disconnects during the longer, bounded multi-object read.
   Accept at most one draft file (256 MiB), a checked receipt and EOF.
@@ -167,24 +168,31 @@ Other platforms have no control channel or network fallback.
 ## Session lifetime
 
 The [session runner](../../src/session.rs) starts the foreground host
-without transport backends or replication. Each role gets its own task
-group and 16 MiB in-memory store. Reserve the role before preparation;
-a disconnect drops just the provisional work. Log only activity and
-counts in the host terminal. On stop, cancel work and close the control
-socket **before** replying. The client requires both acknowledgement
-and endpoint release.
+without transport backends or replication. Log only activity and counts
+in the host terminal. On stop, cancel work and close the control socket
+**before** replying. The client requires both acknowledgement and endpoint
+release.
 
-The [status reply](../../src/session/status.rs) reports the joined alias,
-root and live reader store usage separately from the confirmed share's
-link. Never count the share as cache or expose the reader's peer. Reject
-missing or inconsistent details as unknown. The prompt uses its own
-reader and checks the independent share under the same account lock.
-
-`leave` checks the alias before cancelling operations borrowing the reader
-slot. In a host, drain and discard only that slot before acknowledging;
-one-shot reads and sharing are independent. For standalone `join`, use
-the owner's shutdown acknowledgement and verify endpoint release under
-the account lock. Prompt leave and end of input exit the owner directly.
+- The [reader slots](../../src/session/readers.rs) implement
+  [ADR 0028](../../../../docs/adrs/0028-browsing-joined-collections.md).
+  Count reservations and closing readers toward eight. Serialize new
+  joins through confirmation. An active root keeps its alias and route,
+  even at capacity. Allow two reads total through delivery to the
+  client, with a task group and peer route per binding. Never hold
+  the slot table across an await.
+- The [cache](../../src/session/cache.rs) manages one 16 MiB memory store.
+  Disable automatic host cache writes. Stage a verified root outside
+  the cache until commit. Plan least-recently-used evictions before
+  deleting anything, skipping objects in an active walk. A read can
+  bypass admission; a new root must fit. Count each resident CID once
+  globally and once for each reader that used it.
+- The [status reply](../../src/session/status.rs) reports counts, active
+  aliases, roots and live cache usage separately from the share. Never
+  expose reader endpoints. Treat inconsistent details as unknown.
+- `leave` shuts down the exact binding, waits for its read guards to
+  drain and releases its cache claims before slot reuse. Only the last
+  standalone leave ends the owner. Check endpoint release under the
+  account lock in that case. One-shot reads and sharing stay independent.
 
 ## Sharing and withdrawal
 
@@ -207,10 +215,11 @@ the account lock. Prompt leave and end of input exit the owner directly.
 - The [reader](../../src/session/reader.rs) checks the link again in the
   owner. Only reads get a direct, outbound-only loopback HTTP client,
   with one peer, no retries and a one-second deadline per request.
-  Both `join` and `ls` use the [filesystem reader](../../../collective-fs/src/draft/reader.rs)
-  with local-first fetches by bare CID. Join lists only the root to suggest
-  the first declared file. Listing checks the requested directories, not
-  their children. Only a verified parent can establish an absent name.
+  Both `join` and `ls` fetch locally first by bare CID. Join checks only
+  the [root directory](../../../collective-fs/src/draft/directory.rs) to
+  suggest the first declared file. The [filesystem reader](../../../collective-fs/src/draft/reader.rs)
+  checks the requested directories, not their children. Only a verified
+  parent can establish an absent name.
 - Commit the binding only after verification and, when attached, client
   confirmation. Check the receipt against the requested root and alias
   before printing it on stderr in the calling terminal. Use the host's
@@ -218,13 +227,12 @@ the account lock. Prompt leave and end of input exit the owner directly.
   at reporting time. Distinguish a pending request from a confirmed share
   without copying the share's link, name or root into the join notice.
   Failed ownership checks mean unknown, not absent.
-- The [standalone prompt](../../src/session/prompt.rs) uses the checked
-  receipt's alias and optional first file for `help`. Keep the hint,
-  help and usage errors on stderr, without dispatch or cache lookups.
-  Only the prompt expands bare `ls` and root-relative `ls` and `open`
-  paths. Qualify once before shared `Action::parse` validation and dispatch.
-  Never retry a failed path as a different one. Shell and IPC actions
-  still require an alias, as does `leave` at the prompt.
+- The [standalone prompt](../../src/session/prompt.rs) owns all its
+  joins. Reject a second shell `join`. Keep the original shortcuts
+  until the first additional join, then require qualified paths even
+  after a leave. Qualify once before `Action::parse` validation and
+  dispatch. Never retry a failed path as a different one. Shell and
+  IPC actions still require an alias, as does `leave` at the prompt.
   A bounded input channel keeps blocking stdin off the runtime so `stop`
   and signals work at an idle prompt.
 - Check the complete listing before printing names on stdout and the
@@ -238,7 +246,8 @@ the account lock. Prompt leave and end of input exit the owner directly.
   directories and test handlers for pending commands. The
   [join and listing](../../src/session/tests/join.rs) and
   [open](../../src/session/tests/open.rs) tests record real HTTP requests
-  at an independent loopback publisher.
+  at an independent loopback publisher. The [multi-reader tests](../../src/session/tests/multi.rs)
+  hold confirmations and peer replies to check slot reuse and cache pressure.
 
 ## Walkthrough evidence
 

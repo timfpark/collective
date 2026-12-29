@@ -78,12 +78,21 @@ impl PublicLink {
             .iter()
             .any(|name| name.eq_ignore_ascii_case(&alias))
         {
-            let suffix = format!("-{next}");
-            let keep = self.name.len().min(MAX_ALIAS_BYTES - suffix.len());
-            alias = format!("{}{suffix}", &self.name[..keep]);
+            alias = self.numbered_alias(next);
             next += 1;
         }
         alias
+    }
+
+    fn numbered_alias(&self, number: usize) -> String {
+        let suffix = format!("-{number}");
+        let keep = self.name.len().min(MAX_ALIAS_BYTES - suffix.len());
+        format!("{}{suffix}", &self.name[..keep])
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn allows_alias(&self, alias: &str, slots: usize) -> bool {
+        alias == self.name || (2..=slots).any(|number| alias == self.numbered_alias(number))
     }
 }
 

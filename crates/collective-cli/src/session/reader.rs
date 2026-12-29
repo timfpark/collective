@@ -1,7 +1,9 @@
-//! The public preview binds exactly one name, after checking just the root.
-//! The reader's host retains the verified raw bytes and its sole peer route.
+//! Verify a public root before binding it. Every subsequent path starts at
+//! that root and uses only the join's own route for cache misses.
 
 use std::io::{self, Write};
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use collective_fs::EntityError;
@@ -13,7 +15,7 @@ use collective_object::{Cid, FormatPolicy, ObjectError, ObjectRef};
 use collective_transport::TransportError;
 use tokio::time::timeout;
 
-use super::{Binding, Error, Rejection, Session, engine, status};
+use super::{Error, Rejection, cache::Cache, readers::SLOTS, status};
 use crate::control::{DEADLINE, Listing, Reply};
 use crate::link::{LinkError, PublicLink, safe_alias};
 
@@ -23,35 +25,75 @@ pub(super) struct Joined {
     pub(super) first_file: Option<String>,
 }
 
-/// The same root-relative walk verifies a join (`""`) and a later listing.
-/// Count only bytes fetched from the peer, not lookups satisfied from RAM.
-async fn read_directory(host: &Host, root: &Cid, path: &str) -> Reply<(Directory, u64)> {
-    let mut transferred = 0;
+pub(super) struct Root {
+    pub(super) raw: Arc<[u8]>,
+    pub(super) first_file: Option<String>,
+    pub(super) transferred: u64,
+}
+
+/// Hold successful cache admissions for the whole walk. A one-shot read
+/// uses its temporary host's own store and never claims shared objects.
+pub(super) struct Source<'a> {
+    pub(super) host: &'a Host,
+    cache: Option<(&'a Cache, usize)>,
+    pins: Vec<Rc<()>>,
+    pub(super) network: bool,
+}
+
+impl<'a> Source<'a> {
+    pub(super) fn new(host: &'a Host, cache: Option<(&'a Cache, usize)>) -> Self {
+        Self {
+            host,
+            cache,
+            pins: Vec::new(),
+            network: false,
+        }
+    }
+
+    pub(super) async fn fetch(&mut self, cid: &Cid) -> Reply<Arc<[u8]>> {
+        let fetched = self.host.fetch_object_bytes(cid).await.map_err(|error| {
+            let local = error.telemetry().local_hits != 0;
+            let reason = fetch_error(error);
+            self.network |= !local && reason != Rejection::UnsupportedCid;
+            reason
+        })?;
+        self.network |= fetched.telemetry.remote_fetches != 0;
+        if let Some((cache, slot)) = self.cache {
+            if let Some(pin) = cache.admit(slot, cid, fetched.raw_bytes.clone()).await? {
+                self.pins.push(pin);
+            }
+            // A long all-local walk must still yield to leave and stop.
+            tokio::task::yield_now().await;
+        }
+        Ok(fetched.raw_bytes)
+    }
+}
+
+async fn read_directory(source: &mut Source<'_>, root: &Cid, path: &str) -> Reply<Directory> {
     let mut reader = Reader::new(
         ObjectRef::public(root.clone()),
         FormatPolicy::AllowDraft,
-        async |cid| {
-            let fetched = host.fetch_object_bytes(cid).await?;
-            transferred += fetched.telemetry.bytes_fetched;
-            Ok::<_, ReadError>(fetched.raw_bytes)
-        },
+        async |cid| source.fetch(cid).await,
     )
     .map_err(object_error)?;
     // Leave time to report a timeout even when several hops were slow.
-    let directory = timeout(DEADLINE - Duration::from_millis(250), reader.list(path))
+    timeout(DEADLINE - Duration::from_millis(250), reader.list(path))
         .await
         .map_err(|_| Rejection::TimedOut)?
         .map_err(|error| match error {
             PathError::InvalidPath(_) | PathError::InvalidRange { .. } => Rejection::InvalidPath,
             PathError::NameAbsent { .. } => Rejection::NameAbsent,
             PathError::WrongKind { .. } => Rejection::NotDirectory,
-            PathError::Fetch { source, .. } => fetch_error(source),
-            PathError::Entity { source, .. } => match entity_error(source) {
-                Rejection::InvalidObject => Rejection::InvalidDirectory,
-                reason => reason,
-            },
-        })?;
-    Ok((directory, transferred))
+            PathError::Fetch { source, .. } => source,
+            PathError::Entity { source, .. } => directory_error(source),
+        })
+}
+
+fn directory_error(error: EntityError) -> Rejection {
+    match entity_error(error) {
+        Rejection::InvalidObject => Rejection::InvalidDirectory,
+        reason => reason,
+    }
 }
 
 pub(super) fn parse_link(input: &[u8]) -> Result<PublicLink, Rejection> {
@@ -65,32 +107,30 @@ pub(super) fn parse_link(input: &[u8]) -> Result<PublicLink, Rejection> {
         })
 }
 
-pub(super) async fn join(input: &[u8], parent: Option<&Host>) -> Result<(Session, u64), Rejection> {
-    let link = parse_link(input)?;
-    let host = engine(parent, Some(&link))?;
-    let (directory, transferred) = read_directory(&host, link.root(), "").await?;
-    let reader = Joined {
-        // The exclusive reader reservation rules out every occupied alias.
-        alias: link.available_alias(&[]),
-        root: link.root().clone(),
+/// A provisional fetch may read the shared store, but cannot populate it,
+/// claim another reader's object or change eviction order.
+pub(super) async fn verify_root(host: &Host, root: &Cid) -> Reply<Root> {
+    let fetched = host.fetch_object_bytes(root).await.map_err(fetch_error)?;
+    let directory = Directory::decode(
+        &ObjectRef::public(root.clone()),
+        &fetched.raw_bytes,
+        FormatPolicy::AllowDraft,
+    )
+    .map_err(directory_error)?;
+    Ok(Root {
+        raw: fetched.raw_bytes,
+        transferred: fetched.telemetry.bytes_fetched,
         first_file: directory
             .entries()
             .iter()
             .find(|entry| entry.kind == EntryKind::File)
             .map(|entry| entry.name.clone()),
-    };
-    Ok((
-        Session {
-            host,
-            binding: Binding::Reader(reader),
-        },
-        transferred,
-    ))
+    })
 }
 
 impl Joined {
-    pub(super) async fn list(&self, host: &Host, path: &str) -> Reply<Listing> {
-        let (directory, transferred) = read_directory(host, &self.root, path).await?;
+    pub(super) async fn list(&self, source: &mut Source<'_>, path: &str) -> Reply<Listing> {
+        let directory = read_directory(source, &self.root, path).await?;
         let mut lines = Vec::new();
         for entry in directory.entries() {
             lines.extend_from_slice(entry.name.as_bytes());
@@ -100,19 +140,20 @@ impl Joined {
             lines.push(b'\n');
         }
         Ok(Listing {
-            from_peer: transferred != 0,
+            from_peer: source.network,
             lines,
+            delivery: None,
         })
     }
 
     /// A private control reply, not a log message or a public link. Send no
     /// endpoint, file contents, other names or arbitrary terminal text.
-    pub(super) fn receipt(&self, share: u8) -> Vec<u8> {
-        let mut reply = vec![share];
+    pub(super) fn receipt(&self, existing: bool) -> Vec<u8> {
+        let mut reply = vec![u8::from(existing)];
         reply.extend_from_slice(self.root.as_canonical_bytes());
         reply.extend_from_slice(self.alias.as_bytes());
         reply.push(b'/');
-        if let Some(name) = &self.first_file {
+        if !existing && let Some(name) = &self.first_file {
             reply.extend_from_slice(name.as_bytes());
         }
         reply
@@ -143,13 +184,13 @@ impl Listing {
     }
 }
 
-/// Check the join receipt before using its alias and optional file suggestion.
-pub(super) fn report<'a>(
+/// Check the proposed binding before an attached client sends COMMIT.
+/// Only a repeat of the same root can carry an unrelated local name.
+pub(super) fn check<'a>(
     link: &PublicLink,
     receipt: &'a [u8],
-    standalone_share: Option<u8>,
-) -> Result<(&'a str, Option<&'a str>), Error> {
-    let [share @ 0..=2, body @ ..] = receipt else {
+) -> Result<(&'a str, Option<&'a str>, bool), Error> {
+    let [existing @ 0..=1, body @ ..] = receipt else {
         return Err(Error::Unknown);
     };
     let (alias, name) = body
@@ -158,24 +199,43 @@ pub(super) fn report<'a>(
         .and_then(|path| path.split_once('/'))
         .ok_or(Error::Unknown)?;
     let first_file = (!name.is_empty()).then_some(name);
-    if alias != link.available_alias(&[])
+    let existing = *existing == 1;
+    if !safe_alias(alias)
+        || (!existing && !link.allows_alias(alias, SLOTS))
+        || (existing && first_file.is_some())
         || first_file.is_some_and(|name| validate_name(name).is_err())
     {
         return Err(Error::Unknown);
     }
+    Ok((alias, first_file, existing))
+}
+
+pub(super) fn report<'a>(
+    link: &PublicLink,
+    receipt: &'a [u8],
+    standalone_share: Option<u8>,
+) -> Result<(&'a str, Option<&'a str>), Error> {
+    let [share @ 0..=2, body @ ..] = receipt else {
+        return Err(Error::Unknown);
+    };
+    let (alias, first_file, existing) = check(link, body)?;
     let (mode, prefix, sharing) = match standalone_share {
         Some(state @ 0..=2) => ("Standalone reader", "", state),
         Some(_) => return Err(Error::Unknown),
         None => ("Attached to host", "collective ", *share),
     };
     let mut err = io::stderr().lock();
+    let joined = if existing { "Already joined" } else { "Joined" };
     writeln!(
         err,
         "DRAFT PUBLIC | {mode} | Network: Direct (loopback only; not anonymous)\n\
-        Joined {alias} at {} (root verified).\n\
+        {joined} {alias} at {} (root verified).\n\
         Reader only: never serves its temporary RAM cache | Donated: 0 B | Announcing: no",
         link.root()
     )?;
+    if existing {
+        writeln!(err, "Peer hint unchanged. Leave and rejoin to change it.")?;
+    }
     if sharing == 1 {
         let owner = if standalone_share.is_some() {
             "'collective serve' in another terminal"
@@ -200,7 +260,7 @@ pub(super) fn report<'a>(
 }
 
 pub(super) fn left(alias: &str) -> String {
-    format!("Left {alias}. Reader closed; name, hints and cache discarded.")
+    format!("Left {alias}. Reader closed; name, hints and cache claims discarded.")
 }
 
 /// The prompt expands shorthand before using the same grammar as shell and IPC.
@@ -308,6 +368,8 @@ pub(super) fn fetch_error(error: ReadError) -> Rejection {
 pub(super) fn diagnostic(reason: Rejection) -> (u8, &'static str) {
     match reason {
         Rejection::Conflict => (1, "Ownership conflict. Check 'collective status'."),
+        Rejection::Busy => (1, "Busy. Try again after another operation finishes."),
+        Rejection::ReaderLimit => (1, "Reader limit reached. Leave a collection first."),
         Rejection::Failed => (1, "Cannot start this session."),
         Rejection::NotJoined => (
             1,

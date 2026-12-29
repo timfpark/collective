@@ -130,7 +130,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_task_start_releases_the_bound_listener() {
-        let host = crate::session::engine(None, None).unwrap();
+        let host = crate::session::engine(None, None, None).unwrap();
         let listener = LoopbackTcpListener::bind(Ipv4Addr::LOCALHOST.into())
             .await
             .unwrap();

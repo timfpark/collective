@@ -1,9 +1,11 @@
-//! Foreground ownership (ADR 0019). The host and each provisional or
-//! accepted role have separate volatile stores and cancellable task groups.
+//! Foreground ownership (ADRs 0019 and 0028). Each join has a distinct
+//! route and task group. Only the reader cache is shared across joins.
 
+mod cache;
 mod open;
 mod prompt;
 mod reader;
+mod readers;
 mod registry;
 mod share;
 mod status;
@@ -14,7 +16,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use collective_host::{Host, HostCapabilities, HostConfig};
+use collective_host::{CachePolicy, Host, HostCapabilities, HostConfig};
 use collective_http::{HttpPeerTransport, LoopbackTcpDialer};
 use collective_runtime::{DeterministicRng, DurationNs, RngSource, TaskGroup};
 use collective_storage::MemoryLocalStore;
@@ -29,6 +31,7 @@ use tokio::sync::{Notify, RwLock, RwLockWriteGuard};
 use crate::control::{Confirmation, Rejection, Reply, Request, Response};
 use crate::link::PublicLink;
 pub(super) use reader::Action;
+use readers::Readers;
 use registry::Selection;
 #[cfg(test)]
 pub(super) use registry::account_lock;
@@ -80,6 +83,7 @@ pub(super) enum Error {
     Import,
     Declined,
     Output,
+    ReaderPrompt,
     Rejected(Rejection),
 }
 
@@ -107,6 +111,10 @@ impl Error {
             ),
             Self::Declined => (1, "Sharing declined. Nothing shared."),
             Self::Output => (1, "Cannot write output. Check the destination."),
+            Self::ReaderPrompt => (
+                1,
+                "Ownership conflict. Use 'join <link>' at the owning reader> prompt.",
+            ),
             Self::Rejected(reason) => reader::diagnostic(*reason),
         }
     }
@@ -173,11 +181,14 @@ fn run_in(
                     result = open::run(&operation, client) => result.map(|()| None),
                 };
             }
-            Selection::Prepared(client) => {
+            Selection::Prepared(client, proposal) => {
                 // Past this point we must await the outcome or report
                 // uncertainty, not mistake a late interrupt for cancellation.
                 let receipt = client.commit().await??;
                 if let Operation::Join(link) = &operation {
+                    if receipt.get(1..) != proposal.as_deref() {
+                        return Err(Error::Unknown);
+                    }
                     reader::report(link, &receipt, None)?;
                 }
                 return Ok(None);
@@ -189,22 +200,27 @@ fn run_in(
         let result = tokio::select! {
             biased;
             () = interrupt.received() => Err(Error::Interrupted),
-            result = sessions.start(root, &operation, &input) => result.map(|()| None),
-            result = server.serve(async |request| sessions.handle(request).await) => result.map(Some).map_err(Error::from),
+            result = sessions.start(root, &operation, &input) => result.map(|left| (None, left)),
+            result = server.serve(async |request| sessions.handle(request).await) => result.map(|stop| (Some(stop), None)).map_err(Error::from),
         };
         let count = sessions.shutdown().await;
         server.close()?;
         writeln!(io::stderr(), "Connections closed. Sessions discarded: {count}.")?;
-        if let Some(stop) = result? {
+        let (stop, left) = result?;
+        if let Some(stop) = stop {
             stop.acknowledge().await?;
-        } else if let Operation::Join(link) = &operation {
-            writeln!(io::stderr(), "{}", reader::left(&link.available_alias(&[])))?;
+        } else if let Some(alias) = left {
+            writeln!(io::stderr(), "{}", reader::left(&alias))?;
         }
         Ok(None)
     })
 }
 
-fn engine(parent: Option<&Host>, link: Option<&PublicLink>) -> Result<Host, Rejection> {
+fn engine(
+    parent: Option<&Host>,
+    link: Option<&PublicLink>,
+    cache: Option<&cache::Cache>,
+) -> Result<Host, Rejection> {
     let policy = match link {
         None => RoutingPolicy::new([]),
         Some(_) if tor_only() => return Err(Rejection::TorOnly),
@@ -221,12 +237,13 @@ fn engine(parent: Option<&Host>, link: Option<&PublicLink>) -> Result<Host, Reje
     let mut config = HostConfig::new(id).with_pin_published_roots(false);
     if let Some(link) = link {
         let peer = PeerId::from_static(b"snapshot-source");
+        let connections = if cache.is_some() { readers::READS } else { 1 };
         transport
             .register_backend(Arc::new(HttpPeerTransport::new(
                 LoopbackTcpDialer,
                 clock.clone(),
-                1,
-                1,
+                connections,
+                connections,
             )))
             .map_err(|_| Rejection::Failed)?;
         transport.set_peer_endpoints(
@@ -242,81 +259,76 @@ fn engine(parent: Option<&Host>, link: Option<&PublicLink>) -> Result<Host, Reje
             .with_request_timeout(DurationNs::from_secs(1))
             .with_max_retries_per_peer(0);
     }
+    let store = match cache {
+        Some(cache) => {
+            // Local lookup is shared, but automatic writes would bypass
+            // staged join confirmation, eviction and reader accounting.
+            config = config.with_cache_policy(CachePolicy::Disabled);
+            cache.store.clone()
+        }
+        None => Arc::new(MemoryLocalStore::new(STORE_BYTES)),
+    };
     Ok(Host::new(
         config,
-        HostCapabilities::new(
-            clock,
-            rng,
-            tasks,
-            Arc::new(transport),
-            Arc::new(MemoryLocalStore::new(STORE_BYTES)),
-        ),
+        HostCapabilities::new(clock, rng, tasks, Arc::new(transport), store),
     ))
 }
 
-struct Session {
+struct Share {
     host: Host,
-    binding: Binding,
-}
-
-enum Binding {
-    Reader(reader::Joined),
-    Share(PublicLink),
+    link: PublicLink,
 }
 
 trait Handlers {
-    /// Validate the entire operation using only the proposed role's resources.
-    /// Return a byte count, never the contents, for activity.
-    async fn prepare(
+    async fn verify_root(&self, host: &Host, root: &collective_object::Cid) -> Reply<reader::Root> {
+        reader::verify_root(host, root).await
+    }
+
+    async fn prepare_share(&self, _: &[u8], _: Option<&Host>) -> Reply<(Share, u64)> {
+        // Only the interactive offer can authorize a real share.
+        Err(Rejection::Unsupported)
+    }
+
+    async fn read(
         &self,
-        role: Role,
-        input: &[u8],
-        parent: Option<&Host>,
-    ) -> Result<(Session, u64), Rejection>;
-    async fn read(&self, host: &Host, reader: &reader::Joined, action: &Action) -> Response;
+        source: &mut reader::Source<'_>,
+        reader: &reader::Joined,
+        action: &Action,
+    ) -> Response;
 }
 
 struct Preview;
 
 impl Handlers for Preview {
-    async fn prepare(
+    async fn read(
         &self,
-        role: Role,
-        input: &[u8],
-        parent: Option<&Host>,
-    ) -> Result<(Session, u64), Rejection> {
-        match role {
-            Role::Reader => reader::join(input, parent).await,
-            // Only the interactive offer can authorize a share.
-            Role::Share => Err(Rejection::Unsupported),
-        }
-    }
-
-    async fn read(&self, host: &Host, reader: &reader::Joined, action: &Action) -> Response {
+        source: &mut reader::Source<'_>,
+        reader: &reader::Joined,
+        action: &Action,
+    ) -> Response {
         match action {
             Action::List(target) => {
                 let path = target.split_once('/').map_or("", |(_, path)| path);
-                Response::Listing(reader.list(host, path).await)
+                Response::Listing(reader.list(source, path).await)
             }
             Action::Open(target) => {
                 let Some((_, path)) = target.split_once('/') else {
                     return Response::Reply(Err(Rejection::InvalidPath));
                 };
-                Response::File(open::read(host, &reader.root, path).await)
+                Response::File(open::read(source, &reader.root, path).await)
             }
             Action::Leave(_) => Response::Reply(Err(Rejection::Unavailable)),
         }
     }
 }
 
-type Slot = RwLock<Option<Session>>;
+type Slot = RwLock<Option<Share>>;
 
 struct Sessions<F> {
     owner: Owner,
     foreground: Option<Host>,
-    reader: Slot,
+    readers: Readers,
     share: Slot,
-    leave: Notify,
     withdraw: Notify,
     handlers: F,
 }
@@ -324,7 +336,7 @@ struct Sessions<F> {
 impl<F: Handlers> Sessions<F> {
     fn new(owner: Owner, handlers: F) -> Result<Self, Error> {
         let foreground = if owner == Owner::Host {
-            let host = engine(None, None)?;
+            let host = engine(None, None, None)?;
             host.start().map_err(|_| Rejection::Failed)?;
             writeln!(
                 io::stderr(),
@@ -339,9 +351,8 @@ impl<F: Handlers> Sessions<F> {
         Ok(Self {
             owner,
             foreground,
-            reader: Slot::default(),
+            readers: Readers::new(STORE_BYTES),
             share: Slot::default(),
-            leave: Notify::new(),
             withdraw: Notify::new(),
             handlers,
         })
@@ -352,7 +363,7 @@ impl<F: Handlers> Sessions<F> {
         root: &Path,
         operation: &Operation<'_>,
         input: &[u8],
-    ) -> Result<(), Error> {
+    ) -> Result<Option<String>, Error> {
         if let Operation::Serve(path) = operation {
             self.serve(path).await?;
         } else if let Owner::Standalone(role) = self.owner {
@@ -397,42 +408,6 @@ impl<F: Handlers> Sessions<F> {
         Ok(Response::Reply(reply))
     }
 
-    async fn dispatch(&self, action: &Action) -> io::Result<Response> {
-        if action.needs_network() && tor_only() {
-            return Ok(Response::Reply(Err(Rejection::TorOnly)));
-        }
-        let Ok(slot) = self.reader.try_read() else {
-            return Ok(Response::Reply(Err(Rejection::Conflict)));
-        };
-        let Some(Session {
-            host,
-            binding: Binding::Reader(reader),
-        }) = &*slot
-        else {
-            return Ok(Response::Reply(Err(Rejection::NotJoined)));
-        };
-        if reader.alias != action.alias() {
-            return Ok(Response::Reply(Err(Rejection::NotJoined)));
-        }
-        if matches!(action, Action::Leave(_)) {
-            if self.owner == Owner::Standalone(Role::Reader) {
-                return Ok(Response::Stop);
-            }
-            drop(slot);
-            if !Self::clear(&self.reader, &self.leave).await {
-                return Ok(Response::Reply(Err(Rejection::NotJoined)));
-            }
-            let share = slot_status(&self.share);
-            writeln!(io::stderr(), "Reader left | {}", status::sharing(share))?;
-            return Ok(Response::Reply(Ok(vec![share])));
-        }
-        tokio::select! {
-            biased;
-            () = self.leave.notified() => Ok(Response::Reply(Err(Rejection::NotJoined))),
-            response = self.handlers.read(host, reader, action) => Ok(response),
-        }
-    }
-
     // Cancel work borrowing the slot before waiting for exclusive access.
     // Keep the reservation through teardown, without touching the other role.
     async fn clear(slot: &Slot, cancel: &Notify) -> bool {
@@ -452,15 +427,14 @@ impl<F: Handlers> Sessions<F> {
         input: &[u8],
         confirm: Option<Confirmation<'_>>,
     ) -> io::Result<Reply> {
+        if role == Role::Reader {
+            return self.join(input, confirm).await;
+        }
         let work = async {
-            let slot = match role {
-                Role::Reader => &self.reader,
-                Role::Share => &self.share,
-            };
-            let guard = Self::reserve(slot)?;
+            let guard = Self::reserve(&self.share)?;
             let (session, bytes) = self
                 .handlers
-                .prepare(role, input, self.foreground.as_ref())
+                .prepare_share(input, self.foreground.as_ref())
                 .await?;
             Ok((guard, session, bytes))
         };
@@ -472,23 +446,18 @@ impl<F: Handlers> Sessions<F> {
             Ok(session) => session,
             Err(error) => return Ok(Err(error)),
         };
-        let receipt = match &session.binding {
-            Binding::Reader(reader) => reader.receipt(slot_status(&self.share)),
-            Binding::Share(_) => Vec::new(),
-        };
         if self.owner == Owner::Host {
-            let notice = match role {
-                Role::Reader => "Reader joined: root verified",
-                Role::Share => "Sharing confirmed: 1 snapshot",
-            };
-            writeln!(io::stderr(), "{notice} | Transferred: {bytes} B")?;
+            writeln!(
+                io::stderr(),
+                "Sharing confirmed: 1 snapshot | Transferred: {bytes} B"
+            )?;
         }
         *guard = Some(session);
-        Ok(Ok(receipt))
+        Ok(Ok(Vec::new()))
     }
 
     // Cancellation releases just this role's reservation and provisional work.
-    fn reserve(slot: &Slot) -> Result<RwLockWriteGuard<'_, Option<Session>>, Rejection> {
+    fn reserve(slot: &Slot) -> Result<RwLockWriteGuard<'_, Option<Share>>, Rejection> {
         let guard = slot.try_write().map_err(|_| Rejection::Conflict)?;
         if guard.is_some() {
             return Err(Rejection::Conflict);
@@ -497,11 +466,10 @@ impl<F: Handlers> Sessions<F> {
     }
 
     async fn shutdown(self) -> usize {
-        let roles = [self.reader.into_inner(), self.share.into_inner()];
-        let count = roles.iter().flatten().count();
-        for host in roles
+        let share = self.share.into_inner();
+        let count = self.readers.shutdown().await + usize::from(share.is_some());
+        for host in share
             .into_iter()
-            .flatten()
             .map(|session| session.host)
             .chain(self.foreground)
         {

@@ -3,7 +3,8 @@
 //! A successful listing uses LISTING, peer-use flag, big-endian u32 length,
 //! lines and EOF: 256 names with directory markers can exceed even u16::MAX.
 //! A staged operation instead holds the client's write half open during work.
-//! Only READY -> COMMIT + EOF can promote that work to owner state.
+//! Only READY -> COMMIT + EOF can promote that work to owner state. Reader
+//! joins send a bounded proposed binding after READY, before COMMIT.
 //! Read-only file exchanges keep the same request cap but allow a bounded
 //! file before the final receipt (see `file`).
 
@@ -20,9 +21,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use collective_fs::draft::directory::{MAX_ENTRIES, MAX_NAME_BYTES};
+use collective_runtime::CancellationToken;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tokio::sync::{OwnedRwLockReadGuard, OwnedSemaphorePermit};
 use tokio::time::{Instant, timeout, timeout_at};
 
 pub(super) use endpoint::{Endpoint, Lease, Server, directory, occupied, probe};
@@ -63,6 +66,8 @@ pub(super) enum Rejection {
     NotDirectory = 21,
     NameAbsent = 22,
     InvalidObject = 23,
+    Busy = 24,
+    ReaderLimit = 25,
 }
 
 pub(super) type Reply<T = Vec<u8>> = Result<T, Rejection>;
@@ -70,6 +75,29 @@ pub(super) type Reply<T = Vec<u8>> = Result<T, Rejection>;
 pub(super) struct Listing {
     pub(super) from_peer: bool,
     pub(super) lines: Vec<u8>,
+    pub(super) delivery: Option<Delivery>,
+}
+
+/// Owner-side only. A slow client must not free a read slot while the owner
+/// still holds its output buffer. Leaving interrupts even a blocked handoff.
+pub(super) struct Delivery {
+    pub(super) _permit: OwnedSemaphorePermit,
+    pub(super) _active: OwnedRwLockReadGuard<()>,
+    pub(super) cancel: CancellationToken,
+}
+
+async fn deliver(
+    delivery: Option<Delivery>,
+    send: impl Future<Output = io::Result<()>>,
+) -> io::Result<()> {
+    let Some(delivery) = delivery else {
+        return send.await;
+    };
+    tokio::select! {
+        biased;
+        () = delivery.cancel.cancelled() => Err(ErrorKind::ConnectionAborted.into()),
+        result = send => result,
+    }
 }
 
 pub(super) enum Request<'a> {
@@ -181,6 +209,8 @@ fn rejection(tag: u8) -> io::Result<Rejection> {
         21 => Rejection::NotDirectory,
         22 => Rejection::NameAbsent,
         23 => Rejection::InvalidObject,
+        24 => Rejection::Busy,
+        25 => Rejection::ReaderLimit,
         _ => return Err(ErrorKind::InvalidData.into()),
     })
 }
@@ -218,6 +248,7 @@ impl Attachment {
                     Ok(Ok(Listing {
                         from_peer: *peer == 1,
                         lines: lines.to_vec(),
+                        delivery: None,
                     }))
                 }
                 _ => match decode_reply(&frame)? {
@@ -248,6 +279,27 @@ impl Prepared {
         Ok(Self(stream, deadline))
     }
 
+    /// A successful proposal keeps the stream open for confirmation. A
+    /// rejection is already the final reply and must end with EOF.
+    pub(super) async fn proposal(&mut self) -> io::Result<Reply> {
+        timeout_at(self.1, async {
+            let mut frame = vec![0; 4];
+            self.0.read_exact(&mut frame).await?;
+            let len = usize::from(u16::from_be_bytes([frame[2], frame[3]]));
+            if len > MAX_BODY {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            frame.resize(4 + len, 0);
+            self.0.read_exact(&mut frame[4..]).await?;
+            let reply = decode_reply(&frame)?;
+            if reply.is_err() && !read_frame(&mut self.0).await?.is_empty() {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            Ok(reply)
+        })
+        .await?
+    }
+
     pub(super) async fn commit(mut self) -> io::Result<Reply> {
         timeout_at(self.1, async {
             self.0.write_u8(COMMIT).await?;
@@ -274,10 +326,29 @@ impl Confirmation<'_> {
     pub(super) async fn run<T>(self, work: impl Future<Output = T>) -> io::Result<T> {
         let result = connected(self.0, work).await?;
         self.0.write_u8(READY).await?;
+        self.committed().await?;
+        Ok(result)
+    }
+
+    pub(super) async fn propose<T>(
+        self,
+        work: impl Future<Output = Reply<T>>,
+        receipt: impl FnOnce(&T) -> &[u8],
+    ) -> io::Result<Reply<T>> {
+        let result = connected(self.0, work).await?;
+        self.0.write_u8(READY).await?;
+        if let Ok(proposed) = &result {
+            write_body(self.0, VERSION, 0, receipt(proposed)).await?;
+            self.committed().await?;
+        }
+        Ok(result)
+    }
+
+    async fn committed(self) -> io::Result<()> {
         if timeout(DEADLINE, read_frame(self.0)).await?? != [COMMIT] {
             return Err(ErrorKind::InvalidData.into());
         }
-        Ok(result)
+        Ok(())
     }
 }
 
@@ -371,12 +442,15 @@ async fn ordinary_exchange(
             return Ok(None);
         }
         Response::Listing(Ok(listing)) if listing.lines.len() <= MAX_LISTING_BYTES => {
-            stream
-                .write_all(&[LISTING, u8::from(listing.from_peer)])
-                .await?;
-            stream.write_u32(listing.lines.len() as u32).await?;
-            stream.write_all(&listing.lines).await?;
-            stream.shutdown().await?;
+            deliver(listing.delivery, async {
+                stream
+                    .write_all(&[LISTING, u8::from(listing.from_peer)])
+                    .await?;
+                stream.write_u32(listing.lines.len() as u32).await?;
+                stream.write_all(&listing.lines).await?;
+                stream.shutdown().await
+            })
+            .await?;
             return Ok(None);
         }
         Response::Reply(Ok(_)) | Response::Listing(Ok(_)) => Rejection::TooLarge,
