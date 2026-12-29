@@ -2,6 +2,8 @@
 //! Match the binary's override guard: never exercise the real account registry.
 #![cfg(all(debug_assertions, any(target_os = "linux", target_os = "macos")))]
 
+#[path = "support/crash.rs"]
+mod crash;
 #[path = "../src/control/endpoint/lease.rs"]
 mod lease;
 #[path = "walkthrough/peer.rs"]
@@ -133,7 +135,7 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
 fn a_crashed_share_needs_explicit_recovery_and_fresh_consent() {
     let (mut publisher, mut serve) = publish("c");
     let (root, address) = published_link(&publisher.copy_link(&mut serve));
-    drop(serve); // Kill the owner without running its cleanup.
+    serve.crash();
     peer::assert_closed(address);
     for args in [&["status"][..], &["stop"], &["host"], &["serve", "town"]] {
         publisher
@@ -602,6 +604,10 @@ struct Running {
 }
 
 impl Running {
+    fn crash(mut self) {
+        crash::for_recovery(&mut self.child);
+    }
+
     fn expect_reads(&mut self, expected: usize) {
         // The publisher logs before replying, and the prompt follows the reply.
         let log = String::from_utf8(read_available(&mut self.stderr)).unwrap();

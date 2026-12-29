@@ -23,7 +23,7 @@ cargo run --locked -p collective-storage-trial -- analyze \
   Invalid input is an error. A valid comparison can find **no winner**.
   Pass `--provisional-macos` for an explicit single-platform macOS/APFS
   provisional analysis (`scope: "provisional_macos_apfs"`,
-  [ADR 0029](../../../../docs/adrs/0029-provisional-macos-storage-trial-and-no-winner-stop.md)),
+  [ADR 0030](../../../../docs/adrs/0030-provisional-macos-storage-trial-and-no-winner-stop.md)),
   which still requires complete safety trials, all 30 matched seeds
   across warm and cold states and `device_write_bytes`, while deferring
   Linux/ext4 and physical power-loss hardware checks to pre-release

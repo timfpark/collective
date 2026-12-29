@@ -1,5 +1,5 @@
 {
-  "adr": "0029",
+  "adr": "0030",
   "amends": "ADR 0025",
   "analysis_seed": 334,
   "bootstrap_resamples": 10000,
@@ -392,7 +392,7 @@
     }
   ],
   "schema_version": 1,
-  "scope": "Provisional macOS/APFS storage trial (ADR 0029 amending ADR 0025). Covers complete synthetic safety veto suite (3 candidates, 0 failures), 30 matched warm repetitions across all 3 workloads and 4 phases (360 blocks, 2,160 runs, 0 failures) with per-process APFS device I/O counters, and ADR 0008 Smoke/Full/Holdout/unseen-Holdout scorecard checks. Cold-cache eviction (/usr/sbin/purge), kernel fs_usage barrier trace, Linux/ext4 matched trials, physical power-loss hardware tests, and Windows/NTFS support remain unexecuted/deferred.",
+  "scope": "Provisional macOS/APFS storage trial (ADR 0030 amending ADR 0025). Covers complete synthetic safety veto suite (3 candidates, 0 failures), 30 matched warm repetitions across all 3 workloads and 4 phases (360 blocks, 2,160 runs, 0 failures) with per-process APFS device I/O counters, and ADR 0008 Smoke/Full/Holdout/unseen-Holdout scorecard checks. Cold-cache eviction (/usr/sbin/purge), kernel fs_usage barrier trace, Linux/ext4 matched trials, physical power-loss hardware tests, and Windows/NTFS support remain unexecuted/deferred.",
   "warm_blocks_completed": 360,
   "warm_paired_diagnostic": {
     "comparisons": [

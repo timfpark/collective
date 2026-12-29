@@ -223,11 +223,11 @@ are experimental evidence for topics 026 and 023. They do not change the
 ledger, select a durable layout or authorize shard replication. The
 ordinary scorecard checks only the existing whole-DAG workloads.
 
-### ADR 0029: provisional macOS/APFS storage trial
+### ADR 0030: provisional macOS/APFS storage trial
 
-The [macOS/APFS companion report](./adr-0029-storage-trial-macos.json)
+The [macOS/APFS companion report](./adr-0030-storage-trial-macos.json)
 (`record_kind: non_simulated_report`) supports
-[ADR 0029](../../docs/adrs/0029-provisional-macos-storage-trial-and-no-winner-stop.md)
+[ADR 0030](../../docs/adrs/0030-provisional-macos-storage-trial-and-no-winner-stop.md)
 (amending [ADR 0025](../../docs/adrs/0025-local-storage-and-crash-consistency.md)).
 It records the complete synthetic safety suite (zero failures across
 SQLite WAL, redb and split files), 30 matched warm seeds across all

@@ -383,7 +383,7 @@ pub fn analyze_with_scope(evidence: &mut Evidence, scope: Scope) -> Analysis {
             .eq(Candidate::ALL)
             && machine.safety.iter().all(|s| {
                 // The synthetic suite can disqualify a candidate on its own,
-                // and satisfies provisional macOS/APFS selection (ADR 0029),
+                // and satisfies provisional macOS/APFS selection (ADR 0030),
                 // but full acceptance still requires hardware power-loss evidence.
                 (s.complete
                     && s.failures.is_empty()

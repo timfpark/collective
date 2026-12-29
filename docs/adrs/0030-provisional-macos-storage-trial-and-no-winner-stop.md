@@ -87,7 +87,7 @@ All measurements ran on the frozen release binary from commit
 18-core `aarch64` macOS `25.6.0` host (128 GiB RAM, 4 TB internal APFS
 SSD, 1.32 TiB free at start, 4 KiB blocks). The complete sanitized
 companion record lives in
-[`adr-0029-storage-trial-macos.json`](../../scorecard/records/adr-0029-storage-trial-macos.json).
+[`adr-0030-storage-trial-macos.json`](../../scorecard/records/adr-0030-storage-trial-macos.json).
 
 ### Safety veto suite
 

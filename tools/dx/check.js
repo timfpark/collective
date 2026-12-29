@@ -67,6 +67,10 @@ async function observe({
     console.error("collective.dx: collector unavailable; running checks without timing");
   }
 
+  // Cargo metadata can capture download messages. A newly populated registry
+  // cache in CI's fresh Cargo home is independent evidence of a download.
+  const cache = process.env.CARGO_HOME && path.join(process.env.CARGO_HOME, "registry", "cache");
+  const fresh = cache && !fs.existsSync(cache);
   const start = performance.now();
   const elapsed = () => performance.now() - start;
   const child = spawn(command, args, { stdio: ["inherit", "pipe", "pipe", "pipe"] });
@@ -90,6 +94,10 @@ async function observe({
   const status = exitCode ?? (128 + os.constants.signals[signal]);
   let record;
   try {
+    if (check && fresh && fs.existsSync(cache) && fs.readdirSync(cache, { withFileTypes: true })
+      .some((dir) => dir.isDirectory() && fs.readdirSync(path.join(cache, dir.name)).some((f) => f.endsWith(".crate")))) {
+      check.metadata.environment.fetch = "downloads";
+    }
     if (check) record = publish(check, duration, exitCode, signal, directory);
   } catch {
     console.error("collective.dx: collection or validation failed; check output preserved");

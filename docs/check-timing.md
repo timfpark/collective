@@ -83,9 +83,9 @@ Download `dx-check-<run>-<attempt>` (90 days) and run
 `node tools/dx check.json` to reproduce the summary offline. The
 `dx-details-<run>-<attempt>` artifact (14 days) lists every observation,
 not just the slowest suites. Treat downloaded files as data, never code.
-Both files are saved before the step summary is published. A summary or
-upload failure produces a warning, not a second check or a replacement
-for the original result.
+The job saves both files before publishing the first summary. A summary,
+history or upload failure produces a warning, not a second check or a
+replacement for the original result.
 
 After completion, use the numeric job ID in the summary to retrieve
 Actions' final timestamps. From a trusted checkout with the downloaded
@@ -119,6 +119,75 @@ a confirmed retry as of that attempt. A setup failure is not a failed
 assertion; a passing retry does not erase the first failure. Do not mix
 retries, failed checks, missing conditions or gaps into the baseline of
 20 comparable first runs on distinct `main` revisions.
+
+## Investigate a change
+
+The Linux check and build benchmark append an advisory table to the
+Actions summary. Follow **Investigate** to the run's diagnostics and open
+the named file. Check the suite rankings for a slow test or the Cargo
+timings for a slow build. Neither a warning nor missing history changes
+the check result. No extra build, test, retry or PR job runs.
+
+To reproduce the table exactly, unpack **one** `dx-check-<run>-<attempt>`
+or `dx-build-<run>-<attempt>` artifact into an empty directory. Keep
+`comparison.dx` next to the JSON records:
+
+```sh
+node tools/dx --replay downloaded/
+```
+
+The [Actions reader](../tools/dx/history.js) uses read-only access to
+find 20 successful first measurements among up to 100 `main` runs.
+Quiet nights, missing artifacts and unknown conditions do not take
+slots in the window. The reader verifies the workflow, branch, tested
+revision, job and artifact. The compact
+`comparison.dx` file holds the **inputs** to this run's comparison:
+the prior windows, initial medians, drift intervals and diagnostic
+artifact ID. A later run can reuse that window and fetch just the newer
+records. A failed fetch leaves the current observations visible without
+a comparison. No network or credentials are needed for replay.
+
+For a new comparison, supply a candidate and records you have verified
+are from `main`. The version 1 records alone do not identify a push
+branch. Add `--main` only if the candidate is also a new `main` revision:
+
+```sh
+node tools/dx --compare candidate.json main/*/check.json
+node tools/dx --compare coverage.json main/*/coverage.json
+```
+
+The [reader](../tools/dx/trends.js) takes the previous 20 distinct,
+successful first measurements of each metric and scope. It separates
+sources and workloads. A change in recipe, toolchain, runner, image,
+cache policy or parallelism starts a new window. The revision and
+lockfile may change. Default job and test thread settings match only
+the same defaults and CPU count. A newly populated registry cache in
+CI's empty Cargo home is evidence of downloads even when Cargo hides
+its messages. Unknown inputs and incomplete runs do not count.
+
+- A slowdown needs **both** 15% and 5 seconds over the median (0.5
+  seconds for warm edits). One observation is **unconfirmed**. Binary
+  size and dependency changes are costs, not speed verdicts.
+- On `main`, compare consecutive, non-overlapping groups of five against
+  the **initial** 20-run median. Two slow groups flag sustained drift.
+  Look at the first affected revisions and the most expensive phases.
+- For coverage, compare percentage points and denominators separately.
+  Inspect exclusions, child profiles and the annotated changed-line
+  misses. Different diffs do not form a changed-line baseline.
+
+To investigate a spike **outside review**, collect two independent
+repeats of the tested revision, each alongside a fresh measurement of
+the base under the same conditions. Supply them in pairs:
+
+```sh
+node tools/dx --compare candidate.json main/*/check.json \
+  --pair repeat1.json base1.json --pair repeat2.json base2.json
+```
+
+If the candidate doesn't record a base, add `--base` with its full
+commit SHA. Two slow observations out of three confirm a slowdown.
+If the paired base slows too, investigate the runner first. An Actions
+retry is not an independent observation.
 
 ## Measure coverage separately
 
@@ -157,11 +226,19 @@ changed lines by repository path and line number. Keep both local.
   Review this filter when introducing new ways to declare modules.
 - The runner points `COLLECTIVE_BIN` at this build's debug CLI. It checks
   for a separate profile from each isolated CLI process and a hit in
-  each command-line entrypoint (CLI and simulator). A missing profile,
-  killed child, nested CLI build or missing expected map makes the affected
-  totals **partial**. Some session recovery tests deliberately kill a
-  process. Observed counts for incomplete runs are diagnostic only, not
-  comparison samples.
+  each command-line entrypoint (CLI and simulator). A missing required
+  profile or hit, unexpected kill (including cleanup), nested CLI build
+  or missing expected map makes affected totals **partial** and affected
+  changed lines **unavailable**. Observed counts for incomplete runs are
+  diagnostic only, not comparison samples.
+
+**[Crash recovery](./adrs/0029-crash-recovery-coverage.md) is the sole
+exception.** A test must explicitly kill a live child, wait for it and
+verify `SIGKILL`. Only `<run>.txt` reports how many processes died this
+way and notes the omitted counters. One test can kill several processes.
+None can supply a required profile or entrypoint hit. All executable
+lines and regions still count, so code reached only by those children
+can appear uncovered even in an `ok` sample.
 
 ## Benchmark a revision
 

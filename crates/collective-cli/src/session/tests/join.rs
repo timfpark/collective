@@ -436,8 +436,10 @@ async fn joining_does_not_confirm_a_pending_share_or_treat_a_lost_owner_as_absen
             }
 
             // An abrupt owner exit leaves a stale control socket, not proof of absence.
-            drop(offer);
-            drop(host);
+            offer.crash();
+            if let Some(host) = host {
+                host.crash();
+            }
             unknown(dir.spawn("status"));
             unknown(dir.spawn(&command));
         }
