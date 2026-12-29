@@ -138,6 +138,11 @@ The independent browsing session gets intact bytes. Every retained
 
 ## Full and protected runs
 
+For the completed [FSX-13 comparison](../../../../scorecard/records/fsx-13/README.md),
+use the recorded revision, not a new protected run. Its externally
+supplied unseen seeds are now replay inputs. The single composition
+exceeded both small-input limits despite passing the history check.
+
 To collect evidence for a layout decision, freeze the [sizes](./filesystem-sizes.md),
 [trees](./filesystem-trees.md), [combined](#combined-public-tree),
 [directory](./directory-experiment.md) and
@@ -189,5 +194,6 @@ Read `profiles.direct` and `profiles.tor` separately. Each cell uses one
 value per network seed, never another pair for a path, edit or replay.
 The [paired intervals and signed-rank tests](../internal/scoring.md#compare-paired-seeds)
 describe candidate minus control, not a verdict. Missing completions leave
-the affected comparison `null`. Raw reports retain the other operations
-and costs, including repair failures after successful edits.
+the affected comparison `null`. Keep `--raw-dir` for an evaluation that
+needs within-seed p95, individual edit TX or worst-case cold paths.
+These cannot be reconstructed from the gate's p50 summaries.

@@ -213,3 +213,12 @@ at `git_commit`, supplying `holdout_unseen.seeds` in recorded order for
 this replay. `frozen_full_sha256` covers the entire Full file. Each
 `source_sha256` covers the temporary `bootstrap-<seed_set_id>.json`.
 Neither snapshot is a baseline or a `history` milestone.
+
+### FSX-13: public filesystem layouts
+
+The [filesystem evaluation](./fsx-13/README.md) compares five individual
+choices and checks one composition separately. The
+[paired results](./fsx-13/comparison.json) and [build-host measurements](./fsx-13/host.json)
+are experimental evidence for topics 026 and 023. They do not change the
+ledger, select a durable layout or authorize shard replication. The
+ordinary scorecard checks only the existing whole-DAG workloads.

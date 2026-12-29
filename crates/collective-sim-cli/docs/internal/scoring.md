@@ -47,6 +47,14 @@ separate: pair only common prefixes and random ranges with the flat
 4 KiB / 1 MiB control. Never drop a failed seed to form
 a comparison. Keep the single stress run out of inference.
 
+The [FSX-13 evaluation](../../../../scorecard/records/fsx-13/README.md#what-counted)
+uses the same paired test on different endpoints from the temporary
+reports: cold p95 and the second insertion's transmitted bytes. Pair
+prefix directly with ordered for first-window latency. Check maximum
+extra round trips against flat by matched target, not by comparing
+averages or tree heights. Keep repair deadline misses separate from
+successful reads after late work.
+
 ## Follow a metric across milestones
 
 [`milestone`](../../src/milestone/mod.rs) defines series identity.
