@@ -1,5 +1,6 @@
 "use strict";
 
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { isDeepStrictEqual } = require("node:util");
@@ -22,6 +23,18 @@ function clock() {
     boot: fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
     namespace: fs.readlinkSync("/proc/self/ns/time"),
   };
+}
+
+// Local image IDs include build timestamps and runner-specific UID layers.
+function containerDigest() {
+  const dockerfile = fs.readFileSync(".devcontainer/Dockerfile", "utf8");
+  const config = fs.readFileSync(".devcontainer/devcontainer.json", "utf8");
+  const stages = dockerfile.split(/\r?\n/).filter((line) => /^\s*FROM\s/i.test(line));
+  if (JSON.parse(config)?.build?.dockerfile !== "Dockerfile" || stages.length !== 1 ||
+      !/^\s*FROM\s+\S+@sha256:[a-f0-9]{64}\s*$/i.test(stages[0])) {
+    throw new Error("expected a single pinned dev-container base");
+  }
+  return createHash("sha256").update(dockerfile).update("\0").update(config).digest("hex");
 }
 
 function containerTimes({ start, entry, end }, job) {
@@ -71,6 +84,10 @@ function failures({ outcome }) {
   return tests;
 }
 
+function startingEnvironment({ warmed_by, fetch, ...inputs }) {
+  return inputs;
+}
+
 function correlate(record, previous) {
   if (record.attempt === 1) {
     const first = failures(record).length;
@@ -84,7 +101,8 @@ function correlate(record, previous) {
   const { environment } = record;
   const failed = failures(previous);
   if (!environment.image || !environment.lockfile || !environment.rustc || !environment.cargo ||
-      !isDeepStrictEqual(previous.environment, environment) || !isDeepStrictEqual(previous.recipe, record.recipe)) {
+      !isDeepStrictEqual(startingEnvironment(previous.environment), startingEnvironment(environment)) ||
+      !isDeepStrictEqual(previous.recipe, record.recipe)) {
     record.samples.push(gap("ci.retry_pass", "changed-or-unknown-inputs", "skipped"));
     if (failed.length) record.samples.push(count("ci.not_retried", failed.length));
     return;
@@ -170,7 +188,7 @@ function publish(env) {
   const identity = {
     repo, revision, run, job, attempt: Number(env.GITHUB_RUN_ATTEMPT),
     pr: env.DX_PR ? Number(env.DX_PR) : null, head: env.DX_HEAD || null, base: env.DX_BASE || null,
-    image: env.DX_IMAGE?.match(/^sha256:([a-f0-9]{64})$/)?.[1] ?? null,
+    image: optional("container recipe", containerDigest),
   };
   const files = fs.readdirSync("target/dx").filter((f) => f.endsWith(".json"));
   if (files.length !== 1) throw new Error("expected one check record");
@@ -195,10 +213,10 @@ function publish(env) {
   fs.writeFileSync(path.join(dir, "check.json"), JSON.stringify(record), { flag: "wx" });
   const text = render(record);
   console.log(text);
-  fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `### Repository check timing\n\n\`\`\`text\n${text}\n\`\`\`\n`);
   const details = record.samples.map((s) => `${s.metric} [${s.scope}] ${s.status}: ` +
     (s.status === "ok" ? `${s.value}${s.total === undefined ? "" : `/${s.total}`} ${s.unit}` : s.reason));
   fs.writeFileSync(path.join(dir, record.evidence), [text, "", ...details, ""].join("\n"), { flag: "wx" });
+  fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `### Repository check timing\n\n\`\`\`text\n${text}\n\`\`\`\n`);
 }
 
 if (require.main === module) {

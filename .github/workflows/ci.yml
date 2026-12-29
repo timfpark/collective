@@ -73,13 +73,7 @@ jobs:
           DX_PR: ${{ github.event.pull_request.number }}
           DX_HEAD: ${{ github.event.pull_request.head.sha }}
           DX_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          container=$(timeout 1s docker ps -aq --filter "label=devcontainer.local_folder=$GITHUB_WORKSPACE") || echo "::warning::Container lookup failed"
-          if [ -n "$container" ]; then
-            DX_IMAGE=$(timeout 1s docker inspect --format '{{.Image}}' "$container") || echo "::warning::Image lookup failed"
-            export DX_IMAGE
-          fi
-          node tools/dx/ci.js report
+        run: node tools/dx/ci.js report
 
       - name: Save compact timing data
         id: compact

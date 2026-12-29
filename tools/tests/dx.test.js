@@ -184,11 +184,16 @@ describe("collective.dx v1", () => {
     const stamp = (ms) => ({ ms, boot: "boot", namespace: "clock" });
     const marks = { start: stamp(25), entry: stamp(75), end: stamp(200100) };
     function check(failure = false) {
-      const record = replay([
+      const events = [
         [0, 3, "version cargo 1.100.0"], [0, 3, "version rustc 1.100.0"],
         [1, 3, "start test.node"], [2, 1, failure ? "not ok 1 - timing" : "ok 1 - timing"],
         [3, 3, failure ? "end 1" : "end 0"],
-      ], failure ? 1 : 0);
+      ];
+      if (!failure) events.push(
+        [4, 3, "start lint.workspace"], [5, 2, "  Downloaded cfg-if v1.0.5"], [6, 3, "end 0"],
+        [7, 3, "start lint.clippy strict:collective-object:all"], [8, 3, "end 0"],
+      );
+      const record = replay(events, failure ? 1 : 0);
       return { ...record, revision: identity.revision };
     }
 
@@ -215,6 +220,10 @@ describe("collective.dx v1", () => {
       const retry = { ...identity, job: "21", attempt: 2 };
       const jobs = [{ ...job, status: "completed", conclusion: "failure" }];
       const success = report(check(), retry, jobs, marks, first);
+      assert.equal(first.environment.warmed_by, null);
+      assert.equal(first.environment.fetch, "unknown");
+      assert.equal(success.environment.warmed_by, "lint.clippy");
+      assert.equal(success.environment.fetch, "downloads");
       assert.equal(success.retry_of.job, first.job);
       assert.match(render(success), /Retry of: 10\/20 attempt 1/);
       assert.equal(sample(success, "ci.retry_pass").value, 1);
@@ -229,10 +238,13 @@ describe("collective.dx v1", () => {
       const changed = report(check(), { ...retry, image: "b".repeat(64) }, jobs, marks, first);
       assert.equal(changed.retry_of, null);
       assert.equal(sample(changed, "ci.retry_pass").status, "skipped");
+      const otherHost = check();
+      otherHost.environment.cpus++;
+      assert.equal(report(otherHost, retry, jobs, marks, first).retry_of, null);
       assert.equal(report(check(), retry, [], marks, first).retry_of, null);
     });
 
-    it("replays a failed check offline, retains evidence on summary failure and rejects substituted input", (t) => {
+    function reporter(t) {
       const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "dx-report-"));
       t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
       const local = check(true);
@@ -248,6 +260,36 @@ describe("collective.dx v1", () => {
           },
         });
       }
+      return { cwd, publish };
+    }
+
+    it("identifies the pinned base and both recipe files independently of the runner", (t) => {
+      const { cwd, publish } = reporter(t);
+      const dir = path.join(cwd, ".devcontainer");
+      fs.mkdirSync(dir);
+      function build(name, base, command = "make", user = "node") {
+        fs.writeFileSync(path.join(dir, "Dockerfile"), `FROM ${base}\nRUN ${command}\n`);
+        fs.writeFileSync(path.join(dir, "devcontainer.json"), JSON.stringify({
+          build: { dockerfile: "Dockerfile" }, remoteUser: user,
+        }));
+        const result = publish(name, identity.revision, "summary");
+        assert.equal(result.status, 0, result.stderr);
+        return read(path.join(cwd, name, "dx-ci/check.json"));
+      }
+      const base = `node:24@sha256:${"a".repeat(64)}`;
+      const image = build("first", base).environment.image;
+      assert.match(image, /^[a-f0-9]{64}$/);
+      assert.equal(build("repeat", base).environment.image, image);
+      assert.notEqual(build("base", `node:24@sha256:${"b".repeat(64)}`).environment.image, image);
+      assert.notEqual(build("recipe", base, "make all").environment.image, image);
+      assert.notEqual(build("config", base, "make", "other").environment.image, image);
+      const unpinned = build("tag", "node:24");
+      assert.equal(unpinned.environment.image, null);
+      assert.equal(sample(unpinned, "ci.image").status, "missing");
+    });
+
+    it("replays a failed check offline, retains evidence on summary failure and rejects substituted input", (t) => {
+      const { cwd, publish } = reporter(t);
       assert.equal(publish("first", identity.revision, "summary").status, 0);
       const record = read(path.join(cwd, "first/dx-ci/check.json"));
       assert.ok(fs.readFileSync(path.join(cwd, "summary"), "utf8").includes(render(record)));
@@ -255,6 +297,8 @@ describe("collective.dx v1", () => {
       assert.equal(sample(record, "ci.queue").status, "missing");
       assert.notEqual(publish("second", identity.revision, ".").status, 0);
       assert.deepEqual(read(path.join(cwd, "second/dx-ci/check.json")), record);
+      const details = (attempt) => fs.readFileSync(path.join(cwd, attempt, "dx-ci/details.txt"), "utf8");
+      assert.equal(details("second"), details("first"));
       assert.notEqual(publish("wrong", identity.head, "summary").status, 0);
       assert.ok(!fs.existsSync(path.join(cwd, "wrong/dx-ci/check.json")));
     });

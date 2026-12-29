@@ -1,4 +1,4 @@
-FROM mcr.microsoft.com/devcontainers/javascript-node:5-24-bookworm
+FROM mcr.microsoft.com/devcontainers/javascript-node:5-24-bookworm@sha256:3c8ce4987c62687416c86d803e2bef2a193ed25b370ed4378992c3b154dd65d5
 
 # Share the registry across Node versions during the build and in the editor.
 ENV NPM_CONFIG_GLOBALCONFIG=/etc/npmrc

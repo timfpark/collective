@@ -83,8 +83,9 @@ Download `dx-check-<run>-<attempt>` (90 days) and run
 `node tools/dx check.json` to reproduce the summary offline. The
 `dx-details-<run>-<attempt>` artifact (14 days) lists every observation,
 not just the slowest suites. Treat downloaded files as data, never code.
-Collection and upload failures produce warnings, not a second check or a
-replacement for the original result.
+Both files are saved before the step summary is published. A summary or
+upload failure produces a warning, not a second check or a replacement
+for the original result.
 
 After completion, use the numeric job ID in the summary to retrieve
 Actions' final timestamps. From a trusted checkout with the downloaded
@@ -101,8 +102,16 @@ Use the completed record **instead of** the live one. The
 revision. For pull requests, Actions reports the head commit; the
 record also identifies the tested merge and base. Keep run data out of Git.
 
+For CI, `environment.image` fingerprints the [Dockerfile](../.devcontainer/Dockerfile)
+including its pinned base digest and the [container configuration](../.devcontainer/devcontainer.json).
+It does not use the runner's locally built image ID. Update the tag and
+digest together when refreshing the base. A missing or unpinned recipe
+leaves a `ci.image` gap instead of a comparable measurement.
+
 An existing rerun can link to the preceding attempt of the same check.
-The recipe, environment, inputs and tested revision must match. No
+The recipe, starting environment, inputs and tested revision must match.
+`fetch` and `warmed_by` describe how far each attempt got, so a retry
+can link even if only the second attempt reached Cargo or Clippy. No
 automatic retry is added. `ci.first_failures` counts assertion failures by
 test (by suite if no test is known). `ci.retry_pass` shows confirmed
 passes over confirmed retries. `ci.not_retried` counts failures without
