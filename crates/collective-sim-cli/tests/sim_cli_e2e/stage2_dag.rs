@@ -2,6 +2,7 @@
 //! dual-profile determinism, durability/hosting cost, edit cost and Dimensions
 //! 1–4 `compare`, and shared-DAG determinism/validation.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -10,6 +11,87 @@ use crate::harness::{
     BIN_PATH, TempTestDir, TestJson, assert_compare_succeeded, direct_profile_json, repo_root,
     run_cli, tor_profile_json,
 };
+
+#[test]
+fn replica_experiment_replays_the_control_and_reconciles_sparse_holder_changes() {
+    let dir = TempTestDir::new("replica-experiment");
+    let run = |diagnostics| {
+        let path = dir.path("report.json");
+        let mut command = Command::new(BIN_PATH);
+        command
+            .current_dir(repo_root())
+            .args(["replica-experiment", "--seeds=1000"]);
+        if diagnostics {
+            command.arg("--diagnostics");
+        }
+        let output = command.arg("--output").arg(&path).output().unwrap();
+        assert_compare_succeeded("replica control parity", &output);
+        fs::read_to_string(path).unwrap()
+    };
+    let plain = run(false);
+    assert!(!plain.contains("\"cid\"") && !plain.contains("\"host\""));
+    let plain = TestJson::parse_and_assert_canonical_key_order(&plain);
+    let raw = run(true);
+    assert_eq!(raw, run(true));
+    let report = TestJson::parse_and_assert_canonical_key_order(&raw);
+    assert!(report.obj()["observation_parity"].as_bool());
+    let runs = report.obj()["runs"].arr();
+    assert_eq!(runs.len(), 2);
+    for (i, run) in runs.iter().enumerate() {
+        let run = run.obj();
+        let summary = plain.obj()["runs"].arr()[i].obj();
+        assert!(!summary.contains_key("diagnostics"));
+        for (field, value) in summary {
+            assert_eq!(value, &run[field]);
+        }
+        assert!(run["host_local_estimate"].is_null() && run["in_flight_reservations"].is_null());
+        let window = run["measurement"].obj();
+        let actual = window["actual"].obj();
+        let start = window["start_ns"].as_u64();
+        let end = window["end_ns"].as_u64();
+        let audit = run["diagnostics"].obj();
+        assert!(!audit["verified_gets"].arr().is_empty());
+        assert!(
+            run["timeline"]
+                .arr()
+                .iter()
+                .any(|s| s.obj()["recent_verified_peer_cids"].as_u64() > 0)
+        );
+
+        // Independently bill each host/CID residence, including copies that
+        // crossed warmup. Smoke assigns exactly one disk per host.
+        let sizes: BTreeMap<_, _> = audit["requirements"]
+            .arr()
+            .iter()
+            .map(|r| {
+                let row = r.obj();
+                (row["cid"].as_str(), row["raw_bytes"].as_u128())
+            })
+            .collect();
+        let mut held = BTreeMap::new();
+        let mut billed = 0;
+        for change in audit["holder_changes"].arr() {
+            let row = change.obj();
+            let cid = row["cid"].as_str();
+            let key = (row["host"].as_u64(), cid);
+            let at = row["at_ns"].as_u64().max(start);
+            if let Some(from) = held.remove(&key) {
+                billed += sizes[cid] * u128::from(at - from);
+            }
+            if row["held"].as_bool() {
+                held.insert(key, at);
+            }
+        }
+        for ((_, cid), from) in held {
+            billed += sizes[cid] * u128::from(end - from);
+        }
+        assert_eq!(
+            billed + actual["deficit_byte_ns"].as_u128(),
+            report.obj()["configured_k"].as_u128() * window["required_byte_ns"].as_u128()
+                + actual["surplus_byte_ns"].as_u128()
+        );
+    }
+}
 
 #[test]
 fn traffic_experiment_joins_every_charge_to_a_bounded_attempt() {
@@ -33,7 +115,7 @@ fn traffic_experiment_joins_every_charge_to_a_bounded_attempt() {
         let traffic = run.obj()["traffic"].obj();
         let attempts = traffic["attempts"].arr();
         assert!(attempts.len() as u64 <= report["max_attempts_per_run"].as_u64());
-        let mut sent = std::collections::BTreeMap::new();
+        let mut sent = BTreeMap::new();
         for interval in traffic["intervals"].arr() {
             for charge in interval.obj()["charges"].arr() {
                 let charge = charge.arr();

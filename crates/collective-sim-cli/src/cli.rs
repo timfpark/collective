@@ -78,6 +78,11 @@ pub enum CliCommand {
         output: Option<PathBuf>,
         pipeline: bool,
     },
+    ReplicaExperiment {
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+        diagnostics: bool,
+    },
     TrafficExperiment {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
@@ -228,6 +233,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli bootstrap-experiment holdout --frozen-full <json> --extra-seeds <list> --output <json> [--raw-dir <dir>] [--jobs <n>]\n  \
      collective-sim-cli reconnect-experiment [--audit] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli transfer-experiment [--pipeline] [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli replica-experiment [--diagnostics] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli traffic-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli shard-experiment <smoke|full|holdout> --vary <factor> --output <json> [--jobs <n>] [--target-bytes <n>] [--scenario <name>]... [--seeds <list>] [--shape <deep|wide>]\n  \
      collective-sim-cli recovery-experiment <smoke|full|holdout> --output <json> [--k <sources>] [--m <parity>] [--hot-replicas <n>] [--boundary-tier <off|coded|full>] [--jobs <n>] [--scenario <name>]... [--seeds <list>]\n  \
@@ -270,6 +276,8 @@ pub fn usage_text() -> &'static str {
        --audit                    Check all scoped emissions and shared-host roles (reconnect-experiment only)\n  \
        transfer-experiment        Compare point pulls and one active stream with zero, one or two provider departures\n  \
        --pipeline                 Also test two concurrent providers (transfer-experiment only)\n  \
+       replica-experiment         Measure whole-DAG copies and availability on the Stage 2 smoke control\n  \
+       --diagnostics              Include bounded synthetic host/CID changes in replica-experiment JSON\n  \
        traffic-experiment         Attribute Stage 2 smoke traffic by initiating work and charged interface\n  \
        --seeds <list>             Subset of 1000..=1004 (default: all five)\n  \
        --output <json>            Save the fixture and replay-checked observations\n\n\
@@ -362,6 +370,7 @@ where
         | "directory-experiment"
         | "bootstrap-experiment"
         | "reconnect-experiment"
+        | "replica-experiment"
         | "traffic-experiment"
         | "transfer-experiment") => parse_fixture_args(cmd, &items[1..]),
         "shard-experiment" | "recovery-experiment" => ExperimentArgs::parse(&items[0], &items[1..]),
@@ -369,7 +378,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'traffic-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'traffic-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -383,6 +392,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
     let mut output = None;
     let mut pipeline = false;
     let mut audit = false;
+    let mut diagnostics = false;
     let mut idx = 0;
     while let Some(token) = items.get(idx) {
         let (flag, inline) = token
@@ -459,6 +469,12 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                 }
                 pipeline = true;
             }
+            "--diagnostics" if command == "replica-experiment" && inline.is_none() => {
+                if diagnostics {
+                    return Err(CliError::new("duplicate --diagnostics"));
+                }
+                diagnostics = true;
+            }
             "--seeds" if seeds.is_none() => {
                 let selected = parse_seed_list(&take_flag_value(items, &mut idx, inline, flag)?)?;
                 if selected.iter().any(|s| !DEFAULT_PR_SMOKE_SEEDS.contains(s)) {
@@ -486,8 +502,16 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             output,
         });
     }
+    if diagnostics && output.is_none() {
+        return Err(CliError::new("--diagnostics requires --output"));
+    }
     let seeds = seeds.unwrap_or_else(|| DEFAULT_PR_SMOKE_SEEDS.to_vec());
     Ok(match command {
+        "replica-experiment" => CliCommand::ReplicaExperiment {
+            seeds,
+            output,
+            diagnostics,
+        },
         "bootstrap-experiment" => CliCommand::BootstrapExperiment { seeds, output },
         "traffic-experiment" => CliCommand::TrafficExperiment { seeds, output },
         "reconnect-experiment" => CliCommand::ReconnectExperiment {

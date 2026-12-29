@@ -2,6 +2,8 @@
 //! `Stage2ObserverState`), active edition state (`LogicalLeafEntry`,
 //! `ActiveEdition`), and `SamplingLocalStore` wrapper (ADR 0008).
 
+pub(crate) mod replicas;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -15,8 +17,7 @@ use crate::traffic::{Origin, Probe};
 
 use super::placement::{
     DepartureWaveError, HostDepartureCapacitySnapshot, MAX_PLACEMENT_SEARCH_NODES,
-    PlacementSearchError, collect_durable_mandatory_cids,
-    compute_effective_departure_k_target_from_snapshots,
+    PlacementSearchError, compute_effective_departure_k_target_from_snapshots,
 };
 use super::survival::{
     TrackedReplicaSample, collect_verified_durable_union, compute_recoverable_cids,
@@ -193,6 +194,7 @@ struct Stage2ObserverState {
     departed_hosts: BTreeSet<HostId>,
     editions: Vec<ActiveEdition>,
     storage_samples: Vec<DurableStorageSample>,
+    replicas: Option<replicas::Capture>,
     // Warmup convergence tracking
     replication_enabled: bool,
     k_target: usize,
@@ -251,6 +253,7 @@ impl Stage2ObserverState {
     /// metadata, corrupt bytes, and unreclaimed orphans. Only the last sample
     /// at one instant contributes to the next nonzero time interval.
     fn record_storage_sample_locked(&mut self, at_ns: u64) {
+        self.record_replicas(at_ns);
         let mut total_durable = 0u64;
         let mut total_obj = 0u64;
         let mut total_meta = 0u64;
@@ -390,31 +393,11 @@ impl Stage2ObserverState {
     }
 
     fn snapshot_host_capacities_locked(&self) -> Vec<HostDepartureCapacitySnapshot> {
-        let mut snapshots = Vec::new();
-        for (&host_id, store) in &self.honest_stores {
-            if self.departed_hosts.contains(&host_id) {
-                continue;
-            }
-            let usage = store.usage_snapshot();
-            // Every durably pinned object and every durably present descendant
-            // reachable from a pinned root via host-visible links must stay on
-            // this host without violating `pinned_eviction_count == 0` or
-            // pinned-root reachability. Deduplicate shared objects once per host.
-            let mandatory_cids = collect_durable_mandatory_cids(store);
-            let mandatory_bytes: u64 = mandatory_cids
-                .values()
-                .copied()
-                .fold(0u64, u64::saturating_add);
-            let free_capacity = usage
-                .budget_bytes
-                .saturating_sub(usage.durable_metadata_bytes)
-                .saturating_sub(mandatory_bytes);
-            snapshots.push(HostDepartureCapacitySnapshot {
-                free_capacity,
-                mandatory_cids,
-            });
-        }
-        snapshots
+        self.honest_stores
+            .iter()
+            .filter(|(id, _)| !self.departed_hosts.contains(id))
+            .map(|(_, store)| HostDepartureCapacitySnapshot::from_store(store))
+            .collect()
     }
 
     fn update_active_departures_locked(
@@ -497,6 +480,7 @@ impl Stage2Observer {
                 departed_hosts: BTreeSet::new(),
                 editions: Vec::new(),
                 storage_samples: Vec::new(),
+                replicas: None,
                 replication_enabled,
                 k_target,
                 warmup_convergence_deadline_ns,
@@ -651,10 +635,11 @@ impl Stage2Observer {
             .collect()
     }
 
-    pub(crate) fn mark_edition_retired(&self, edition_index: usize) {
+    pub(crate) fn mark_edition_retired(&self, edition_index: usize, at_ns: u64) {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
         if let Some(ed) = state.editions.get_mut(edition_index) {
             ed.retired = true;
+            state.record_replicas(at_ns);
         }
     }
 
@@ -734,6 +719,7 @@ impl Stage2Observer {
     pub(crate) fn on_host_slept(&self, host_id: HostId, at_ns: u64) {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
         state.sleeping_hosts.insert(host_id);
+        state.record_replicas(at_ns);
         state.sleep_started_at.insert(host_id, at_ns);
         state.sleep_outages.total_sleep_events =
             state.sleep_outages.total_sleep_events.saturating_add(1);
@@ -742,6 +728,7 @@ impl Stage2Observer {
     pub(crate) fn on_host_woke(&self, host_id: HostId, at_ns: u64) {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
         state.sleeping_hosts.remove(&host_id);
+        state.record_replicas(at_ns);
         if let Some(started) = state.sleep_started_at.remove(&host_id) {
             let delta = at_ns.saturating_sub(started);
             let entry = state
@@ -870,7 +857,7 @@ impl Stage2Observer {
             configured_k_target,
             &initial_recoverable_cids,
             &host_capacity_snapshots,
-            &durable_union,
+            |cid| durable_union.get(cid).map(|raw| raw.len() as u64),
             state.placement_search_node_budget,
         )
         .map_err(DepartureWaveError::PlacementSearch)?;
@@ -948,7 +935,7 @@ impl Stage2Observer {
                     dep.configured_k_target,
                     &horizon_recoverable,
                     &dep.host_capacity_snapshots,
-                    &durable_union,
+                    |cid| durable_union.get(cid).map(|raw| raw.len() as u64),
                     node_budget,
                 )?
             };

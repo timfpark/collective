@@ -12,7 +12,7 @@
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
 //!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `filesystem-experiment`, `directory-experiment`,
 //!   `filesystem-benchmark`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
-//!   `transfer-experiment`, `traffic-experiment`, `compare`, `record`, and `history`.
+//!   `transfer-experiment`, `replica-experiment`, `traffic-experiment`, `compare`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
 //! - `reconnect`: verified returns to a known service with and without scoped updates.
 //! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
@@ -70,7 +70,8 @@
 //!   observer and `SamplingLocalStore` (`observer.rs`), flushed-durable
 //!   Merkle-path survival verification and retirement orphan reconciliation
 //!   (`survival.rs`), bounded exact post-departure redundancy placement search
-//!   (`placement.rs`), and separated unit tests (`tests.rs`).
+//!   (`placement.rs`), opt-in whole-DAG replica timelines (`observer/replicas.rs`),
+//!   and separated unit tests (`tests.rs`).
 //! - `suite`: ADR 0008 `smoke`, `full`, and `holdout` suite orchestration with
 //!   repeatable `--scenario` filtering, `--extra-seeds` holdout injection,
 //!   duplicate-seed trace repeatability checks, and bounded `--jobs` parallel
@@ -187,6 +188,15 @@ fn main() -> ExitCode {
             output,
             pipeline,
         }) => finish_experiment(transfer::execute(&seeds, output.as_deref(), pipeline)),
+        Ok(CliCommand::ReplicaExperiment {
+            seeds,
+            output,
+            diagnostics,
+        }) => finish_experiment(stage2::replicas::execute(
+            &seeds,
+            output.as_deref(),
+            diagnostics,
+        )),
         Ok(CliCommand::TrafficExperiment { seeds, output }) => {
             finish_experiment(traffic::execute(&seeds, output.as_deref()))
         }

@@ -66,19 +66,24 @@ impl Trial {
     }
 }
 
-fn locked_inputs(args: &ExperimentArgs) -> Result<SuiteInputs, RunError> {
-    let name = args.tier.label();
+pub(crate) fn locked_dag_inputs(
+    tier: SuiteTier,
+    scenario_filter: &[String],
+    seeds: Option<&[u64]>,
+    jobs: usize,
+) -> Result<SuiteInputs, RunError> {
+    let name = tier.label();
     let dir = Path::new("scenarios").join(name);
     let options = SuiteRunOptions {
         scenarios_dir: &dir,
         profiles_dir: Path::new("scenarios/profiles"),
-        scenario_filter: &args.scenarios,
+        scenario_filter,
         seeds_override: None,
         seed_set_id_override: None,
         extra_seeds: None,
-        jobs: args.jobs,
+        jobs,
     };
-    let mut inputs = load_suite_inputs(args.tier, &options, &["direct", "tor"])?;
+    let mut inputs = load_suite_inputs(tier, &options, &["direct", "tor"])?;
     // Check the locked provenance, not the pre-sharding measurements.
     let path = Path::new("scorecard/baselines").join(format!("{name}.json"));
     let locked = ParsedScorecardReport::from_path(&path, "locked")
@@ -92,10 +97,10 @@ fn locked_inputs(args: &ExperimentArgs) -> Result<SuiteInputs, RunError> {
         .link_profiles_sha256
         .as_ref()
         .ok_or_else(|| RunError::new("missing locked profile hashes"))?;
-    if locked.suite != args.tier.suite_name()
+    if locked.suite != tier.suite_name()
         || locked.seed_set_id != inputs.seed_set_id
         || inputs.seeds != locked.seeds
-        || (args.scenarios.is_empty() && !scenarios.keys().eq(inputs.scenarios.keys()))
+        || (scenario_filter.is_empty() && !scenarios.keys().eq(inputs.scenarios.keys()))
         || inputs
             .scenarios
             .iter()
@@ -109,7 +114,7 @@ fn locked_inputs(args: &ExperimentArgs) -> Result<SuiteInputs, RunError> {
             "input drift from locked {name} suite"
         )));
     }
-    if args.tier == SuiteTier::Smoke && args.scenarios.is_empty() {
+    if tier == SuiteTier::Smoke && scenario_filter.is_empty() {
         inputs.scenarios.retain(|_, s| s.manifest.dag().is_some());
     }
     if inputs.scenarios.is_empty()
@@ -118,15 +123,13 @@ fn locked_inputs(args: &ExperimentArgs) -> Result<SuiteInputs, RunError> {
             .values()
             .any(|s| s.manifest.dag().is_none())
     {
-        return Err(RunError::new(
-            "shard experiments require Stage 2 DAG scenarios",
-        ));
+        return Err(RunError::new("experiments require Stage 2 DAG scenarios"));
     }
-    if let Some(seeds) = &args.seeds {
+    if let Some(seeds) = seeds {
         if seeds.iter().any(|seed| !inputs.seeds.contains(seed)) {
             return Err(RunError::new("unlocked experiment seed"));
         }
-        inputs.seeds.clone_from(seeds);
+        inputs.seeds = seeds.to_vec();
     }
     Ok(inputs)
 }
@@ -162,7 +165,7 @@ fn replay(
 }
 
 pub(crate) fn execute(args: &ExperimentArgs) -> Result<(), RunError> {
-    let inputs = locked_inputs(args)?;
+    let inputs = locked_dag_inputs(args.tier, &args.scenarios, args.seeds.as_deref(), args.jobs)?;
     let workloads = inputs
         .scenarios
         .values()

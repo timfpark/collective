@@ -1,0 +1,399 @@
+//! Scorer-only view of the unmodified whole-DAG control. Keep one current
+//! inventory, aggregate byte histograms at boundaries and sparse changes for
+//! the synthetic audit. Never feed a placement, route or observation to a host.
+
+mod report;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use collective_object::Cid;
+use collective_sim::{HostId, SimLocalStore, Simulator};
+use collective_transport::PeerId;
+
+use crate::config::ScenarioManifest;
+use crate::runner::RunError;
+
+use super::{
+    ActiveEdition, Stage2Observer, Stage2ObserverState, evaluate_occurrence_survival,
+    verified_durable_object,
+};
+use crate::stage2::placement::{
+    HostDepartureCapacitySnapshot, MAX_PLACEMENT_SEARCH_NODES,
+    compute_effective_departure_k_target_from_snapshots,
+};
+
+pub(crate) use report::execute;
+
+pub(crate) const OBSERVER: HostId = HostId::new(1);
+const MAX_BOUNDARIES: usize = 512;
+const MAX_DIAGNOSTICS: usize = 4096;
+
+/// A capture failure must fail the experiment, never a host flush or read.
+pub(super) type Capture = Result<Box<Timeline>, RunError>;
+
+impl Stage2ObserverState {
+    pub(super) fn record_replicas(&mut self, at_ns: u64) {
+        if let Some(Ok(timeline)) = &mut self.replicas
+            && let Err(err) = timeline.sample(
+                at_ns,
+                &self.editions,
+                &self.honest_stores,
+                &self.sleeping_hosts,
+                &self.departed_hosts,
+            )
+        {
+            self.replicas = Some(Err(err));
+        }
+    }
+}
+
+impl Stage2Observer {
+    pub(crate) fn observe_replicas(&self, timeline: Timeline) {
+        let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
+        state.replicas = Some(Ok(Box::new(timeline)));
+    }
+
+    pub(crate) fn verified_get(&self, at_ns: u64, peer: &PeerId, cid: Cid) {
+        let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
+        if let Some(Ok(timeline)) = &mut state.replicas
+            && let Err(err) = timeline.verified_get(at_ns, peer, cid)
+        {
+            state.replicas = Some(Err(err));
+        }
+    }
+
+    pub(crate) fn take_replica_report(&self) -> Result<Report, RunError> {
+        let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
+        let capture = state.replicas.take().expect("replica observation enabled");
+        Ok(capture?.report)
+    }
+}
+
+struct Site {
+    disk: HostId,
+    dialable: bool,
+    volunteer: bool,
+}
+
+impl Site {
+    fn domain(&self) -> u64 {
+        self.disk.as_u64() / 2
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Holding {
+    reachable: bool,
+    pinned: bool,
+    sleeping: bool,
+}
+
+type Holders = BTreeMap<HostId, Holding>;
+type Inventory = BTreeMap<Cid, Holders>;
+type Union = BTreeMap<Cid, Arc<[u8]>>;
+// Each distinct required CID contributes its raw length to exactly one bin.
+type Histogram = BTreeMap<usize, u64>;
+
+#[derive(Default)]
+struct Availability {
+    complete_root_copies: u64,
+    roots_in_union: u64,
+    paths_in_union: u64,
+}
+
+#[derive(Default)]
+struct Sample {
+    observer_running: bool,
+    feasible_k: usize,
+    required_cids: u64,
+    required_bytes: u64,
+    actual: Histogram,
+    reachable: Histogram,
+    domains: Histogram,
+    pinned_bytes: u64,
+    voluntary_bytes: u64,
+    pinned_surplus: u64,
+    voluntary_surplus: u64,
+    required_roots: u64,
+    required_paths: u64,
+    durable: Availability,
+    accessible: Availability,
+}
+
+impl Sample {
+    fn count(&mut self, sites: &BTreeMap<HostId, Site>, holders: &Holders, bytes: u64, k: usize) {
+        let mut disks = BTreeSet::new();
+        let mut reachable = BTreeSet::new();
+        let mut domains = BTreeSet::new();
+        let mut pins = BTreeSet::new();
+        let mut volunteers = BTreeSet::new();
+        for (host, holding) in holders {
+            let site = &sites[host];
+            disks.insert(site.disk);
+            domains.insert(site.domain());
+            if holding.reachable {
+                reachable.insert(site.disk);
+            }
+            if holding.pinned {
+                pins.insert(site.disk);
+            }
+            if site.volunteer {
+                volunteers.insert(site.disk);
+            }
+        }
+        self.required_cids += 1;
+        self.required_bytes += bytes;
+        *self.actual.entry(disks.len()).or_default() += bytes;
+        *self.reachable.entry(reachable.len()).or_default() += bytes;
+        *self.domains.entry(domains.len()).or_default() += bytes;
+
+        // Give target slots to mandatory pins first, automatic copies next,
+        // explicit volunteers last. This attributes cost, not intent to delete.
+        let voluntary = volunteers.difference(&pins).count();
+        let excess = disks.len().saturating_sub(k);
+        let pinned_excess = pins.len().saturating_sub(k);
+        self.pinned_bytes += pins.len() as u64 * bytes;
+        self.voluntary_bytes += voluntary as u64 * bytes;
+        self.pinned_surplus += pinned_excess as u64 * bytes;
+        self.voluntary_surplus += voluntary.min(excess - pinned_excess) as u64 * bytes;
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Report {
+    sites: BTreeMap<HostId, Site>,
+    sizes: BTreeMap<Cid, u64>,
+    samples: BTreeMap<u64, Sample>,
+    requirements: BTreeMap<(u64, Cid), bool>,
+    changes: BTreeMap<(u64, HostId, Cid), Option<Holding>>,
+    verified: Vec<(u64, HostId, Cid)>,
+}
+
+impl Report {
+    fn check_bounds(&self) -> Result<(), RunError> {
+        if self.samples.len() > MAX_BOUNDARIES
+            || self.requirements.len() + self.changes.len() + self.verified.len() > MAX_DIAGNOSTICS
+        {
+            return Err(RunError::new(
+                "replica observation exceeded its capture limit",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct Timeline {
+    target: usize,
+    peers: BTreeMap<PeerId, HostId>,
+    current: Inventory,
+    report: Report,
+}
+
+impl Timeline {
+    pub(crate) fn new(sim: &Simulator, manifest: &ScenarioManifest) -> Result<Self, RunError> {
+        let mut report = Report::default();
+        let mut peers = BTreeMap::new();
+        let caller = sim.host_network_profile(OBSERVER)?;
+        // Smoke has fixed links, no partition events and one store per slot.
+        // Adjacent slots share a hypothetical site only in the domain score.
+        for spec in &manifest.hosts.honest_hosts {
+            let id = HostId::new(spec.index as u64);
+            let link = sim.host_network_profile(id)?;
+            let mode = sim.host_reachability_mode(id)?;
+            let dialable = id == OBSERVER
+                || (caller.can_dial_direct() && link.accepts_direct_inbound(mode))
+                || (caller.can_dial_tor() && link.accepts_tor_inbound(mode));
+            let volunteer = manifest.replication.as_ref().is_some_and(|rep| {
+                rep.enabled
+                    && rep.participating_hosts.contains(&spec.index)
+                    && (rep.volunteer_all_tracked_roots
+                        || rep.volunteer_hosts.contains(&spec.index))
+            });
+            peers.insert(sim.host_peer_id(id)?.clone(), id);
+            report.sites.insert(
+                id,
+                Site {
+                    disk: id,
+                    dialable,
+                    volunteer,
+                },
+            );
+        }
+        Ok(Self {
+            target: manifest.effective_k_target(),
+            peers,
+            current: Inventory::new(),
+            report,
+        })
+    }
+
+    fn verified_get(&mut self, at_ns: u64, peer: &PeerId, cid: Cid) -> Result<(), RunError> {
+        let host = self
+            .peers
+            .get(peer)
+            .ok_or_else(|| RunError::new("unknown replica evidence source"))?;
+        self.report.verified.push((at_ns, *host, cid));
+        self.report.check_bounds()
+    }
+
+    fn sample(
+        &mut self,
+        at_ns: u64,
+        editions: &[ActiveEdition],
+        stores: &BTreeMap<HostId, SimLocalStore>,
+        sleeping: &BTreeSet<HostId>,
+        departed: &BTreeSet<HostId>,
+    ) -> Result<(), RunError> {
+        if editions.is_empty() {
+            return Ok(()); // Publication flush precedes the initial fixture registration.
+        }
+        let mut sample = Sample {
+            observer_running: !sleeping.contains(&OBSERVER) && !departed.contains(&OBSERVER),
+            ..Sample::default()
+        };
+        let active: Vec<_> = editions
+            .iter()
+            .filter(|ed| !ed.retired)
+            .map(|ed| {
+                let mut members = ed.all_object_cids();
+                // The visible crawl can stop at a missing ancestor after a loss.
+                for leaf in &ed.leaf_entries {
+                    members.extend(leaf.path_cids.iter().cloned());
+                }
+                (ed, members)
+            })
+            .collect();
+        sample.required_roots = active.len() as u64;
+        sample.required_paths = active
+            .iter()
+            .map(|(ed, _)| ed.leaf_entries.len() as u64)
+            .sum();
+        let required: BTreeSet<_> = active
+            .iter()
+            .flat_map(|(_, members)| members.iter().cloned())
+            .collect();
+
+        let mut inventory: Inventory = required
+            .iter()
+            .cloned()
+            .map(|c| (c, Holders::new()))
+            .collect();
+        let mut durable = Union::new();
+        let mut accessible = Union::new();
+        let mut capacity = BTreeMap::new();
+        for (&host, store) in stores {
+            if departed.contains(&host) {
+                continue;
+            }
+            let site = &self.report.sites[&host];
+            let snapshot = capacity
+                .entry(site.disk)
+                .or_insert_with(|| HostDepartureCapacitySnapshot::from_store(store));
+            let asleep = sleeping.contains(&host);
+            let reachable = sample.observer_running && !asleep && site.dialable;
+            for (cid, holders) in &mut inventory {
+                let Some(raw) = verified_durable_object(store, cid) else {
+                    continue;
+                };
+                holders.insert(
+                    host,
+                    Holding {
+                        reachable,
+                        pinned: snapshot.mandatory_cids.contains_key(cid),
+                        sleeping: asleep,
+                    },
+                );
+                if reachable {
+                    accessible
+                        .entry(cid.clone())
+                        .or_insert_with(|| Arc::clone(&raw));
+                }
+                durable.entry(cid.clone()).or_insert(raw);
+            }
+        }
+        for (cid, holders) in &inventory {
+            // Remember lengths, not payloads. All-lost objects still have weight.
+            if let Some(raw) = durable.get(cid) {
+                self.report.sizes.insert(cid.clone(), raw.len() as u64);
+            }
+            let size =
+                self.report.sizes.get(cid).ok_or_else(|| {
+                    RunError::new("required replica has no verified original length")
+                })?;
+            sample.count(&self.report.sites, holders, *size, self.target);
+        }
+        sample.feasible_k = compute_effective_departure_k_target_from_snapshots(
+            self.target,
+            &required,
+            &capacity.into_values().collect::<Vec<_>>(),
+            |cid| self.report.sizes.get(cid).copied(),
+            MAX_PLACEMENT_SEARCH_NODES,
+        )
+        .map_err(|err| RunError::new(err.to_string()))?;
+        sample.durable = self.availability(&active, &inventory, &durable, false);
+        sample.accessible = self.availability(&active, &inventory, &accessible, true);
+
+        self.record_changes(at_ns, inventory);
+        self.report.samples.insert(at_ns, sample);
+        self.report.check_bounds()
+    }
+
+    fn availability(
+        &self,
+        active: &[(&ActiveEdition, BTreeSet<Cid>)],
+        inventory: &Inventory,
+        union: &Union,
+        reachable_only: bool,
+    ) -> Availability {
+        let mut result = Availability::default();
+        for &(ed, ref members) in active {
+            let paths = evaluate_occurrence_survival(std::slice::from_ref(ed), union);
+            result.paths_in_union += paths.surviving_occurrences;
+            if paths.lost_occurrences != 0 || !members.iter().all(|cid| union.contains_key(cid)) {
+                continue;
+            }
+            result.roots_in_union += 1;
+            let mut complete = BTreeSet::new();
+            for (host, site) in &self.report.sites {
+                if members.iter().all(|cid| {
+                    inventory[cid]
+                        .get(host)
+                        .is_some_and(|holding| !reachable_only || holding.reachable)
+                }) {
+                    complete.insert(site.disk);
+                }
+            }
+            result.complete_root_copies += complete.len() as u64;
+        }
+        result
+    }
+
+    fn record_changes(&mut self, at_ns: u64, next: Inventory) {
+        let removed = self.current.keys().filter(|cid| !next.contains_key(*cid));
+        for cid in next.keys().chain(removed) {
+            let old = self.current.get(cid);
+            let new = next.get(cid);
+            if old == new {
+                continue;
+            }
+            if old.is_none() || new.is_none() {
+                self.report
+                    .requirements
+                    .insert((at_ns, cid.clone()), new.is_some());
+            }
+            for &host in self.report.sites.keys() {
+                let before = old.and_then(|h| h.get(&host));
+                let after = new.and_then(|h| h.get(&host));
+                if before != after {
+                    self.report
+                        .changes
+                        .insert((at_ns, host, cid.clone()), after.copied());
+                }
+            }
+        }
+        self.current = next;
+    }
+}

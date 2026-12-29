@@ -6,13 +6,16 @@ use std::future::Future;
 use std::pin::{Pin, pin};
 use std::task::{Context, Poll};
 
-use collective_runtime::BoxFuture;
-use collective_sim::{OutboundWireCounter, SimPeerTransport};
+use collective_host::{GetObjectRequest, OP_GET_OBJECT};
+use collective_object::{FormatPolicy, ObjectBounds, verify_and_decode_envelope};
+use collective_runtime::{BoxFuture, Clock};
+use collective_sim::{OutboundWireCounter, SimClock, SimPeerTransport};
 use collective_transport::{
     BoxChunkStream, Bytes, CallOptions, OperationId, PeerId, PeerTransport, StreamOptions,
     TransportError,
 };
 
+use crate::stage2::WeakStage2Observer;
 use crate::traffic::{Monitor, Origin};
 
 thread_local! {
@@ -91,6 +94,7 @@ impl<F: Future + Unpin> Future for WithWireCounter<F> {
 
 pub(crate) struct AttemptScopedTransport {
     inner: SimPeerTransport,
+    gets: Option<(WeakStage2Observer, SimClock)>,
     monitor: Option<Monitor>,
 }
 
@@ -98,8 +102,13 @@ impl AttemptScopedTransport {
     pub(crate) fn new(inner: SimPeerTransport) -> Self {
         Self {
             inner,
+            gets: None,
             monitor: None,
         }
+    }
+
+    pub(super) fn observe_gets(&mut self, observer: WeakStage2Observer, clock: SimClock) {
+        self.gets = Some((observer, clock));
     }
 
     pub(crate) fn with_monitor(mut self, monitor: Monitor) -> Self {
@@ -118,8 +127,13 @@ impl PeerTransport for AttemptScopedTransport {
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
         let eager = WireScope::active();
         Box::pin(async move {
+            let get = self
+                .gets
+                .as_ref()
+                .filter(|_| op == OP_GET_OBJECT)
+                .and_then(|_| GetObjectRequest::decode(&payload).ok());
             let scope = eager.or_else(WireScope::active).unwrap_or_default();
-            if let Some(monitor) = &self.monitor {
+            let reply = if let Some(monitor) = &self.monitor {
                 let (meter, request) = self.inner.measured_request(
                     peer,
                     op.clone(),
@@ -139,16 +153,31 @@ impl PeerTransport for AttemptScopedTransport {
                 if let Some(pending) = pending {
                     pending.complete(&result);
                 }
-                return result;
-            }
-            match scope.counter {
-                Some(counter) => {
-                    self.inner
-                        .request_with_wire_counter(peer, op, payload, opts, counter)
-                        .await
+                result
+            } else {
+                match scope.counter {
+                    Some(counter) => {
+                        self.inner
+                            .request_with_wire_counter(peer, op, payload, opts, counter)
+                            .await
+                    }
+                    None => self.inner.request(peer, op, payload, opts).await,
                 }
-                None => self.inner.request(peer, op, payload, opts).await,
+            };
+            // A HasObject claim, timeout or corrupt response is not evidence of access.
+            if let (Some((observer, clock)), Some(get), Ok(raw)) = (&self.gets, get, &reply)
+                && verify_and_decode_envelope(
+                    get.cid(),
+                    raw,
+                    &ObjectBounds::DRAFT_DEFAULT,
+                    FormatPolicy::AllowDraft,
+                )
+                .is_ok()
+                && let Some(observer) = observer.upgrade()
+            {
+                observer.verified_get(clock.now().as_nanos(), peer, get.into_cid());
             }
+            reply
         })
     }
 

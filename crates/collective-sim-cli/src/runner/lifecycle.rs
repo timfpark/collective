@@ -636,7 +636,7 @@ pub(super) fn schedule_edition_retirements(
         let placement = placement.cloned();
 
         sim.schedule_action_at(InstantNs::from_nanos(t_retire_ns), move |sim| {
-            obs_ret.mark_edition_retired(edition_idx);
+            obs_ret.mark_edition_retired(edition_idx, t_retire_ns);
             let Some(retired_ed) = obs_ret.edition(edition_idx) else {
                 record_fatal(
                     &fatal_ret,

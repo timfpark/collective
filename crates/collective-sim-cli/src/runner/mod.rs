@@ -36,7 +36,7 @@ use crate::scorecard::{
     SeedDurability, SeedEditCost, SeedHostingCost, SeedOpeningSpeed, SeedRunResult,
     SeedSafetyInvariants,
 };
-use crate::stage2::{SamplingLocalStore, Stage2Observer, WeakStage2Observer};
+use crate::stage2::{SamplingLocalStore, Stage2Observer, WeakStage2Observer, replicas};
 use crate::suite::run_parallel_tasks;
 use crate::traffic::{Origin, Probe};
 
@@ -177,6 +177,7 @@ struct HostileHostInstance {
 
 pub(crate) enum Experiment<'a> {
     Shards(&'a Trial),
+    Replicas(&'a mut replicas::Report),
     Traffic(&'a Probe),
 }
 
@@ -188,10 +189,11 @@ pub(super) fn run_single_seed_inner(
     experiment: Option<Experiment<'_>>,
     #[cfg(test)] force_noop_edit: bool,
 ) -> Result<SeedRunResult, RunError> {
-    let (trial, traffic) = match experiment {
-        Some(Experiment::Shards(trial)) => (Some(trial), None),
-        Some(Experiment::Traffic(probe)) => (None, Some(probe)),
-        None => (None, None),
+    let (trial, replica_report, traffic) = match experiment {
+        Some(Experiment::Shards(trial)) => (Some(trial), None, None),
+        Some(Experiment::Replicas(report)) => (None, Some(report), None),
+        Some(Experiment::Traffic(probe)) => (None, None, Some(probe)),
+        None => (None, None, None),
     };
     let mut sim_cfg = SimConfig::new(seed)
         .with_tie_breaking(manifest.tie_breaking)
@@ -330,6 +332,9 @@ pub(super) fn run_single_seed_inner(
     if let Some(slot) = observer_weak_out {
         *slot = Some(observer.downgrade());
     }
+    if replica_report.is_some() {
+        observer.observe_replicas(replicas::Timeline::new(&sim, manifest)?);
+    }
 
     // Wire real collective-host::Host instances into collective-sim capabilities.
     let mut honest_hosts: Vec<Arc<Host>> = Vec::with_capacity(honest_count);
@@ -341,6 +346,9 @@ pub(super) fn run_single_seed_inner(
         .zip(honest_contexts.iter())
     {
         let mut transport = AttemptScopedTransport::new(ctx.transport().clone());
+        if replica_report.is_some() && ctx.host_id() == replicas::OBSERVER {
+            transport.observe_gets(observer.downgrade(), sim.clock());
+        }
         if let Some(probe) = traffic {
             transport = transport.with_monitor(probe.monitor(
                 ctx.clock().clone(),
@@ -752,6 +760,9 @@ pub(super) fn run_single_seed_inner(
             per_host_replication_stats,
         )
         .map_err(|err| RunError::new(format!("stage2 finalize failed: {err}")))?;
+    if let Some(report) = replica_report {
+        *report = observer.take_replica_report()?;
+    }
 
     // Aggregate total honest network telemetry across all honest hosts
     // (including traffic incurred before any host departed).
