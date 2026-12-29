@@ -668,7 +668,10 @@ impl Drop for Running {
     fn drop(&mut self) {
         if self.child.try_wait().unwrap().is_none() {
             let _ = self.child.kill();
-            self.child.wait().unwrap();
+            let status = self.child.wait().unwrap();
+            if status.code().is_none() {
+                profile::killed_child(self.child.id());
+            }
         }
     }
 }

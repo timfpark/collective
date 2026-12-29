@@ -14,6 +14,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "collective-coverage-test-"))
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 const cli = "crates/collective-cli/src/main.rs";
 const sim = "crates/collective-sim-cli/src/main.rs";
+const simBench = "crates/collective-sim-cli/src/benchmark.rs";
 const lib = "crates/collective-fs/src/lib.rs";
 const build = "crates/collective-fs/src/build.rs";
 const absolute = (file) => path.join(root, file);
@@ -42,12 +43,16 @@ fn untested() {}
 #[cfg(any(test, target_os = "macos"))] mod os;
 #[cfg(feature = "extra")] mod optional;
 mod fixtures;
-mod benchmark;
 mod generated;
 `);
-source(sim, `fn main() {
+source(sim, `mod benchmark;
+fn main() {
     match parse_cli_args(env::args().skip(1)) { _ => () }
 }`);
+source(simBench, `pub fn run() {}
+#[bench]
+fn micro() {}
+`);
 source(lib, `#[cfg(not(test))]
 pub fn read() {
     ok();
@@ -79,7 +84,7 @@ const excluded = [
   "crates/collective-fs/tests/read.rs", "crates/collective-fs/examples/read.rs",
   "crates/collective-fs/benches/read.rs", "crates/collective-fs/build.rs",
   "target/debug/build/generated.rs", `/dependency/${lib}`,
-  ...["candidate", "os", "optional", "fixtures", "benchmark", "generated"].map(
+  ...["candidate", "os", "optional", "fixtures", "generated"].map(
     (name) => `crates/collective-cli/src/${name}.rs`),
 ];
 
@@ -95,7 +100,8 @@ const region = (line, hits, col = 1) => [line, col, line, col + 1, hits, 0, 0, 0
 const parent = {
   files: [
     file(cli, [[2, 0], [3, 1], [3, 0, 5], [9, 1], [11, 1], [15, 1], [16, 0]]),
-    file(sim, [[2, 1]]),
+    file(sim, [[3, 1]]),
+    file(simBench, [[1, 1], [3, 1]]),
     { filename: lib, segments: [
       [2, 1, 4, true, true, false], [4, 2, 0, false, false, false],
       [5, 1, 4, true, false, true], [5, 3, 0, false, false, false],
@@ -108,7 +114,8 @@ const parent = {
       region(2, 0), region(3, 1), region(3, 0, 5), region(9, 1), region(11, 1), region(15, 1), region(16, 0),
       [2, 1, 4, 2, 4, 1, 0, 0], [5, 1, 5, 3, 4, 1, 0, 3],
     ] },
-    { filenames: [sim], regions: [region(2, 1)] },
+    { filenames: [sim], regions: [region(3, 1)] },
+    { filenames: [simBench], regions: [region(1, 1), region(3, 1)] },
     { filenames: [build], regions: [region(1, 1)] },
     ...excluded.map((name) => ({ filenames: [name], regions: [region(1, 1)] })),
   ],
@@ -158,6 +165,8 @@ function sample(record, name, scope = "workspace") {
 }
 
 it("merges child-only hits, excludes test-only Rust, and sums distinct locations before division", () => {
+  assert.ok(scope.files.has(simBench));
+  assert.ok(!scope.files.has("crates/collective-fs/benches/read.rs"));
   const { record, details } = replay();
   const file = absolute("record.json");
   fs.writeFileSync(file, JSON.stringify(record));
@@ -165,15 +174,15 @@ it("merges child-only hits, excludes test-only Rust, and sums distinct locations
   for (const [name, lines, regions] of [
     ["collective-cli", [2, 3], [2, 4]],
     ["collective-fs", [4, 4], [2, 2]],
-    ["collective-sim-cli", [1, 1], [1, 1]],
-    ["workspace", [7, 8], [5, 7]],
+    ["collective-sim-cli", [2, 2], [2, 2]],
+    ["workspace", [8, 9], [6, 8]],
   ]) {
     for (const [metric, pair] of [["lines", lines], ["regions", regions]]) {
       const item = sample(record, metric, name);
       assert.deepEqual([item.value, item.total], pair);
     }
   }
-  assert.match(render(record), /coverage\.regions 5\/7 count \(71\.43%/);
+  assert.match(render(record), /coverage\.regions 6\/8 count \(75\.00%/);
   assert.match(details.join("\n"), /collective-cli:extra.*target_os="macos"/);
   assert.deepEqual(record.samples.filter((s) => s.unit === "ms").map((s) => [s.metric, s.value]), [["coverage.cost", 321]]);
   assert.equal(record.recipe.instrumentation, "cargo-llvm-cov-0.8.5");
@@ -256,12 +265,71 @@ it("uses a fresh debug CLI and detects missing profiles, killed children and nes
     assert.equal(sample(record, "lines").status, reason ? "partial" : "ok");
     if (reason) {
       assert.equal(sample(record, "regions", "collective-cli").reason, reason);
-      assert.match(details.join("\n"), /Partial workspace lines: observed 7\/8 .*diagnostic only/);
+      assert.match(details.join("\n"), /Partial workspace lines: observed 8\/9 .*diagnostic only/);
     }
     assert.equal(sample(record, "lines", "collective-fs").status, "ok");
   }
   assert.equal(runs.size, cases.length);
   for (const dir of runs) assert.ok(!fs.existsSync(dir));
+});
+
+it("classifies a deliberately killed walkthrough child and applies deterministic child-check precedence", () => {
+  const scenarios = [
+    [
+      "killed-child",
+      (target, children) => {
+        for (const [pid, harness] of [[0, "cli"], [1, "walkthrough"], [2, "filesystem"]]) {
+          fs.writeFileSync(path.join(children, `${harness}-${pid}`), "");
+          fs.writeFileSync(path.join(target, `123_0-${pid}.profraw`), "profile");
+        }
+        // Deliberately SIGKILLed walkthrough child: expectation cleared and marker written.
+        const killed = path.join(children, "walkthrough-9");
+        fs.writeFileSync(killed, "");
+        fs.unlinkSync(killed);
+        fs.writeFileSync(path.join(children, "killed-child"), "");
+      },
+    ],
+    [
+      "unverified-nested-build",
+      (target, children) => {
+        // Unmatched PID sorts before nested-build and must not mask it.
+        fs.writeFileSync(path.join(children, "cli-1"), "");
+        fs.writeFileSync(path.join(children, "killed-child"), "");
+        fs.writeFileSync(path.join(children, "nested-build"), "");
+        fs.writeFileSync(path.join(target, "123_0-2.profraw"), "profile");
+      },
+    ],
+    [
+      "missing-child-profile",
+      (_target, children) => {
+        fs.writeFileSync(path.join(children, "cli-1"), "");
+        fs.writeFileSync(path.join(children, "killed-child"), "");
+      },
+    ],
+    [
+      "missing-child-harness",
+      (target, children) => {
+        for (const [pid, harness] of [[0, "cli"], [1, "walkthrough"]]) {
+          fs.writeFileSync(path.join(children, `${harness}-${pid}`), "");
+          fs.writeFileSync(path.join(target, `123_0-${pid}.profraw`), "profile");
+        }
+        fs.writeFileSync(path.join(children, "killed-child"), "");
+      },
+    ],
+  ];
+  for (const [expected, setup] of scenarios) {
+    const run = instrument(scope.isolated, (_command, args, { env }) => {
+      const target = env.CARGO_LLVM_COV_TARGET_DIR;
+      fs.mkdirSync(path.join(target, "debug"));
+      fs.writeFileSync(env.COLLECTIVE_BIN, "");
+      setup(target, env.COLLECTIVE_DX_CHILDREN);
+      fs.writeFileSync(args.at(-1), JSON.stringify(exported));
+      return { status: 0, signal: null };
+    });
+    const { record } = replay(run);
+    assert.equal(sample(record, "lines", "collective-cli").status, "partial");
+    assert.equal(sample(record, "lines", "collective-cli").reason, expected);
+  }
 });
 
 it("discards an unfinished export on termination but retains the coverage cost for diagnosis", () => {

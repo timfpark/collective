@@ -31,9 +31,32 @@ fn isolate(command: &mut Command, destination: Option<PathBuf>) {
 // whether another child died or ran without instrumentation.
 pub fn expect_profile(pid: u32) {
     if let Some(dir) = env::var_os("COLLECTIVE_DX_CHILDREN") {
-        let name = format!("{}-{pid}", env!("CARGO_CRATE_NAME"));
-        std::fs::File::create_new(Path::new(&dir).join(name)).expect("record coverage child");
+        expect_profile_in(Path::new(&dir), pid);
     }
+}
+
+// Crash-recovery tests intentionally SIGKILL a live child before it can flush
+// counters; clear its expected PID and record `killed-child` instead.
+#[allow(dead_code)]
+pub fn killed_child(pid: u32) {
+    if let Some(dir) = env::var_os("COLLECTIVE_DX_CHILDREN") {
+        killed_child_in(Path::new(&dir), pid);
+    }
+}
+
+fn expect_profile_in(dir: &Path, pid: u32) {
+    let name = format!("{}-{pid}", env!("CARGO_CRATE_NAME"));
+    std::fs::File::create_new(dir.join(name)).expect("record coverage child");
+}
+
+fn killed_child_in(dir: &Path, pid: u32) {
+    let name = format!("{}-{pid}", env!("CARGO_CRATE_NAME"));
+    match std::fs::remove_file(dir.join(name)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("clear killed coverage child: {error}"),
+    }
+    std::fs::write(dir.join("killed-child"), []).expect("record killed coverage child");
 }
 
 #[test]
@@ -55,4 +78,28 @@ fn only_the_profile_destination_survives_environment_isolation() {
         isolate(&mut child, invalid);
         assert_eq!(child.get_envs().count(), 0);
     }
+}
+
+#[test]
+fn killed_child_replaces_expected_profile_with_killed_marker() {
+    let dir = env::temp_dir().join(format!(
+        "collective-profile-{}-{}",
+        env!("CARGO_CRATE_NAME"),
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+
+    let expected = dir.join(format!("{}-42", env!("CARGO_CRATE_NAME")));
+    expect_profile_in(&dir, 42);
+    assert!(expected.exists());
+
+    killed_child_in(&dir, 42);
+    assert!(!expected.exists());
+    assert!(dir.join("killed-child").exists());
+
+    killed_child_in(&dir, 99);
+    assert!(dir.join("killed-child").exists());
+
+    std::fs::remove_dir_all(&dir).unwrap();
 }

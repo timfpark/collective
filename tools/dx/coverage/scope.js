@@ -104,7 +104,7 @@ function analyze(source, flags, inactive) {
   return { modules, excluded, expected, length: source.split("\n").length };
 }
 
-const omit = /^(?:tests?|.*_tests?|test_fixtures?|fixtures|bench(?:es|marks?)?|examples?|generated)$/;
+const omit = /^(?:tests?|.*_tests?|test_fixtures?|fixtures|examples?|generated)$/;
 const probes = {
   "collective-cli": "match parse_command(env::args_os().skip(1))",
   "collective-sim-cli": "match parse_cli_args(env::args().skip(1))",

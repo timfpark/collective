@@ -44,18 +44,29 @@ function checkProfiles(env) {
     if (pid && fs.statSync(path.join(target, name)).size) profiles.add(pid);
   }
   const required = new Set(["cli", "walkthrough", "filesystem"]);
-  let problem = null;
+  let nestedBuild = false;
+  let missingProfile = false;
+  let killedChild = false;
   for (const name of fs.readdirSync(env.COLLECTIVE_DX_CHILDREN)) {
-    if (name === "nested-build") return "unverified-nested-build";
+    if (name === "nested-build") {
+      nestedBuild = true;
+      continue;
+    }
     if (name === "killed-child") {
-      problem = name;
+      killedChild = true;
       continue;
     }
     const [harness, pid] = name.split("-");
-    if (!profiles.has(pid)) return "missing-child-profile";
+    if (!profiles.has(pid)) {
+      missingProfile = true;
+      continue;
+    }
     required.delete(harness);
   }
-  return required.size ? "missing-child-harness" : problem;
+  if (nestedBuild) return "unverified-nested-build";
+  if (missingProfile) return "missing-child-profile";
+  if (required.size) return "missing-child-harness";
+  return killedChild ? "killed-child" : null;
 }
 
 function instrument(isolated, execute = spawnSync) {
