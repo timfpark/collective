@@ -34,3 +34,17 @@ via [`is_control_plane_op`](../../src/stage2/mod.rs))
 from control traffic and counting overlapping repair intervals only once.
 Edit windows use unscoped traffic so normal replication and control bytes
 count, but unrelated reader requests and replies do not.
+
+For [`traffic-experiment`](../external/traffic-experiment.md), carry the
+read sequence, edit or initial announcement only while polling that work.
+The [probe](../../src/traffic/mod.rs) matches background requests to the
+observer's exact publication targets at issue time. Keep a retry with
+its first cause even if the goal closes in flight. Never infer the cause
+from a repair window.
+
+Cut the [request meters](../../../collective-sim/src/network/telemetry.rs)
+at the same events as warmup, departure, propagation and deadline
+snapshots. Freeze before teardown. The [report](../../src/traffic/report.rs)
+checks per-host operations, eligible readers, edit windows, individual
+waves and their union before writing. See the [overlap and failure cases](../../src/traffic/tests.rs)
+and [attempt join test](../../tests/sim_cli_e2e/stage2_dag.rs).

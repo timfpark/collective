@@ -54,6 +54,12 @@ defaults.
 - [Telemetry](../../src/network/telemetry.rs): `SimPeerTransport::telemetry`
   reports sent and received bytes by `OperationId` for one host.
   `Simulator::network_telemetry` snapshots all hosts.
+- For a single request, `SimPeerTransport::measured_request` returns a
+  `RequestWireMeter` and the ordinary request future. Keep the meter across
+  cancellation. Subtract successive `snapshot()` values to split actual
+  caller and responder traffic at a window boundary, including bytes in
+  flight. No allocated call ID means `None` and zero bytes. Pass the same
+  optional reader counter as in the unmeasured run.
 
 ## Run several roles on one host
 

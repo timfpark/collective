@@ -445,7 +445,7 @@ impl<F: Fn(&SessionBinding) -> Option<Bytes> + Send + Sync> SessionDialer for Di
                 Destination::Channel(&link),
                 HANDSHAKE,
                 None,
-                None,
+                Default::default(),
             )?;
             let proofs = guard_local(
                 host_cancel,
@@ -597,7 +597,13 @@ impl SessionChannel for Channel {
             call.validity().check()?;
             self.link.context().check()?;
             self.transport
-                .request_inner(Destination::Channel(&self.link), op, payload, opts, None)
+                .request_inner(
+                    Destination::Channel(&self.link),
+                    op,
+                    payload,
+                    opts,
+                    Default::default(),
+                )
                 .await
         })
     }

@@ -29,7 +29,9 @@ use crate::stage2::{
     ActiveEdition, EditionRetirementTelemetry, LogicalLeafEntry, Stage2Observer,
     verified_durable_object,
 };
+use crate::traffic::Origin;
 
+use super::wire::during;
 use super::{RunError, record_fatal};
 
 pub(super) const MAX_SLEEP_EVENTS: usize = 200_000;
@@ -364,16 +366,15 @@ pub(super) fn schedule_edits(
             // Preparation phase (may await remote fetches when
             // allow_remote_fetch = true). ADR 0008 starts propagation
             // timing and wire measurement strictly at the local commit.
-            let outcome = match prepared
+            let prepare = prepared
                 .editor_host
                 .edit_dag_nodes_with_cancel(
                     &prev_edition.root_ref,
                     dag_edits,
                     &edit_opts,
                     edit_end_cancel.child_token(),
-                )
-                .await
-            {
+                );
+            let outcome = match during(Origin::Edit(edit_idx), prepare).await {
                 Ok(out) => out,
                 Err(EditError::Read {
                     source: ReadError::Cancelled { .. },
@@ -556,7 +557,8 @@ pub(super) fn schedule_edits(
                     let announce_root_cid = advertised_root;
                     let fatal_announce = Arc::clone(&fatal_edits);
                     let _ = prepared.editor_tasks.spawn(async move {
-                        match announce_host.announce_root(&announce_root_cid).await {
+                        let announce = announce_host.announce_root(&announce_root_cid);
+                        match during(Origin::Edit(edit_idx), announce).await {
                             Ok(_)
                             | Err(ReplicationError::ShutDown | ReplicationError::Cancelled) => {}
                             Err(err) => {

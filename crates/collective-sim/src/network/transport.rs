@@ -21,6 +21,7 @@ use super::fault::{SimFaultAction, apply_bit_flip};
 use super::queue::NetworkDelay;
 use super::scoped::Destination;
 use super::stream::{StreamFault, StreamResources, tarpit_stream};
+use super::telemetry::{CallAccounting, RequestWireMeter};
 use super::tor::TorCircuit;
 use super::transfer::{
     CancelFirstFuture, PreparedCall, RequestOutcomeGuard, StreamOpenOutcomeGuard, TransferPhase,
@@ -150,8 +151,39 @@ impl SimPeerTransport {
             op,
             payload,
             opts,
-            Some(wire_counter),
+            CallAccounting {
+                counter: Some(wire_counter),
+                meter: None,
+            },
         )
+    }
+
+    /// Run the ordinary request with a separate, scenario-only meter for both
+    /// interfaces. Pass the same optional reader counter as without the meter:
+    /// its scope and commit points (including cancellation) are unchanged.
+    pub fn measured_request<'a>(
+        &'a self,
+        peer: &'a PeerId,
+        op: OperationId,
+        payload: Bytes,
+        opts: CallOptions,
+        counter: Option<OutboundWireCounter>,
+    ) -> (
+        RequestWireMeter,
+        BoxFuture<'a, Result<Bytes, TransportError>>,
+    ) {
+        let meter = RequestWireMeter::default();
+        let request = self.request_inner(
+            Destination::Peer(peer),
+            op,
+            payload,
+            opts,
+            CallAccounting {
+                counter,
+                meter: Some(meter.clone()),
+            },
+        );
+        (meter, request)
     }
 
     /// Open a chunked stream identical to [`PeerTransport::open_stream`],
@@ -180,7 +212,7 @@ impl SimPeerTransport {
         op: OperationId,
         payload: Bytes,
         opts: CallOptions,
-        wire_counter: Option<OutboundWireCounter>,
+        accounting: CallAccounting,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
         Box::pin(async move {
             if self.host_cancel.is_cancelled() {
@@ -204,7 +236,7 @@ impl SimPeerTransport {
                 destination,
                 op.clone(),
                 Some(CallKind::Request),
-                wire_counter,
+                accounting,
             ) {
                 Ok(p) => p,
                 Err(err) => {
@@ -293,7 +325,10 @@ impl SimPeerTransport {
                 destination,
                 op.clone(),
                 Some(CallKind::OpenStream),
-                wire_counter,
+                CallAccounting {
+                    counter: wire_counter,
+                    meter: None,
+                },
             ) {
                 Ok(p) => p,
                 Err(err) => {
@@ -366,7 +401,13 @@ impl PeerTransport for SimPeerTransport {
         payload: Bytes,
         opts: CallOptions,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
-        self.request_inner(Destination::Peer(peer), op, payload, opts, None)
+        self.request_inner(
+            Destination::Peer(peer),
+            op,
+            payload,
+            opts,
+            CallAccounting::default(),
+        )
     }
 
     fn open_stream<'a>(
@@ -399,7 +440,7 @@ async fn execute_silent_drop(
             Some(prepared.lease.cancel_tracker()),
             prepared.lease.outbound_wire_counter(),
             Some(prepared.lease.op().clone()),
-            prepared.lease.has_wire_counter(),
+            prepared.lease.counter_scoped(),
         ));
         let started = match select_biased(prepared.disconnect.cancelled(), start_fut).await {
             Either::First(()) => return Err(TransportError::Unreachable),

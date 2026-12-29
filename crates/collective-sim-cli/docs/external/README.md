@@ -55,6 +55,9 @@ These commands produce separate reports, never inputs to `compare`:
 
 - [`library-replay`](#replay-the-library-fixtures) reopens the same book
   through public and keyed references.
+- [`traffic-experiment`](./traffic-experiment.md) separates reads, placement,
+  edits, maintenance, discovery and inventory in the Stage 2 smoke workload.
+  Compare bytes sent with the bandwidth charged to honest hosts.
 - [`bootstrap-experiment`](./bootstrap-experiment.md) compares how often
   readers verify a page after publisher loss. Its separate
   [acceptance gate](./bootstrap-experiment.md#freeze-and-check-the-candidate)
