@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use collective_fs::draft::catalog::{Edit as CatalogEdit, Reader};
+use collective_fs::draft::catalog::{Edit as CatalogEdit, Reader, Work as ReadWork};
 use collective_fs::draft::directory::{DirectoryEntry, EntryKind};
 use collective_fs::draft::file::FilePart;
 use collective_fs::draft::file_index::{BuildWork, FileIndex, Grouping};
@@ -26,9 +26,38 @@ pub(super) struct Edition {
     pub graph: Graph,
     indexes: BTreeMap<Cid, Arc<FileIndex>>,
     pub work: Work,
+    pub directories: DirectoryWork,
     pub groups: BuildWork,
     pub peak_buffer_bytes: usize,
     pub peak_parts: usize,
+}
+
+#[derive(Default)]
+pub(super) struct DirectoryWork {
+    pub read: ReadWork,
+    pub encodes: u64,
+    pub bytes: u64,
+    pub peak_batch_bytes: u64,
+    pub peak_page_bytes: u64,
+}
+
+impl DirectoryWork {
+    fn store(
+        &mut self,
+        store: &mut Objects,
+        batch: Vec<EncodedObject>,
+    ) -> Result<ObjectRef, Error> {
+        let mut bytes = 0;
+        for page in &batch {
+            let size = page.raw_bytes().len() as u64;
+            self.peak_page_bytes = self.peak_page_bytes.max(size);
+            bytes += size;
+        }
+        self.encodes += batch.len() as u64;
+        self.bytes += bytes;
+        self.peak_batch_bytes = self.peak_batch_bytes.max(bytes);
+        store_batch(store, batch)
+    }
 }
 
 struct Writer {
@@ -37,6 +66,7 @@ struct Writer {
     cuts: Policy,
     indexes: BTreeMap<Cid, Arc<FileIndex>>,
     work: Work,
+    directories: DirectoryWork,
     groups: BuildWork,
     peak_buffer_bytes: usize,
     peak_parts: usize,
@@ -44,11 +74,10 @@ struct Writer {
 
 impl Writer {
     fn new(profile: Profile) -> Result<Self, Error> {
+        let fixed = || Policy::new(Algorithm::Fixed, WINDOW, MIB, MIB);
         let (layout, cuts) = match profile {
-            Profile::Flat => (
-                Layout::Flat,
-                Policy::new(Algorithm::Fixed, WINDOW, MIB, MIB)?,
-            ),
+            Profile::Flat => (Layout::Flat, fixed()?),
+            Profile::Catalog(layout) => (layout, fixed()?),
             Profile::Ordered(_) => (Layout::Ordered, GEAR),
             _ => return Err("unexpected composition policy".into()),
         };
@@ -58,6 +87,7 @@ impl Writer {
             cuts,
             indexes: BTreeMap::new(),
             work: Work::default(),
+            directories: DirectoryWork::default(),
             groups: BuildWork::default(),
             peak_buffer_bytes: 0,
             peak_parts: 0,
@@ -67,10 +97,13 @@ impl Writer {
     fn finish(mut self, graph: Graph) -> Edition {
         self.indexes
             .retain(|cid, _| graph.objects.contains_key(cid));
+        self.work.ancestors_touched += self.directories.encodes;
+        self.work.metadata_bytes_encoded += self.directories.bytes;
         Edition {
             graph,
             indexes: self.indexes,
             work: self.work,
+            directories: self.directories,
             groups: self.groups,
             peak_buffer_bytes: self.peak_buffer_bytes,
             peak_parts: self.peak_parts,
@@ -84,19 +117,6 @@ impl Writer {
         self.work.bytes_scanned += leaf.length;
         self.work.data_bytes_encoded += store[leaf.child.cid()].len() as u64;
         Ok(leaf)
-    }
-
-    fn pages(
-        work: &mut Work,
-        store: &mut Objects,
-        batch: Vec<EncodedObject>,
-    ) -> Result<ObjectRef, Error> {
-        work.ancestors_touched += batch.len() as u64;
-        work.metadata_bytes_encoded += batch
-            .iter()
-            .map(|o| o.raw_bytes().len() as u64)
-            .sum::<u64>();
-        store_batch(store, batch)
     }
 
     fn index(&mut self, store: &mut Objects, index: FileIndex) -> ObjectRef {
@@ -166,7 +186,8 @@ impl Writer {
             Node::File(content) => (EntryKind::File, self.file(store, &content)?),
             Node::Directory => (
                 EntryKind::Directory,
-                Self::pages(&mut self.work, store, self.layout.encode(vec![], DRAFT)?)?,
+                self.directories
+                    .store(store, self.layout.encode(vec![], DRAFT)?)?,
             ),
         };
         Ok(DirectoryEntry { name, kind, child })
@@ -254,16 +275,16 @@ impl Writer {
 impl Edition {
     pub fn import(profile: Profile, image: &Image, reverse: bool) -> Result<Self, Error> {
         let mut writer = Writer::new(profile)?;
-        let mut directories = Work::default();
+        let mut directories = DirectoryWork::default();
         let graph = build_with(
             profile,
             writer.layout,
             image.entries(),
             reverse,
             |store, name, node| writer.entry(store, name, node),
-            |store, pages| Writer::pages(&mut directories, store, pages),
+            |store, pages| directories.store(store, pages),
         )?;
-        writer.work = writer.work.combined(directories);
+        writer.directories = directories;
         Ok(writer.finish(graph))
     }
 
@@ -335,7 +356,8 @@ impl Edition {
             }
         };
         let batch = reader.edit(parent, change).await?;
-        let root = Writer::pages(&mut writer.work, &mut store, batch)?;
+        writer.directories.read = reader.work();
+        let root = writer.directories.store(&mut store, batch)?;
         Ok(writer.finish(Graph::reachable(old.profile, root, store)?))
     }
 }

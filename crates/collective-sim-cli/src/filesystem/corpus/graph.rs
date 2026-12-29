@@ -6,6 +6,7 @@ mod pages;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use collective_fs::draft::catalog::Layout;
 use collective_fs::draft::directory::{Directory, DirectoryEntry, EntryKind};
 use collective_fs::draft::file::{Data, File, FilePart, FileSchema, MAX_DATA_BYTES};
 use collective_fs::draft::file_index::{Grouping, IndexEntry, IndexNode};
@@ -20,7 +21,7 @@ use collective_storage::LocalStoreError;
 use sha2::{Digest, Sha256};
 
 use super::manifests::Manifest;
-use super::{Answer, Edit, Error, Node, Op, chunks, combined, flat, trees};
+use super::{Answer, Edit, Error, Node, Op, chunks, combined, directories, flat, trees};
 use crate::filesystem::DRAFT;
 
 pub(super) type Objects = BTreeMap<Cid, Arc<[u8]>>;
@@ -38,6 +39,7 @@ pub(super) enum Profile {
     Sizes(chunks::Policy, FileSchema),
     Trees(Option<Grouping>),
     Ordered(Manifest),
+    Catalog(Layout),
 }
 
 impl Profile {
@@ -57,12 +59,13 @@ impl Profile {
                 "public-file-index-anchored8-16-64kib-v1".into()
             }
             Self::Ordered(manifest) => manifest.id(),
+            Self::Catalog(layout) => directories::history::policy(layout),
         }
     }
 
     pub fn target(self) -> usize {
         match self {
-            Self::Flat => MAX_DATA_BYTES,
+            Self::Flat | Self::Catalog(_) => MAX_DATA_BYTES,
             Self::Fixed(p) | Self::Local(p) => MAX_DATA_BYTES * usize::from(p) / 100,
             Self::Chunks(policy) | Self::Sizes(policy, _) => policy.target(),
             Self::Trees(_) => trees::LEAF_BYTES,
@@ -76,6 +79,14 @@ impl Profile {
             Self::Sizes(_, schema) => schema,
             Self::Ordered(_) => FileSchema::Inline16KiB,
             _ => FileSchema::V1,
+        }
+    }
+
+    pub fn catalog_layout(self) -> Option<Layout> {
+        match self {
+            Self::Ordered(_) => Some(Layout::Ordered),
+            Self::Catalog(layout) => Some(layout),
+            _ => None,
         }
     }
 
@@ -110,8 +121,8 @@ impl Profile {
         if matches!(self, Self::Trees(_)) {
             return Err("tree comparisons require the shared ordered leaf input".into());
         }
-        if matches!(self, Self::Ordered(_)) {
-            return Err("combined imports require the ordered catalog writer".into());
+        if self.catalog_layout().is_some() {
+            return Err("catalog imports require the recursive directory writer".into());
         }
         let mut store = Objects::new();
         let entries = rows
@@ -433,8 +444,8 @@ impl Graph {
     }
 
     pub async fn answer(&self, path: &str, op: &Op) -> Result<Answer, Error> {
-        if let Profile::Ordered(policy) = self.profile {
-            return combined::answer(policy, self.root.clone(), path, op, async |cid| {
+        if self.profile.catalog_layout().is_some() {
+            return combined::answer(self.profile, self.root.clone(), path, op, async |cid| {
                 self.objects
                     .get(cid)
                     .cloned()

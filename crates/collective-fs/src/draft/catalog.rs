@@ -28,6 +28,9 @@ pub enum Layout {
     Flat,
     Ordered,
     Prefix,
+    /// Flat v1 through 256 names, then ordered 32/8, independently at each
+    /// directory. This is a public simulation policy, not a new schema.
+    Adaptive,
 }
 
 impl Layout {
@@ -46,10 +49,12 @@ impl Layout {
                 WriteEncryption::None,
                 policy,
             )?]),
-            Self::Ordered if entries.len() > MAX_NAMES => Err(ObjectError::MalformedEncoding {
-                detail: "ordered directory exceeds maximum height",
-            }),
-            Self::Ordered => page::pack(entries, policy),
+            Self::Ordered | Self::Adaptive if entries.len() > MAX_NAMES => {
+                Err(ObjectError::MalformedEncoding {
+                    detail: "ordered directory exceeds maximum height",
+                })
+            }
+            Self::Ordered | Self::Adaptive => page::pack(self, entries, policy),
             Self::Prefix => prefix::pack(entries, policy),
         }
     }
@@ -329,7 +334,7 @@ where
 {
     fn new(reader: &'a mut Reader<F>, root: ObjectRef) -> Self {
         let proof = match reader.layout {
-            Layout::Flat | Layout::Ordered => Proof::Range(None),
+            Layout::Flat | Layout::Ordered | Layout::Adaptive => Proof::Range(None),
             Layout::Prefix => Proof::Prefix(None),
         };
         Self {

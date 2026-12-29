@@ -327,6 +327,7 @@ pub(in crate::filesystem::corpus) fn policy(layout: Layout) -> String {
         Layout::Flat => Profile::Flat.id(),
         Layout::Ordered => "public-ordered-v0-32x8-fixed-1mib-v1".into(),
         Layout::Prefix => "public-prefix-v0-sha256-5x3-32-256-fixed-1mib-v1".into(),
+        Layout::Adaptive => "public-adaptive-flat256-ordered32x8-fixed-1mib-v1".into(),
     }
 }
 

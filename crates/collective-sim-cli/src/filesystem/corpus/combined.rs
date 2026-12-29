@@ -7,6 +7,7 @@ mod reader;
 mod tests;
 mod writer;
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use collective_fs::draft::catalog::{Layout, PAGE_SIZE};
@@ -20,7 +21,7 @@ use super::identity::Gate;
 use super::manifests::{self, Manifest};
 use super::{
     Case, Edit, Error, Fault, Image, Json, MIB, Node, Op, Origin, PATCH, Report, Request, Source,
-    WINDOW, Workload, object, splice,
+    WINDOW, Workload, directories, object, splice,
 };
 pub(super) use reader::{Directory, answer};
 use writer::Edition;
@@ -30,7 +31,7 @@ const MOVED: &str = "shelf/moved.bin";
 const PAGE: &str = "shelf/page.txt";
 const EMPTY: &str = "shelf/empty.txt";
 const REEL: &str = "shelf/reel.bin";
-const GAP: &str = "item-000031a";
+pub(super) const GAP: &str = "item-000031a";
 pub(super) const CUTOFF: usize = FileSchema::Inline16KiB.inline_limit();
 pub(super) const ARMS: [Profile; 2] = [Profile::Flat, Profile::Ordered(Manifest::Indexed)];
 pub(super) const GEAR: Policy = Policy {
@@ -215,16 +216,18 @@ pub(super) async fn evaluate(case: Case, profile: Profile, w: &Workload) -> Resu
     let mut editions: Vec<Option<Edition>> = Vec::new();
     let mut gate = Gate::default();
     let mut checkpoints = Vec::new();
-    let label = if case == Case::Manifests {
-        "file manifest"
-    } else {
-        "composition"
+    let label = match case {
+        Case::Manifests => "file manifest",
+        Case::Catalogs => "directory layout",
+        _ => "composition",
     };
     let mut summary = format!("{} ({label} check)\n", profile.id());
     for c in &w.checkpoints {
         let id = c.id;
         let limit = match profile {
-            Profile::Flat => flat::unsupported(profile, &c.inventory),
+            Profile::Flat | Profile::Catalog(Layout::Flat) => {
+                flat::unsupported(profile, &c.inventory)
+            }
             Profile::Ordered(Manifest::Flat) => manifests::flat_limit(&c.image)?,
             _ => None,
         };
@@ -243,6 +246,18 @@ pub(super) async fn evaluate(case: Case, profile: Profile, w: &Workload) -> Resu
         };
         let (fresh, fresh_work) = if profile == Profile::Flat {
             (flat::build(c.image.entries())?, None)
+        } else if let Profile::Catalog(layout) = profile {
+            // Use the original directory trial's file encoder and clean
+            // import, independent of the recursive edit writer above.
+            let clean = directories::history::build(layout, c.image.entries(), false)?;
+            (
+                Graph {
+                    profile,
+                    root: clean.root,
+                    objects: clean.objects,
+                },
+                None,
+            )
         } else {
             let fresh = Edition::import(profile, &c.image, false)?;
             let work = (case == Case::Manifests).then(|| fresh.manifest_work());
@@ -315,6 +330,35 @@ pub(super) async fn evaluate(case: Case, profile: Profile, w: &Workload) -> Resu
             Vec::new()
         },
     })
+}
+
+/// Release only identity-gated graphs, with one charge per distinct object
+/// held across all supported citations. The replay is not a second sample.
+pub(super) async fn replayed(case: Case, profile: Profile, w: &Workload) -> Result<Control, Error> {
+    let mut first = evaluate(case, profile, w).await?;
+    let replay = evaluate(case, profile, w).await?;
+    if first.graphs != replay.graphs || first.report.json != replay.report.json {
+        return Err(format!("{}: writer replay mismatch", profile.id()).into());
+    }
+    let Json::Object(fields) = &mut first.report.json else {
+        return Err("missing archive report".into());
+    };
+    let mut retained = BTreeSet::new();
+    let bytes = first
+        .graphs
+        .iter()
+        .flatten()
+        .flat_map(|g| &g.objects)
+        .filter_map(|(cid, raw)| retained.insert(cid).then_some(raw.len() as u64))
+        .sum();
+    fields.extend([
+        ("replay_passed".into(), Json::Bool(true)),
+        (
+            "retained_history_bytes".into(),
+            Json::opt_uint(first.report.passed.then_some(bytes)),
+        ),
+    ]);
+    Ok(first)
 }
 
 pub(super) async fn check(workload: &Workload) -> Result<Vec<Control>, Error> {

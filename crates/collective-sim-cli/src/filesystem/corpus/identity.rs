@@ -3,6 +3,7 @@
 //! of byte equality.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use collective_fs::draft::directory::EntryKind;
 use collective_fs::draft::file::FilePart;
@@ -20,6 +21,8 @@ pub(super) struct Nodes {
     pub files: BTreeMap<String, Cid>,
     pub directories: BTreeMap<String, Cid>,
     pub pages: Vec<Cid>,
+    /// Name count and preorder page range for each directory, including root.
+    pub catalogs: BTreeMap<String, (usize, Range<usize>)>,
 }
 
 impl Nodes {
@@ -35,9 +38,16 @@ impl Nodes {
         }
         let mut pending = vec![(String::new(), graph.root.clone())];
         while let Some((parent, reference)) = pending.pop() {
-            let entries = if matches!(graph.profile, Profile::Ordered(_)) {
+            let entries = if graph.profile.catalog_layout().is_some() {
                 let directory = combined::Directory::load(graph, &reference)?;
+                let start = nodes.pages.len();
                 nodes.pages.extend(directory.pages);
+                if matches!(graph.profile, Profile::Catalog(_)) {
+                    nodes.catalogs.insert(
+                        parent.clone(),
+                        (directory.entries.len(), start..nodes.pages.len()),
+                    );
+                }
                 directory.entries
             } else if parent.is_empty() {
                 graph.listing()?.entries().to_vec()
@@ -312,11 +322,13 @@ pub(super) fn compare_with_seed(
         ("reachable_bytes_equal", Json::Bool(reachable_equal)),
         ("first_difference", difference),
     ]);
-    if matches!(case, Case::Trees | Case::Combined | Case::Manifests)
-        && let Json::Object(fields) = &mut evidence
+    if matches!(
+        case,
+        Case::Trees | Case::Combined | Case::Catalogs | Case::Manifests
+    ) && let Json::Object(fields) = &mut evidence
     {
         fields.insert("file_index_levels_equal".into(), Json::Bool(indexes_equal));
-        if matches!(case, Case::Combined | Case::Manifests) {
+        if matches!(case, Case::Combined | Case::Catalogs | Case::Manifests) {
             fields.insert("directory_pages_equal".into(), Json::Bool(pages_equal));
         }
     }

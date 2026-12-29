@@ -19,6 +19,7 @@ random ranges, and a full read of the original 8 MiB file. `parts` tests
 repeated data. `million` exceeds the flat directory limit.
 [`sizes`](./filesystem-sizes.md) varies chunk targets and inline cutoffs.
 [`trees`](./filesystem-trees.md) compares three file indexes.
+[`catalogs`](./filesystem-catalogs.md) tests when a directory needs pages.
 [`manifests`](./filesystem-manifests.md) tests when to use an index.
 These and [`combined`](#combined-public-tree) report `control` and
 `profiles` under each `layouts[]` entry instead of once.
@@ -35,8 +36,9 @@ Match the inputs, selected seeds, cache and retry settings, simulator
 version and `link_profile_sha256`. Pair by profile, seed, `target_index`
 and `phase`. Never combine direct and simulated Tor. On each `broadband`
 profile one publisher holds the verified objects. The reader knows only
-that publisher. There is no background traffic. Only `combined` and
-`manifests` inject faults.
+that publisher. There is no background traffic. Only `combined`, `catalogs`
+and `manifests` inject faults. In `catalogs` the publisher has only
+directory metadata.
 Each seed runs twice, requiring identical trace fingerprints and results.
 Only the first run counts.
 

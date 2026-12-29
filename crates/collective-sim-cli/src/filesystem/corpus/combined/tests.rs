@@ -5,9 +5,48 @@ use collective_object::ObjectRef;
 
 use super::super::graph::{Objects, part, write};
 use super::super::identity::{self, Nodes};
-use super::super::{Answer, ready};
+use super::super::{Answer, catalogs, ready};
 use super::*;
 use crate::filesystem::DRAFT;
+
+#[test]
+fn adaptive_catalog_keeps_old_citations_but_withholds_a_divergent_history() {
+    let mut w = Workload::default();
+    let full = w.add("names-256", Origin::Catalog(256)).unwrap();
+    let path = "item-000256";
+    let wide = w
+        .add(
+            "names-257",
+            Origin::Change(full, Edit::Create(path, Source::Fill(1, 4097))),
+        )
+        .unwrap();
+    let undo = w
+        .add("undo", Origin::Change(wide, Edit::Remove(path)))
+        .unwrap();
+    w.schedule(Case::Catalogs).unwrap();
+    let control = ready(catalogs::evaluate(Layout::Adaptive, &w)).unwrap();
+    let graph = |i: usize| control.graphs[i].as_ref().unwrap();
+    assert_eq!(
+        identity::exact(graph(full), graph(undo)).unwrap(),
+        (true, true)
+    );
+    assert!(ready(graph(undo).answer(path, &Op::Lookup)).unwrap() == Answer::Absent);
+    assert!(ready(graph(wide).answer(path, &Op::Read)).unwrap() == Answer::Bytes(vec![1; 4097]));
+
+    let mut damaged = graph(wide).clone();
+    let interior = Nodes::read(&damaged).unwrap().pages[1].clone();
+    damaged.objects.insert(interior, Arc::from([0]));
+    assert_eq!(
+        identity::exact(graph(wide), &damaged).unwrap(),
+        (true, false)
+    );
+    assert!(ready(damaged.answer("item-000001", &Op::Lookup)).is_err());
+
+    w.checkpoints[undo].same_as = Some(wide);
+    let rejected = ready(catalogs::evaluate(Layout::Adaptive, &w)).unwrap();
+    assert!(!rejected.report.passed);
+    assert!(rejected.graphs.is_empty());
+}
 
 #[test]
 fn crossing_the_cutoff_changes_the_file_schema_and_undo_restores_the_exact_tree() {

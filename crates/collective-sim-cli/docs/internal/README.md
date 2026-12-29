@@ -193,12 +193,21 @@ Check the [whole logical image](../../src/filesystem/corpus/combined/measure.rs)
 even when the flat control cannot build it. See the
 [Smoke case and expected failures](../external/filesystem-experiment.md#combined-public-tree).
 
+The [adaptive directory case](../../src/filesystem/corpus/catalogs.rs)
+uses the same recursive editor with fixed v1 files. For FSX-18 use
+`catalogs::evaluate(Layout::Adaptive, ...)` and only its gated graphs.
+Compare with the [fixed trial's clean import](../../src/filesystem/corpus/directories/history.rs)
+within each policy. Across policies compare only the file references.
+Keep the [directory trial](../external/filesystem-catalogs.md) out of
+the protected runs. `ColdChecks` pairs actual serial calls per directory
+using the page boundaries from the full traversal, not the test oracle.
+
 The [manifest trial](../../src/filesystem/corpus/manifests.rs) reuses that
 writer and reader with ordered directories in all three arms. For FSX-18
 use `manifests::evaluate(Manifest::Adaptive, ...)` and only its gated
 graphs. Choose from the final length and occurrence count **before**
 consulting the index cache. Audit the complete ordered leaves across
-arms, not root identity across policies. `ManifestChecks` pairs actual
+arms, not root identity across policies. `ColdChecks` pairs actual
 cold file metadata calls with flat by network, seed and target. See the
 [development run](../external/filesystem-manifests.md). Do not add it to
 the protected trials here.
