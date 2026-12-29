@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Engine-independent account record protection and private filesystem access for Collective."
+description = "Private account storage, record protection and OS key custody for Collective."
 
 [package.metadata.collective]
 kind = "implementation"
@@ -19,6 +19,7 @@ getrandom.workspace = true
 guarded-memory.workspace = true
 nix = { workspace = true, features = ["fs"] }
 region.workspace = true
+rusqlite = { workspace = true, features = ["limits"] }
 rustix = { workspace = true, features = ["fs", "std"] }
 sha2.workspace = true
 subtle.workspace = true

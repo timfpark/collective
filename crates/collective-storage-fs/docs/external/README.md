@@ -1,9 +1,9 @@
 # Protecting an account store
 
-The [I/O adapter](../../src/lib.rs) implements the
+The [public API](../../src/lib.rs) implements the
 [storage protection contract](../../../collective-storage/src/protection/mod.rs).
-It does not acquire the account lock, choose a database or certify a
-durable save.
+It does not expose the [internal SQLite object layer](../internal/README.md#immutable-objects),
+implement `LocalStore` or certify a durable save.
 
 ## Open one generation
 
@@ -30,7 +30,9 @@ durable save.
   committed identity, revision and proof before any lookup. Reject duplicate
   tokens when loading rows. `get` checks the original name and object CID;
   `keys` returns canonical logical order. A missing row in the committed
-  inventory is corruption, not a cache miss.
+  inventory is corruption, not a cache miss. Object records require
+  [durable CIDs](../../../../spec/formats/public-object-v1.md); the
+  default draft verifier is not a fallback.
 - Use `insert_new` for new staging rows. Seal a checkpoint over the complete
   intended inventory, not over unverified data found during recovery.
   The engine owns the atomic switch, freshness evidence and flush barrier.

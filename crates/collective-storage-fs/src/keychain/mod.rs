@@ -13,7 +13,7 @@ use crate::{GenerationKey, Result, SodiumProtection};
 #[cfg(target_os = "macos")]
 mod native;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Setup failures are actionable without disclosing an OS diagnostic, an
 /// item selector or any key bytes. Store operations use `ProtectionError`.

@@ -115,12 +115,15 @@ in simulation with separate `collective` processes on one machine.
 Separate tests use temporary identities to check TLS authentication in
 memory and verify that a peer move ends HTTP connection reuse over
 loopback TCP. The `collective` preview remains plaintext.
-The [account protection library](./crates/collective-storage-fs/README.md)
+The [account storage library](./crates/collective-storage-fs/README.md)
 encrypts local records, checks private file access and can keep storage
 keys in the [macOS Data Protection Keychain](./platform/macos/README.md)
 or an [enrolled KeePassXC vault on Linux](./crates/collective-storage-fs/docs/external/linux.md).
-The [storage trial](./crates/collective-storage-trial/README.md) uses it
-with disposable keys and synthetic data. No preview command uses it.
+Its internal SQLite adapter can reopen verified immutable objects, not
+yet pins or saved editions.
+The [storage trial](./crates/collective-storage-trial/README.md) uses
+the record protection with disposable keys and synthetic data. The preview
+still keeps objects in memory.
 The [public object and history formats](./spec/README.md#check-the-frozen-public-formats)
 are frozen and available in the format library. The preview still uses drafts.
 Non-loopback TCP, Tor, production disk storage, durable filesystem

@@ -18,6 +18,37 @@ struct Items {
     keep_deleted: bool,
 }
 
+pub(crate) fn provider() -> MacKeychain {
+    MacKeychain::connect(Arc::new(Mutex::new(Items::default()))).unwrap()
+}
+
+#[test]
+fn a_wrong_or_missing_item_never_reinitializes_the_database() {
+    use crate::objects::{ObjectStore, tests::with_account};
+
+    with_account(|account, path| {
+        let items = Arc::new(Mutex::new(Items::default()));
+        let keychain = MacKeychain::connect(items.clone()).unwrap();
+        drop(ObjectStore::create_confirmed(account, &keychain).unwrap());
+        let data = std::fs::read(path.join("data")).unwrap();
+        let missing = provider();
+        assert_eq!(
+            ObjectStore::open(account, &missing).err(),
+            Some(ProtectionError::MissingKey.into())
+        );
+        missing.verify_uninitialized().unwrap();
+        items.lock().unwrap().substitute = true;
+        assert_eq!(
+            ObjectStore::open(account, &keychain).err(),
+            Some(ProtectionError::CannotVerifyStore.into())
+        );
+        assert_eq!(std::fs::read(path.join("data")).unwrap(), data);
+        assert_eq!(items.lock().unwrap().entries.len(), 1);
+        items.lock().unwrap().substitute = false;
+        ObjectStore::open(account, &keychain).unwrap();
+    });
+}
+
 impl SecItem for Mutex<Items> {
     fn check_login(&self) -> i32 {
         self.lock().unwrap().login

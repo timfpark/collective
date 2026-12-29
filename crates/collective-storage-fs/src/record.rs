@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use collective_object::Cid;
+use collective_object::{Cid, FormatPolicy};
 use collective_storage::{
     CheckpointId, LookupToken, MetadataNamespace, ProtectionError, RecordContext, RecordKey,
     RecordPurpose, StoreIdentity, StoreRecord,
@@ -84,7 +84,8 @@ pub(crate) fn token(keys: &Keys, key: &RecordKey) -> Result<LookupToken> {
 
 pub(crate) fn seal(keys: &Keys, context: RecordContext, record: &StoreRecord) -> Result<Arc<[u8]>> {
     if let RecordKey::Object(cid) = &record.key {
-        cid.verify_raw_bytes(&record.value).map_err(|_| corrupt())?;
+        cid.verify_raw_bytes_with_policy(&record.value, FormatPolicy::DurableOnly)
+            .map_err(|_| corrupt())?;
     }
     let plain = frame(&record.key, &record.value);
     let token = keys.token(&plain[..plain.len() - record.value.len()])?;
@@ -173,8 +174,13 @@ impl Opened {
             purpose: expected.purpose,
         };
         if expected.purpose == RecordPurpose::Object {
-            Cid::from_canonical_bytes(opened.parts().2)
-                .and_then(|cid| cid.verify_raw_bytes(&opened.bytes[name_end..]))
+            Cid::from_canonical_bytes_with_policy(opened.parts().2, FormatPolicy::DurableOnly)
+                .and_then(|cid| {
+                    cid.verify_raw_bytes_with_policy(
+                        &opened.bytes[name_end..],
+                        FormatPolicy::DurableOnly,
+                    )
+                })
                 .map_err(|_| corrupt())?;
         }
         Ok(opened)

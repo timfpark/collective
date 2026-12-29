@@ -1,13 +1,18 @@
-//! Engine-independent account protection for Linux and macOS (ADRs 0025 and 0026).
+//! Account storage for Linux and macOS (ADRs 0025, 0026 and 0031).
 //! Keep generation keys in the macOS Data Protection Keychain or an
 //! enrolled Linux KeePassXC FreeDesktop Secret Service.
-//! No engine, durability barrier or peer operations.
+//! The SQLite object layer is internal. No `LocalStore` or save barrier yet.
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 #[cfg(any(target_os = "macos", test))]
 mod keychain;
 mod keys;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "internal until LocalStore integration (#347)")
+)]
+mod objects;
 mod private;
 mod protection;
 mod record;

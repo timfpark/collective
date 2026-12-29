@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use collective_object::Cid;
+use collective_object::{Cid, CidVersion, HashAlgorithm};
 use collective_storage::{
     CheckpointId, LocalStoreError, MetadataNamespace, ProtectionError, RecordContext, RecordKey,
     RecordPurpose, SealedInventory, StoreIdentity, StoreProtection, StoreRecord,
@@ -90,7 +90,7 @@ fn independent_stores_and_rotations_reblind_identical_bytes_and_reject_the_wrong
     assert_ne!(item.identity.generation, next.identity.generation);
 
     let bytes = b"retained verbatim";
-    let cid = Cid::from_draft_sha256(bytes);
+    let cid = Cid::from_raw_bytes(CidVersion::V1, HashAlgorithm::SHA256, bytes).unwrap();
     let object = StoreRecord {
         key: RecordKey::Object(cid.clone()),
         value: Arc::from(bytes.as_slice()),
@@ -300,7 +300,7 @@ fn checkpoint_rejects_omission_insertion_swaps_retries_and_replay_before_lookup(
 #[test]
 fn staging_refuses_an_occupied_token_and_enumeration_orders_logical_names_across_revisions() {
     let (item, protection) = Item::provision(None);
-    let cid = Cid::from_draft_sha256(b"object");
+    let cid = Cid::from_raw_bytes(CidVersion::V1, HashAlgorithm::SHA256, b"object").unwrap();
     let records = [
         StoreRecord {
             key: RecordKey::Object(cid.clone()),

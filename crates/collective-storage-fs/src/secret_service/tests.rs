@@ -557,6 +557,28 @@ fn verifies_owner_and_unlocked_persistent_collection_before_exchanging_keys() {
 }
 
 #[test]
+fn the_disk_store_reopens_unattended_and_stops_on_lease_loss() {
+    use crate::objects::{ObjectStore, tests};
+
+    tests::with_account(|account, _| {
+        let bus = Double::default();
+        let interactive = bus.provider(true).unwrap();
+        let mut store = ObjectStore::create_confirmed(account, &interactive).unwrap();
+        let (cid, bytes) = tests::object(b"synthetic vault test");
+        store.put(&cid, bytes.clone()).unwrap();
+        drop(store);
+        let unattended = bus.provider(false).unwrap();
+        let mut reopened = ObjectStore::open(account, &unattended).unwrap();
+        assert_eq!(reopened.get(&cid).unwrap(), bytes);
+        bus.fault(Fault::Relocked);
+        assert_eq!(reopened.get(&cid), Err(Locked.into()));
+        bus.fault(Fault::None);
+        assert_eq!(reopened.put(&cid, bytes), Err(Locked.into()));
+        assert_eq!(bus.0.lock().unwrap().changes, [VaultChange::Created]);
+    });
+}
+
+#[test]
 fn confirms_new_keys_reopens_offline_and_retires_only_the_obsolete_item() {
     let bus = Double::default();
     let provider = bus.provider(true).unwrap();
