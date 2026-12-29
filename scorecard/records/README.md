@@ -239,3 +239,6 @@ Smoke, Full, Holdout and unseen-Holdout checks. It records an explicit
 `/usr/sbin/purge` cold-cache runs, and `inconclusive_gain` plus 20–31
 guarded `>10%` regressions per candidate on the warm data alone) and
 makes no backend, threshold or baseline changes.
+[ADR 0031](../../docs/adrs/0031-select-sqlite-wal-for-local-storage.md)
+subsequently used these measurements to select SQLite WAL for v1 by
+explicit trade-off weighting.
