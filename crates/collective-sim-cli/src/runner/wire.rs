@@ -6,12 +6,16 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use collective_runtime::BoxFuture;
-use collective_sim::{OutboundWireCounter, SimPeerTransport};
+use collective_host::{GetObjectRequest, OP_GET_OBJECT};
+use collective_object::{FormatPolicy, ObjectBounds, verify_and_decode_envelope};
+use collective_runtime::{BoxFuture, Clock};
+use collective_sim::{OutboundWireCounter, SimClock, SimPeerTransport};
 use collective_transport::{
     BoxChunkStream, Bytes, CallOptions, OperationId, PeerId, PeerTransport, StreamOptions,
     TransportError,
 };
+
+use crate::stage2::WeakStage2Observer;
 
 thread_local! {
     static ACTIVE_READ_WIRE_COUNTER: RefCell<Option<OutboundWireCounter>> =
@@ -65,11 +69,16 @@ impl<F: Future + Unpin> Future for WithWireCounter<F> {
 
 pub(crate) struct AttemptScopedTransport {
     inner: SimPeerTransport,
+    gets: Option<(WeakStage2Observer, SimClock)>,
 }
 
 impl AttemptScopedTransport {
     pub(crate) fn new(inner: SimPeerTransport) -> Self {
-        Self { inner }
+        Self { inner, gets: None }
+    }
+
+    pub(super) fn observe_gets(&mut self, observer: WeakStage2Observer, clock: SimClock) {
+        self.gets = Some((observer, clock));
     }
 }
 
@@ -83,14 +92,33 @@ impl PeerTransport for AttemptScopedTransport {
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
         let eager_counter = current_active_wire_counter();
         Box::pin(async move {
-            match eager_counter.or_else(current_active_wire_counter) {
+            let get = self
+                .gets
+                .as_ref()
+                .filter(|_| op == OP_GET_OBJECT)
+                .and_then(|_| GetObjectRequest::decode(&payload).ok());
+            let reply = match eager_counter.or_else(current_active_wire_counter) {
                 Some(counter) => {
                     self.inner
                         .request_with_wire_counter(peer, op, payload, opts, counter)
                         .await
                 }
                 None => self.inner.request(peer, op, payload, opts).await,
+            };
+            // A HasObject claim, timeout or corrupt response is not evidence of access.
+            if let (Some((observer, clock)), Some(get), Ok(raw)) = (&self.gets, get, &reply)
+                && verify_and_decode_envelope(
+                    get.cid(),
+                    raw,
+                    &ObjectBounds::DRAFT_DEFAULT,
+                    FormatPolicy::AllowDraft,
+                )
+                .is_ok()
+                && let Some(observer) = observer.upgrade()
+            {
+                observer.verified_get(clock.now().as_nanos(), peer, get.into_cid());
             }
+            reply
         })
     }
 

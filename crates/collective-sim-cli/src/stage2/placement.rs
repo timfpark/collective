@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::sync::Arc;
 
 use collective_object::{Cid, FormatPolicy, ObjectBounds, verify_and_decode_envelope};
 use collective_sim::SimLocalStore;
@@ -80,7 +79,7 @@ enum PlacementFeasibility {
 /// durably pinned or reachable from any durably pinned root via verified
 /// host-visible `ObjectEnvelope::links()`. Shared objects reachable from
 /// multiple pinned roots are deduplicated once per host.
-pub(super) fn collect_durable_mandatory_cids(store: &SimLocalStore) -> BTreeMap<Cid, u64> {
+fn collect_durable_mandatory_cids(store: &SimLocalStore) -> BTreeMap<Cid, u64> {
     let bounds = ObjectBounds::DRAFT_DEFAULT;
     let policy = FormatPolicy::AllowDraft;
     let mut mandatory: BTreeMap<Cid, u64> = BTreeMap::new();
@@ -116,11 +115,29 @@ pub(super) struct HostDepartureCapacitySnapshot {
     pub(super) mandatory_cids: BTreeMap<Cid, u64>,
 }
 
+impl HostDepartureCapacitySnapshot {
+    pub(super) fn from_store(store: &SimLocalStore) -> Self {
+        let usage = store.usage_snapshot();
+        let mandatory_cids = collect_durable_mandatory_cids(store);
+        let mandatory_bytes = mandatory_cids
+            .values()
+            .copied()
+            .fold(0u64, u64::saturating_add);
+        Self {
+            free_capacity: usage
+                .budget_bytes
+                .saturating_sub(usage.durable_metadata_bytes)
+                .saturating_sub(mandatory_bytes),
+            mandatory_cids,
+        }
+    }
+}
+
 pub(super) fn compute_effective_departure_k_target_from_snapshots(
     configured_k_target: usize,
     recoverable_cids: &BTreeSet<Cid>,
     host_snapshots: &[HostDepartureCapacitySnapshot],
-    durable_union: &BTreeMap<Cid, Arc<[u8]>>,
+    object_size: impl Fn(&Cid) -> Option<u64>,
     node_budget: usize,
 ) -> Result<usize, PlacementSearchError> {
     let recoverable_list: Vec<Cid> = recoverable_cids.iter().cloned().collect();
@@ -129,10 +146,7 @@ pub(super) fn compute_effective_departure_k_target_from_snapshots(
         .enumerate()
         .map(|(idx, cid)| (cid, idx))
         .collect();
-    let mut object_sizes: Vec<Option<u64>> = recoverable_list
-        .iter()
-        .map(|cid| durable_union.get(cid).map(|raw| raw.len() as u64))
-        .collect();
+    let mut object_sizes: Vec<Option<u64>> = recoverable_list.iter().map(object_size).collect();
     let mut surviving_hosts: Vec<SurvivingHostPlacement> = Vec::with_capacity(host_snapshots.len());
 
     for snap in host_snapshots {

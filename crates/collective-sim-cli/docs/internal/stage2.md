@@ -24,6 +24,22 @@ and drains events **through** each repair deadline before scoring that wave.
   [`placement`](../../src/stage2/placement.rs) bounds the repair target by
   surviving capacity and mandatory pins.
 
+## Observe the whole-DAG control
+
+[`replica-experiment`](../external/replica-experiment.md) uses the locked
+smoke DAG, not shard placement. [`Timeline`](../../src/stage2/observer/replicas.rs)
+samples existing storage boundaries plus sleep, wake and retirement.
+Only the last state at one instant earns time. Keep the original verified
+length even at zero copies. A retirement ends the requirement immediately,
+independent of corpus grace or physical reclamation.
+
+Only the scorer knows the disk and site map. The [wire tap](../../src/runner/wire.rs)
+checks replies to the named observer's existing object requests without
+issuing probes. Keep this evidence separate from the actual inventories.
+The [report](../../src/stage2/observer/replicas/report.rs) requires identical
+`SeedRunResult`s with observation off and on. See the [boundary tests](../../src/stage2/observer/replicas/tests.rs)
+and [cross-process audit](../../tests/sim_cli_e2e/stage2_dag.rs).
+
 ## Attribute traffic
 
 [`AttemptScopedTransport`](../../src/runner/wire.rs) wraps `SimPeerTransport`

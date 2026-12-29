@@ -16,6 +16,7 @@
 //!   and retirement orphan reconciliation.
 //! - `placement`: bounded exact post-departure redundancy placement solver and
 //!   mandatory durable-pin capacity accounting.
+//! - `observer::replicas`: separate whole-DAG observation and exposure report.
 
 mod observer;
 mod placement;
@@ -35,6 +36,7 @@ use collective_transport::OperationId;
 
 pub(crate) use self::observer::{
     ActiveEdition, LogicalLeafEntry, SamplingLocalStore, Stage2Observer, WeakStage2Observer,
+    replicas,
 };
 #[allow(unused_imports)]
 pub(crate) use self::placement::{DepartureWaveError, PlacementSearchError};

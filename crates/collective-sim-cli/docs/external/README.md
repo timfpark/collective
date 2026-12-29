@@ -92,6 +92,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`filesystem-shard-experiment`](./filesystem-shards.md) varies one file
   or directory layout choice and measures edit propagation, publisher loss,
   repair and verified rereads on fixed full-copy placement.
+- [`replica-experiment`](./replica-experiment.md) measures how long the
+  ordinary Stage 2 replication loop keeps too few or extra copies and
+  which copies a contributor can reach.
 - [`shard-experiment`](./shard-experiments.md) pairs partition, index and
   routing trials.
 - [`transfer-experiment`](./transfer-experiment.md) compares individual
