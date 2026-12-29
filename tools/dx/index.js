@@ -156,12 +156,13 @@ function coverageRatio({ value, total }) {
 }
 
 function render(document) {
-  const { source, run, job, attempt, invocation, outcome, samples } = validate(document);
+  const { source, run, job, attempt, invocation, outcome, samples, retry_of: retry } = validate(document);
   const status = outcome.diagnostic_only
     ? `failed (${outcome.failure_class}, ${outcome.signal ?? `exit ${outcome.exit_code}`}); diagnostic only`
     : "ok";
   const origin = `${source} ${run}${job ? `/${job}` : ""} attempt ${attempt}`;
   const lines = [`collective.dx v1 ${origin} ${invocation}: ${status} (1 run, ${samples.length} samples)`];
+  if (retry) lines.push(`Retry of: ${retry.run}/${retry.job} attempt ${retry.attempt} ${retry.invocation}`);
   const steps = [];
   const gaps = [];
   const ranked = { "lint.clippy": [], "test.suite": [] };
