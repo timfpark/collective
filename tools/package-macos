@@ -18,16 +18,24 @@ function run(tool, args, input) {
   return result.stdout;
 }
 
+function plistToJson(input) {
+  return JSON.parse(run("plutil", ["-convert", "json", "-o", "-", "-"], input));
+}
+
 function checkProfile(profile, bundle, identity) {
   const extract = (key, format = "raw") =>
-    run("plutil", ["-extract", key, format, "-o", "-", "-"], profile).toString().trim();
-  const entitlements = JSON.parse(extract("Entitlements", "json"));
+    run("plutil", ["-extract", key, format, "-o", "-", "-"], profile);
+  // Pre-macOS 26 plutil checks JSON validity on the entire root plist before
+  // extracting a keypath, which fails on sibling <date>/<data> profile fields.
+  const extractJson = (key) => plistToJson(extract(key, "xml1"));
+  const extractRaw = (key) => extract(key, "raw").toString().trim();
+  const entitlements = extractJson("Entitlements");
   const team = entitlements["com.apple.developer.team-identifier"];
   const app = `${team}.${bundle}`;
   const groups = entitlements["keychain-access-groups"];
-  const platforms = JSON.parse(extract("Platform", "json"));
+  const platforms = extractJson("Platform");
   if (!Array.isArray(platforms) || !platforms.includes("OSX") ||
-      !(Date.parse(extract("ExpirationDate")) > Date.now()) ||
+      !(Date.parse(extractRaw("ExpirationDate")) > Date.now()) ||
       typeof team !== "string" || !/^[A-Z0-9]{10}$/.test(team) ||
       entitlements["com.apple.application-identifier"] !== app ||
       !Array.isArray(groups) ||
@@ -36,9 +44,9 @@ function checkProfile(profile, bundle, identity) {
   }
 
   // codesign selects an installed identity by its public certificate fingerprint.
-  const count = Number(extract("DeveloperCertificates"));
+  const count = Number(extractRaw("DeveloperCertificates"));
   for (let i = 0; i < count; i++) {
-    const der = Buffer.from(extract(`DeveloperCertificates.${i}`), "base64");
+    const der = Buffer.from(extractRaw(`DeveloperCertificates.${i}`), "base64");
     if (createHash("sha1").update(der).digest("hex") === identity.toLowerCase()) {
       return team;
     }
@@ -81,8 +89,7 @@ function pack(args, execute = run) {
     const requirement = `anchor apple generic and identifier "${bundle}" and certificate leaf[subject.OU] = "${team}"`;
     execute("codesign", ["--verify", "--strict", "--all-architectures", `-R=${requirement}`, app]);
     const signed = execute("codesign", ["--display", "--entitlements", "-", "--xml", app]);
-    const json = (input) => JSON.parse(run("plutil", ["-convert", "json", "-o", "-", "-"], input));
-    if (!isDeepStrictEqual(json(signed), json(fs.readFileSync(entitlements)))) {
+    if (!isDeepStrictEqual(plistToJson(signed), plistToJson(fs.readFileSync(entitlements)))) {
       throw new PackagingError("signed entitlements differ from the private application scope");
     }
     fs.renameSync(app, destination);
