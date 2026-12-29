@@ -38,6 +38,7 @@ loopback addresses only. Reject private and Tor-only inputs before dialing.
 
 Status: Accepted; amended 2026-12-29 by
 [ADR 0030](./0030-provisional-macos-storage-trial-and-no-winner-stop.md)
+and [ADR 0031](./0031-select-sqlite-wal-for-local-storage.md)
 
 ## What must survive?
 
