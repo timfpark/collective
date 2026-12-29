@@ -78,11 +78,11 @@ fn all_layouts_replay_verified_phases_in_both_arms() {
                     }
                     assert_eq!(
                         m.engine.device_write_bytes.is_some(),
-                        cfg!(target_os = "linux")
+                        cfg!(any(target_os = "linux", target_os = "macos"))
                     );
                     assert_eq!(
                         m.engine.device_read_bytes.is_some(),
-                        cfg!(target_os = "linux")
+                        cfg!(any(target_os = "linux", target_os = "macos"))
                     );
                     match phase {
                         Phase::Read => {
