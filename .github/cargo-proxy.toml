@@ -1,0 +1,5 @@
+[source.crates-io]
+replace-with = "azure"
+
+[source.azure]
+registry = "sparse+https://packagefeedproxy.microsoft.io/cargo/index/"

@@ -186,6 +186,11 @@ bridge. Ordinary builds and tests need no signing identity.
 
 [GitHub Actions](./.github/workflows/ci.yml) runs the same command in the
 dev container on pushes and pull requests.
+The separate [unsigned macOS checks](./.github/workflows/macos.yml) test
+the Swift Keychain bridge and bundle packaging on pushes to `main`, on
+relevant pull requests and on demand. They fetch crates through the
+[Microsoft proxy](./.github/cargo-proxy.toml) in a temporary Cargo home.
+They do not replace verification with a [signed bundle](./platform/macos/README.md).
 
 To see what took time, read the summary at the end of `./tools/check` or
 reopen the local record with `node tools/dx <record.json>`. See

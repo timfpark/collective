@@ -1,0 +1,51 @@
+name: Unsigned macOS checks
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - crates/collective-storage-fs/**
+      - crates/collective-storage/**
+      - crates/collective-object/**
+      - crates/collective-runtime/**
+      - platform/macos/**
+      - tools/package-macos
+      - tools/tests/package-macos.test.js
+      - tools/lints/edge/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/cargo-proxy.toml
+      - .github/workflows/macos.yml
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: Swift Keychain bridge and bundle packaging
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Use the Microsoft crates.io proxy
+        run: |
+          mkdir "$RUNNER_TEMP/macos-cargo"
+          cp .github/cargo-proxy.toml "$RUNNER_TEMP/macos-cargo/config.toml"
+          echo "CARGO_HOME=$RUNNER_TEMP/macos-cargo" >> "$GITHUB_ENV"
+
+      - name: Lint the storage adapter
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}/tools/lints/edge
+        run: cargo clippy --locked --all-targets --all-features -p collective-storage-fs -- -D warnings
+
+      - name: Test the storage adapter and Swift bridge
+        run: cargo test --locked -p collective-storage-fs
+
+      - name: Test bundle packaging without signing credentials
+        run: node --test tools/tests/package-macos.test.js
