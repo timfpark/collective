@@ -10,8 +10,8 @@ crates and independent decoders verify against these vectors
 
 | Suite | Specification | Coverage |
 | --- | --- | --- |
-| [`candidate-public-object-v1/`](./candidate-public-object-v1/README.md) | [`candidate-public-object-v1.md`](../formats/candidate-public-object-v1.md) | Isolated test bindings, exact public bytes, blind relay, mixed schemas, limits and ordered failures; not durable or preview data |
-| [`candidate-public-history-v1/`](./candidate-public-history-v1/README.md) | [`candidate-public-history-v1.md`](../formats/candidate-public-history-v1.md) | Offline public commits and archive pages, shared directory bytes, history gaps, bounds and first failures |
+| [`public-object-v1/`](./public-object-v1/README.md) | [`public-object-v1.md`](../formats/public-object-v1.md) | Frozen public bytes, blind relay, mixed schemas, limits, retired identifiers and ordered failures |
+| [`public-history-v1/`](./public-history-v1/README.md) | [`public-history-v1.md`](../formats/public-history-v1.md) | Frozen public commits and archive pages, shared directory bytes, history gaps, bounds, wrong roles and namespaces |
 | [`draft-object-v0/`](./draft-object-v0/README.md) | [`draft-object-v0.md`](../formats/draft-object-v0.md) | CIDs, envelopes, codecs, tagged references, opaque test payloads and retired serialization rejection |
 | [`draft-entity-v0/`](./draft-entity-v0/README.md) | [`draft-entity-v0.md`](../formats/draft-entity-v0.md) | Namespaced entity bytes, schema compatibility, canonical prefixes and required links |
 | [`draft-namespaced-library-v0/`](./draft-namespaced-library-v0/README.md) | [`draft-namespaced-library-v0.md`](../formats/draft-namespaced-library-v0.md) | Public and keyed library paths, repeated pages, mentions and exact dispatch errors |
@@ -33,9 +33,10 @@ crates and independent decoders verify against these vectors
 
 ## Status
 
-Run `./tools/check-spec-conformance` from the repository root to check both
-public candidates with Node.js 24. [Run the Rust suite](../README.md#check-the-public-candidates)
-against the same examples whenever the bytes or bindings change.
+Run [both conformance suites](../README.md#check-the-frozen-public-formats)
+against the same frozen examples. The Node.js verifier and the Rust
+library check the bindings, each manifest and every listed binary.
+Add new versions alongside the frozen suites, never in their place.
 
 `draft-object-v0`, `draft-entity-v0`, `draft-namespaced-library-v0`,
 `draft-file-v0`, `draft-file-cutoffs-v0`,
@@ -45,4 +46,4 @@ against the same examples whenever the bytes or bindings change.
 `draft-namespaced-access-envelope-v0`, `draft-namespaced-dag-node-v0`,
 `draft-collection-v0`, `draft-namespaced-policy-record-v0`, `draft-collection-conflict-v0`,
 `draft-shard-v0`, and `draft-recovery-v0` simulation test vectors are committed
-and verified in CI. No frozen durable format vectors are committed yet.
+and verified in CI. None is a durable citation.

@@ -35,7 +35,8 @@ pub const fn is_draft_id(raw: u8) -> bool {
     raw >= DRAFT_ID_MIN && raw <= DRAFT_ID_MAX
 }
 
-/// Policy controlling whether unstable/draft identifiers are accepted.
+/// Select a profile before processing any bytes. Neither profile falls back
+/// to the other; enabling durable verification must not upgrade a preview.
 ///
 /// Durable readers must use [`FormatPolicy::DurableOnly`] so draft Stage 1
 /// simulation identifiers are never accepted for durable data (ADR 0009).
@@ -43,7 +44,7 @@ pub const fn is_draft_id(raw: u8) -> bool {
 pub enum FormatPolicy {
     /// Accept only frozen durable identifiers; reject unstable/draft IDs.
     DurableOnly,
-    /// Accept unstable/draft identifiers for Stage 1 simulation and tests.
+    /// Use the draft formats for simulation, tests and the disposable preview.
     AllowDraft,
 }
 

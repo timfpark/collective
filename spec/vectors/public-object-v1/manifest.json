@@ -1,0 +1,1652 @@
+{
+  "format": "public-object-v1",
+  "status": "frozen",
+  "bindings": "bindings.json",
+  "table_version": 1,
+  "bounds": {
+    "max_raw_bytes": 4194304,
+    "max_links": 4096,
+    "max_leaf_entity_bytes": 4194298
+  },
+  "valid": [
+    {
+      "id": "leaf",
+      "kind": "object",
+      "file": "valid/leaf.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "schema": "leaf",
+      "links": []
+    },
+    {
+      "id": "label-a",
+      "kind": "object",
+      "file": "valid/label-a.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a01787f0431383930",
+      "cid": "010120e1ecb5150412dd6dc079b3fb1a6e23340c0a508a7e87fbf7c4fc5948928becb2",
+      "schema": "text",
+      "links": [],
+      "text": "1890"
+    },
+    {
+      "id": "label-b",
+      "kind": "object",
+      "file": "valid/label-b.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a01787f05636166c3a9",
+      "cid": "0101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2",
+      "schema": "text",
+      "links": [],
+      "text": "café"
+    },
+    {
+      "id": "branch",
+      "kind": "object",
+      "file": "valid/branch.bin",
+      "raw_hex": "01020101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2010120e1ecb5150412dd6dc079b3fb1a6e23340c0a508a7e87fbf7c4fc5948928becb20101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed40300010120e1ecb5150412dd6dc079b3fb1a6e23340c0a508a7e87fbf7c4fc5948928becb2000101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c200010120e1ecb5150412dd6dc079b3fb1a6e23340c0a508a7e87fbf7c4fc5948928becb2",
+      "cid": "0101202b3d0937fc898c75be9c6f66a68cd1b8bd399ff80bf35dc7b327da5e12b3f788",
+      "schema": "branch",
+      "links": [
+        "0101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2",
+        "010120e1ecb5150412dd6dc079b3fb1a6e23340c0a508a7e87fbf7c4fc5948928becb2"
+      ],
+      "mention": "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "required_refs": [
+        "010120e1ecb5150412dd6dc079b3fb1a6e23340c0a508a7e87fbf7c4fc5948928becb2",
+        "0101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2",
+        "010120e1ecb5150412dd6dc079b3fb1a6e23340c0a508a7e87fbf7c4fc5948928becb2"
+      ]
+    },
+    {
+      "id": "root",
+      "kind": "object",
+      "file": "valid/root.bin",
+      "raw_hex": "01030101202b3d0937fc898c75be9c6f66a68cd1b8bd399ff80bf35dc7b327da5e12b3f7880101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4010120e1ecb5150412dd6dc079b3fb1a6e23340c0a508a7e87fbf7c4fc5948928becb20101000081df50e3dc284ad980d29836cdb86a6a017880010101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c203000101202b3d0937fc898c75be9c6f66a68cd1b8bd399ff80bf35dc7b327da5e12b3f78800010120e1ecb5150412dd6dc079b3fb1a6e23340c0a508a7e87fbf7c4fc5948928becb2000101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "cid": "010120f1f483f4b936ba09bc9f554cbbea592f4e90336f8277a0b0c92cb70e198b3656",
+      "schema": "branch",
+      "links": [
+        "0101202b3d0937fc898c75be9c6f66a68cd1b8bd399ff80bf35dc7b327da5e12b3f788",
+        "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+        "010120e1ecb5150412dd6dc079b3fb1a6e23340c0a508a7e87fbf7c4fc5948928becb2"
+      ],
+      "mention": "0101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2",
+      "required_refs": [
+        "0101202b3d0937fc898c75be9c6f66a68cd1b8bd399ff80bf35dc7b327da5e12b3f788",
+        "010120e1ecb5150412dd6dc079b3fb1a6e23340c0a508a7e87fbf7c4fc5948928becb2",
+        "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4"
+      ]
+    },
+    {
+      "id": "unfamiliar-siblings",
+      "kind": "object",
+      "file": "valid/unfamiliar-siblings.bin",
+      "raw_hex": "01030101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2017fffcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd020201ab0101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed403000101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c200017fffcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd00020201ab",
+      "cid": "01012005fd25bba3af13cf47715c927acf0b32db7d5defda39e2f4456c9009794483ee",
+      "schema": "branch",
+      "links": [
+        "0101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2",
+        "017fffcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "020201ab"
+      ],
+      "mention": "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "required_refs": [
+        "0101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2",
+        "017fffcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "020201ab"
+      ]
+    },
+    {
+      "id": "leaf-cid",
+      "kind": "cid",
+      "file": "valid/leaf-cid.bin",
+      "raw_hex": "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "cid": "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4"
+    },
+    {
+      "id": "leaf-cid-text",
+      "kind": "text_cid",
+      "file": "valid/leaf-cid-text.bin",
+      "raw_hex": "30313031323035633761323061663233626530366666623037626236386338313739633932663466626434343963653934653430316130383964653765303066386130656434",
+      "cid": "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4"
+    },
+    {
+      "id": "public-reference",
+      "kind": "reference",
+      "file": "valid/public-reference.bin",
+      "raw_hex": "000101202b3d0937fc898c75be9c6f66a68cd1b8bd399ff80bf35dc7b327da5e12b3f788",
+      "cid": "0101202b3d0937fc898c75be9c6f66a68cd1b8bd399ff80bf35dc7b327da5e12b3f788"
+    }
+  ],
+  "boundary": [
+    {
+      "id": "empty-text",
+      "kind": "object",
+      "file": "boundary/empty-text.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a01787f00",
+      "cid": "010120e8a434880c63a26ec43003fdb4039e7ea5679327b6b4566b480719c5982f58b5",
+      "schema": "text",
+      "links": [],
+      "text": ""
+    },
+    {
+      "id": "widest-prefix",
+      "kind": "object",
+      "file": "boundary/widest-prefix.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a40782d3031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738396162ffffffffffffffffff01",
+      "cid": "010120e701dcadc5881d80bcc628afb257565e9c473feb62ce671a9d470a77ae124fe0",
+      "schema": "widest",
+      "links": []
+    },
+    {
+      "id": "shortest-cid",
+      "kind": "cid",
+      "file": "boundary/shortest-cid.bin",
+      "raw_hex": "020201ab",
+      "cid": "020201ab"
+    },
+    {
+      "id": "shortest-cid-text",
+      "kind": "text_cid",
+      "file": "boundary/shortest-cid-text.bin",
+      "raw_hex": "3032303230316162",
+      "cid": "020201ab"
+    },
+    {
+      "id": "longest-cid",
+      "kind": "cid",
+      "file": "boundary/longest-cid.bin",
+      "raw_hex": "017fffcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "cid": "017fffcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    {
+      "id": "longest-cid-text",
+      "kind": "text_cid",
+      "file": "boundary/longest-cid-text.bin",
+      "raw_hex": "303137666666636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364",
+      "cid": "017fffcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    {
+      "id": "max-links",
+      "kind": "object",
+      "file": "boundary/max-links.bin",
+      "raw_hex": [
+        "018020",
+        {
+          "prefix": "010120000000000000000000000000000000000000000000000000000000000000",
+          "count": 4096
+        },
+        "0101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed48020",
+        {
+          "prefix": "00010120000000000000000000000000000000000000000000000000000000000000",
+          "count": 4096
+        }
+      ],
+      "cid": "0101206717afa059b34e9dffa941f0cb3e0eba2a970091d615dca9a978bb65ab7a0ebd",
+      "schema": "branch",
+      "links": [
+        {
+          "prefix": "010120000000000000000000000000000000000000000000000000000000000000",
+          "count": 4096
+        }
+      ],
+      "mention": "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "required_refs": [
+        {
+          "prefix": "010120000000000000000000000000000000000000000000000000000000000000",
+          "count": 4096
+        }
+      ]
+    },
+    {
+      "id": "max-raw",
+      "kind": "object",
+      "file": "boundary/max-raw.bin",
+      "raw_hex": [
+        "01000101000081df50e3dc284ad980d29836cdb86a6a01787fe3ffff01",
+        {
+          "repeat": "61",
+          "count": 4194275
+        }
+      ],
+      "cid": "01012052e13342fb4dd4159ff49f9bf1327703d776b052d7274251e32d3b9154fd231a",
+      "schema": "text",
+      "links": [],
+      "text": "a",
+      "repeat": 4194275
+    }
+  ],
+  "malformed": [
+    {
+      "id": "cid-short-header",
+      "kind": "cid",
+      "file": "malformed/cid-short-header.bin",
+      "raw_hex": "0101",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "cid-empty-digest",
+      "kind": "cid",
+      "file": "malformed/cid-empty-digest.bin",
+      "raw_hex": "010100",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "cid-short-sha256",
+      "kind": "cid",
+      "file": "malformed/cid-short-sha256.bin",
+      "raw_hex": "01011f5c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0e",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "cid-long-sha256",
+      "kind": "cid",
+      "file": "malformed/cid-long-sha256.bin",
+      "raw_hex": "0201215c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed400",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "cid-cut-digest",
+      "kind": "cid",
+      "file": "malformed/cid-cut-digest.bin",
+      "raw_hex": "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0e",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "cid-trailing",
+      "kind": "cid",
+      "file": "malformed/cid-trailing.bin",
+      "raw_hex": "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed400",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "cid-zero-version",
+      "kind": "cid",
+      "file": "malformed/cid-zero-version.bin",
+      "raw_hex": "0001205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "cid-reserved-hash",
+      "kind": "cid",
+      "file": "malformed/cid-reserved-hash.bin",
+      "raw_hex": "01ff205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "text-uppercase",
+      "kind": "text_cid",
+      "file": "malformed/text-uppercase.bin",
+      "raw_hex": "30313031323035433741323041463233424530364646423037424236384338313739433932463446424434343943453934453430314130383944453745303046384130454434",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "text-odd",
+      "kind": "text_cid",
+      "file": "malformed/text-odd.bin",
+      "raw_hex": "303130313230356337613230616632336265303666666230376262363863383137396339326634666264343439636539346534303161303839646537653030663861306564",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "text-prefix",
+      "kind": "text_cid",
+      "file": "malformed/text-prefix.bin",
+      "raw_hex": "307830313031323035633761323061663233626530366666623037626236386338313739633932663466626434343963653934653430316130383964653765303066386130656434",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "text-spaces",
+      "kind": "text_cid",
+      "file": "malformed/text-spaces.bin",
+      "raw_hex": "202030313031323035633761323061663233626530366666623037626236386338313739633932663466626434343963653934653430316130383964653765303066386130656434",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "text-nonhex",
+      "kind": "text_cid",
+      "file": "malformed/text-nonhex.bin",
+      "raw_hex": "7a313031323035633761323061663233626530366666623037626236386338313739633932663466626434343963653934653430316130383964653765303066386130656434",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "text-short",
+      "kind": "text_cid",
+      "file": "malformed/text-short.bin",
+      "raw_hex": "303230323031",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "text-long",
+      "kind": "text_cid",
+      "file": "malformed/text-long.bin",
+      "raw_hex": "3031376666666364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463643030",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "unknown-version",
+      "kind": "object",
+      "file": "malformed/unknown-version.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0201205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "UnsupportedCidVersion",
+        "id": "02"
+      }
+    },
+    {
+      "id": "unknown-hash",
+      "kind": "object",
+      "file": "malformed/unknown-hash.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0102205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "UnsupportedHashAlgorithm",
+        "id": "02"
+      }
+    },
+    {
+      "id": "draft-cid",
+      "kind": "object",
+      "file": "malformed/draft-cid.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "8181205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "DraftNotAllowed",
+        "id": "81"
+      }
+    },
+    {
+      "id": "draft-hash",
+      "kind": "object",
+      "file": "malformed/draft-hash.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0181205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "DraftNotAllowed",
+        "id": "81"
+      }
+    },
+    {
+      "id": "wrong-binding",
+      "kind": "object",
+      "file": "malformed/wrong-binding.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "f201205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "DraftNotAllowed",
+        "id": "f2"
+      }
+    },
+    {
+      "id": "bit-flip-before-envelope",
+      "kind": "object",
+      "file": "malformed/bit-flip-before-envelope.bin",
+      "raw_hex": "00000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": {
+        "step": 1,
+        "fault": "Peer",
+        "code": "CidMismatch",
+        "computed_cid": "01012020f30cd7709526168dc02f3f7e238359f8173f93a99b8d833ee26461afea1673"
+      }
+    },
+    {
+      "id": "raw-over-limit",
+      "kind": "object",
+      "file": "malformed/raw-over-limit.bin",
+      "raw_hex": [
+        "01000101000081df50e3dc284ad980d29836cdb86a6a01787fe4ffff01",
+        {
+          "repeat": "61",
+          "count": 4194276
+        }
+      ],
+      "cid": "01012048b06f377ba55767373774f100aea17a9427154c037d6e6e606ed3e4fedb3535",
+      "expected_error": {
+        "step": 1,
+        "fault": "Peer",
+        "code": "RawObjectTooLarge",
+        "actual": 4194305,
+        "limit": 4194304
+      }
+    },
+    {
+      "id": "cid-zero-hash",
+      "kind": "cid",
+      "file": "malformed/cid-zero-hash.bin",
+      "raw_hex": "0100205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "cid-reserved-version",
+      "kind": "cid",
+      "file": "malformed/cid-reserved-version.bin",
+      "raw_hex": "ff01205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "retired-cid",
+      "kind": "object",
+      "file": "malformed/retired-cid.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "f101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "DraftNotAllowed",
+        "id": "f1"
+      }
+    },
+    {
+      "id": "retired-hash",
+      "kind": "object",
+      "file": "malformed/retired-hash.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "01f2205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "DraftNotAllowed",
+        "id": "f2"
+      }
+    },
+    {
+      "id": "draft-min",
+      "kind": "object",
+      "file": "malformed/draft-min.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "8001205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "DraftNotAllowed",
+        "id": "80"
+      }
+    },
+    {
+      "id": "draft-max",
+      "kind": "object",
+      "file": "malformed/draft-max.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "01fe205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": {
+        "step": 1,
+        "fault": "Unverifiable",
+        "code": "DraftNotAllowed",
+        "id": "fe"
+      }
+    },
+    {
+      "id": "no-envelope",
+      "kind": "object",
+      "file": "malformed/no-envelope.bin",
+      "raw_hex": "",
+      "cid": "010120e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "envelope-zero",
+      "kind": "object",
+      "file": "malformed/envelope-zero.bin",
+      "raw_hex": "0000",
+      "cid": "01012096a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "envelope-reserved",
+      "kind": "object",
+      "file": "malformed/envelope-reserved.bin",
+      "raw_hex": "ff00",
+      "cid": "010120ea5dbf9596d187e9500f23e9a680109475341cf4e81f7e043f7d97152c10772f",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "count-missing",
+      "kind": "object",
+      "file": "malformed/count-missing.bin",
+      "raw_hex": "01",
+      "cid": "0101204bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "count-truncated",
+      "kind": "object",
+      "file": "malformed/count-truncated.bin",
+      "raw_hex": "0180",
+      "cid": "0101203be90d393f91241448d7dceadad32d91c1c94f307805937b46ed01ea669c17c3",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "count-overlong",
+      "kind": "object",
+      "file": "malformed/count-overlong.bin",
+      "raw_hex": "0180000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0101205f62cecf8905b112f58a49eb25eada1534ea5d3fe5e970db2b43106fd7078361",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "count-overflow",
+      "kind": "object",
+      "file": "malformed/count-overflow.bin",
+      "raw_hex": "01ffffffffffffffffff02",
+      "cid": "010120b9589de9822950db5571fa75ba73fba01960a45286224f2a1ecb9d3fcd2bb370",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "links-truncated",
+      "kind": "object",
+      "file": "malformed/links-truncated.bin",
+      "raw_hex": "0102020201ab",
+      "cid": "0101201d01613af707602a0b6dd86a81c3a4e287621074056ce9299df93406930b0009",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "link-cut-digest",
+      "kind": "object",
+      "file": "malformed/link-cut-digest.bin",
+      "raw_hex": "0101010120aa",
+      "cid": "010120337ad6208c3463ad8211030aa4338828a4723341660d4848558139ffc147ded1",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "link-length",
+      "kind": "object",
+      "file": "malformed/link-length.bin",
+      "raw_hex": "0101010101aa",
+      "cid": "0101209ea97272b2f185f98932308722500a1ca0d9cf78bd89ad78f3db855c7109cc16",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "link-hash-zero",
+      "kind": "object",
+      "file": "malformed/link-hash-zero.bin",
+      "raw_hex": "0101010001aa",
+      "cid": "0101205740b14efe855cec3dfdcb6ad41d22b6de1fb856c7f23154179085323990103d",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "link-version-reserved",
+      "kind": "object",
+      "file": "malformed/link-version-reserved.bin",
+      "raw_hex": "0101ff0201aa",
+      "cid": "0101205953385c6daf8e00d5a67cadeef6c34756d36c80c75184adef17b3cea838c9fd",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "unknown-envelope",
+      "kind": "object",
+      "file": "malformed/unknown-envelope.bin",
+      "raw_hex": "7f",
+      "cid": "010120620bfdaa346b088fb49998d92f19a7eaf6bfc2fb0aee015753966da1028cb731",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "UnknownEnvelopeVersion",
+        "id": "7f"
+      }
+    },
+    {
+      "id": "draft-envelope",
+      "kind": "object",
+      "file": "malformed/draft-envelope.bin",
+      "raw_hex": "81000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0101206c78bf5902654f8c2bcf5349db408cb3bd4140822a76ece2333974784e21874f",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "DraftNotAllowed",
+        "id": "81"
+      }
+    },
+    {
+      "id": "too-many-links",
+      "kind": "object",
+      "file": "malformed/too-many-links.bin",
+      "raw_hex": [
+        "018120",
+        {
+          "prefix": "010120000000000000000000000000000000000000000000000000000000000000",
+          "count": 4097
+        },
+        "0101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed48120",
+        {
+          "prefix": "00010120000000000000000000000000000000000000000000000000000000000000",
+          "count": 4097
+        }
+      ],
+      "cid": "010120efb3cf63748f737fec6b0389ecafa4334e7e45e5314600f5500c4579636d3281",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "BoundsExceeded",
+        "field": "LinkCount",
+        "actual": 4097,
+        "limit": 4096
+      }
+    },
+    {
+      "id": "count-over-limit-before-truncation",
+      "kind": "object",
+      "file": "malformed/count-over-limit-before-truncation.bin",
+      "raw_hex": "018040",
+      "cid": "010120f28d05a24baaa34ce7ce2ff99a29cc335cd91046ee9807a94a7391c573e00a72",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "BoundsExceeded",
+        "field": "LinkCount",
+        "actual": 8192,
+        "limit": 4096
+      }
+    },
+    {
+      "id": "duplicate-links",
+      "kind": "object",
+      "file": "malformed/duplicate-links.bin",
+      "raw_hex": "01020101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c20101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c20101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "01012028cbc3957d46eff5eb23516322516e4ef6c2fa13caa7c446742a3eda3a0390a8",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "UnsortedOrDuplicateLinks",
+        "index": 1,
+        "kind": "Duplicate"
+      }
+    },
+    {
+      "id": "unsorted-links",
+      "kind": "object",
+      "file": "malformed/unsorted-links.bin",
+      "raw_hex": "0102010120e1ecb5150412dd6dc079b3fb1a6e23340c0a508a7e87fbf7c4fc5948928becb20101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c20101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0101203233a234a6bdee2ccc7d044670a44c30b76768eb4331fb69f4f144b80dd71b30",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "UnsortedOrDuplicateLinks",
+        "index": 1,
+        "kind": "Unsorted"
+      }
+    },
+    {
+      "id": "foreign-out-of-order",
+      "kind": "object",
+      "file": "malformed/foreign-out-of-order.bin",
+      "raw_hex": "0102020201ab017fffcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd0101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "010120646ee84445b1d46b5949617b8728dabea58a080b6a58d0d42eab3e78874a1e1e",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "UnsortedOrDuplicateLinks",
+        "index": 1,
+        "kind": "Unsorted"
+      }
+    },
+    {
+      "id": "draft-link-version",
+      "kind": "object",
+      "file": "malformed/draft-link-version.bin",
+      "raw_hex": "01018101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed40101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0101200d3276a99d217db67117aade223f4bbc18458ad1163f7ecc0a4a10cb5f35e8ca",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "DraftNotAllowed",
+        "id": "81"
+      }
+    },
+    {
+      "id": "draft-link-hash",
+      "kind": "object",
+      "file": "malformed/draft-link-hash.bin",
+      "raw_hex": "01010184205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed40101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "010120a9f9bb983fd8129ae79585bc72dbfe4c96019955d73f62037ca00e32876bfdd2",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "DraftNotAllowed",
+        "id": "84"
+      }
+    },
+    {
+      "id": "retired-envelope",
+      "kind": "object",
+      "file": "malformed/retired-envelope.bin",
+      "raw_hex": "f3000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0101203ccba70e1489c2ba5b813f54128b9d90586542debdc8153d7a012c2fa8872997",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "DraftNotAllowed",
+        "id": "f3"
+      }
+    },
+    {
+      "id": "retired-link",
+      "kind": "object",
+      "file": "malformed/retired-link.bin",
+      "raw_hex": "010101f2205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed40101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "010120008a036a9a3eba0c8fd6beec7be8a944b9864f6274f06d7501dc1b7bb2392471",
+      "expected_error": {
+        "step": 2,
+        "fault": "PostCid",
+        "code": "DraftNotAllowed",
+        "id": "f2"
+      }
+    },
+    {
+      "id": "empty-payload",
+      "kind": "object",
+      "file": "malformed/empty-payload.bin",
+      "raw_hex": "0100",
+      "cid": "01012047dc540c94ceb704a23875c11273e16bb0b8a87aed84de911f2133568115f254",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "short-header",
+      "kind": "object",
+      "file": "malformed/short-header.bin",
+      "raw_hex": "0100010100",
+      "cid": "010120f613059cfba2cf127dd8644df2407b0472882b5be6674997c8e0fea11299b20f",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "codec-zero",
+      "kind": "object",
+      "file": "malformed/codec-zero.bin",
+      "raw_hex": "01000001000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "010120972eda0dc977f58a2bd2aa7dae78dd527f6e3e4763ea78ffe5f6b6ba6d5a0585",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "serialization-zero",
+      "kind": "object",
+      "file": "malformed/serialization-zero.bin",
+      "raw_hex": "01000100000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "01012080ca9687f8f83d32ea7ce8cb23e8ed8dcb646385534e888ea9b8b51dd03dc612",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "reserved-encryption",
+      "kind": "object",
+      "file": "malformed/reserved-encryption.bin",
+      "raw_hex": "0100010100ff81df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "01012067126dd6fa0e393b8a60eeaeacadd132c961a9c78a19fd9a4411ce288214917d",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "unknown-codec",
+      "kind": "object",
+      "file": "malformed/unknown-codec.bin",
+      "raw_hex": "01000201000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "010120aa40897b6117ff5f9a28ade7073fc546e83734ecefd1281fb2f3c3d4ad08a895",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "UnsupportedCodec",
+        "stage": "PayloadCodecVersion",
+        "id": "02"
+      }
+    },
+    {
+      "id": "unknown-serialization",
+      "kind": "object",
+      "file": "malformed/unknown-serialization.bin",
+      "raw_hex": "0100017f000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "010120209cfee28e4a52f101c7bc447535d09eb847ac38bf9957fe81d2f679fcda353e",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "UnsupportedCodec",
+        "stage": "Serialization",
+        "id": "7f"
+      }
+    },
+    {
+      "id": "compressed",
+      "kind": "object",
+      "file": "malformed/compressed.bin",
+      "raw_hex": "01000101010081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "010120169ce775c97542cd88bfdda1b47c90c0a4f7bdefa6dabc94e003f9b6ef9b2563",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "UnsupportedCodec",
+        "stage": "Compression",
+        "id": "01"
+      }
+    },
+    {
+      "id": "encrypted",
+      "kind": "object",
+      "file": "malformed/encrypted.bin",
+      "raw_hex": "01000101000181df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0101200df1e84a599ca76b24c885580875154775547ce141a46dfb3895d88016f16e93",
+      "links": [],
+      "keyed": true,
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "UnsupportedCodec",
+        "stage": "Encryption",
+        "id": "01"
+      }
+    },
+    {
+      "id": "draft-codec",
+      "kind": "object",
+      "file": "malformed/draft-codec.bin",
+      "raw_hex": "01008101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "010120f351b2b79d6de7188510436f744d88ef97a488ce4b279c87c42d8a9316256e26",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "DraftNotAllowed",
+        "id": "81"
+      }
+    },
+    {
+      "id": "legacy-serialization",
+      "kind": "object",
+      "file": "malformed/legacy-serialization.bin",
+      "raw_hex": "01000181000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "010120a56cdd8f8ff2468053a16f2e2f46c781c5f9237f6b7154974421a071926b180a",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "DraftNotAllowed",
+        "id": "81"
+      }
+    },
+    {
+      "id": "draft-serialization",
+      "kind": "object",
+      "file": "malformed/draft-serialization.bin",
+      "raw_hex": "01000182000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "010120c531c9c6e4201178f950874b763cc3367bc9cde45141bead12c76c79f76950cd",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "DraftNotAllowed",
+        "id": "82"
+      }
+    },
+    {
+      "id": "draft-compression",
+      "kind": "object",
+      "file": "malformed/draft-compression.bin",
+      "raw_hex": "01000101810081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0101200aa1f0e0bf5370b0db71c822703a9d670da3d76c0aeded58cd0858ff85cb720a",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "DraftNotAllowed",
+        "id": "81"
+      }
+    },
+    {
+      "id": "draft-encryption",
+      "kind": "object",
+      "file": "malformed/draft-encryption.bin",
+      "raw_hex": "01000101008181df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0101208af83f2fa6d7b75648cb9a2a2d316b02e60e4fa3f0afa032727a240006fe29d3",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "DraftNotAllowed",
+        "id": "81"
+      }
+    },
+    {
+      "id": "reserved-codec",
+      "kind": "object",
+      "file": "malformed/reserved-codec.bin",
+      "raw_hex": "0100ff01000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "010120502ad890aaa60b3563c795476ea61d090fe67ddf4c0ba1d68674974179b940e5",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "reserved-serialization",
+      "kind": "object",
+      "file": "malformed/reserved-serialization.bin",
+      "raw_hex": "010001ff000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "01012076bd14f05b55555071949a97006b8dfb2ef567fe641930297d75644f217f2960",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "reserved-compression",
+      "kind": "object",
+      "file": "malformed/reserved-compression.bin",
+      "raw_hex": "01000101ff0081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "010120e8eae2adf41b1bea6e8b328d3bd7e5a555f62ae16b67ed83ef48b87f2c15965d",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "retired-codec",
+      "kind": "object",
+      "file": "malformed/retired-codec.bin",
+      "raw_hex": "0100f401000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0101202e5cee01de1ee123d939c9e50ba3f36e52bf5cceb1b7eca0a14e3de981ca837a",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "DraftNotAllowed",
+        "id": "f4"
+      }
+    },
+    {
+      "id": "retired-serialization",
+      "kind": "object",
+      "file": "malformed/retired-serialization.bin",
+      "raw_hex": "010001f5000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "01012014fbfa778da24bb6eaa81dc1c4b8c398487c64fdbcbd5c5f334db893bc794e0d",
+      "links": [],
+      "expected_error": {
+        "step": 3,
+        "fault": "PostCid",
+        "code": "DraftNotAllowed",
+        "id": "f5"
+      }
+    },
+    {
+      "id": "keyed-reader",
+      "kind": "object",
+      "file": "malformed/keyed-reader.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "links": [],
+      "keyed": true,
+      "expected_error": {
+        "step": 4,
+        "fault": "PostCid",
+        "code": "ReferenceCodecMismatch"
+      }
+    },
+    {
+      "id": "local-budget",
+      "kind": "object",
+      "file": "malformed/local-budget.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017801",
+      "cid": "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "links": [],
+      "output_limit": 18,
+      "expected_error": {
+        "step": 5,
+        "fault": "PostCid",
+        "code": "ResourceLimit",
+        "actual": 19,
+        "limit": 18
+      }
+    },
+    {
+      "id": "truncated-uuid",
+      "kind": "object",
+      "file": "malformed/truncated-uuid.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a",
+      "cid": "0101202afb7bcccffa69d9d690c69ff0ace8fc49d9699b8cc05bffb46b52f6c94277e1",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "invalid-uuid-version",
+      "kind": "object",
+      "file": "malformed/invalid-uuid-version.bin",
+      "raw_hex": "01000101000081df50e3dc285ad980d29836cdb86a6a017801",
+      "cid": "01012071083ca7bc6211e13776ffc9b18ab17d8398930b1bef4ca85886c0d274da2859",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "invalid-uuid-variant",
+      "kind": "object",
+      "file": "malformed/invalid-uuid-variant.bin",
+      "raw_hex": "01000101000081df50e3dc284ad900d29836cdb86a6a017801",
+      "cid": "010120fe345b179bc160555e46ef454843a77f1d607d7aa499fc198f5a55750480bfdd",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "type-empty",
+      "kind": "object",
+      "file": "malformed/type-empty.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a0001",
+      "cid": "010120346c4a8ec8359094f34b363cac644fdd4e1588af23bbeaac83d2e151f75223ae",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "type-too-long",
+      "kind": "object",
+      "file": "malformed/type-too-long.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a41616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616101",
+      "cid": "01012097657187cee27c2205ec75b1e33e642842806c96ab0a90c3c9592f01523ac91a",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "type-overlong-length",
+      "kind": "object",
+      "file": "malformed/type-overlong-length.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a81007801",
+      "cid": "010120789f1ba4d008f503ccf55996dffe3231117ceb95e96614ea128317e15561aad8",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "type-truncated",
+      "kind": "object",
+      "file": "malformed/type-truncated.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a0278",
+      "cid": "01012033bb05988501cc573646c55334561da7b65bf8696769f6d50306fb8af1d78094",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "type-first-digit",
+      "kind": "object",
+      "file": "malformed/type-first-digit.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a013001",
+      "cid": "010120758b1321be83758706727f5a8bb64000ecfd5c68fd30b19639d3ce8cfa7c090d",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "type-invalid",
+      "kind": "object",
+      "file": "malformed/type-invalid.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a015801",
+      "cid": "010120aead9a7c4ef2de5843ea65836ded14bb09b72b049ab25b3de672447b2a8759e2",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "type-non-ascii",
+      "kind": "object",
+      "file": "malformed/type-non-ascii.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a01ff01",
+      "cid": "010120db3ba32e7d0befcf15bbf23a49891be2e19dec09cb77c3c74534532c38fb4d22",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "version-zero",
+      "kind": "object",
+      "file": "malformed/version-zero.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017800",
+      "cid": "01012008c9f2a2e157df7f250e4f7444e44ae4e1b1c9fce41428ec123e740c60e9c1cf",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "version-truncated",
+      "kind": "object",
+      "file": "malformed/version-truncated.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017880",
+      "cid": "0101204f72d23bc6c0fe9b3535940f144fa9d1809a0d319f2a62325f214d1218ebe642",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "version-overlong",
+      "kind": "object",
+      "file": "malformed/version-overlong.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a01788100",
+      "cid": "0101200b3bf74e15c55c034f2edf9fb9ab9be3708a37d55f27faacf0c27f8ec978efcf",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "version-overflow",
+      "kind": "object",
+      "file": "malformed/version-overflow.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a0178ffffffffffffffffff02",
+      "cid": "010120eaa48a01ee45c1337fb083400fe466d92616152e413c56ad758acb467134d47b",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "version-unterminated",
+      "kind": "object",
+      "file": "malformed/version-unterminated.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017880808080808080808080",
+      "cid": "01012058b4244015ae5eb1cbe8bea0a29c023be61006c045c12ad37ba7a4cf0bdfcf5f",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "bad-utf8",
+      "kind": "object",
+      "file": "malformed/bad-utf8.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a01787f02c080",
+      "cid": "010120316161a088e07d3bcf829e1cf4904317088403e28d969fc1162742166aed44fe",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "length-overlong",
+      "kind": "object",
+      "file": "malformed/length-overlong.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a01787f8000",
+      "cid": "01012026a46903a27f07165fd8496f5c051b5ccb83459105be37ef50751730ab4daabd",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "text-truncated",
+      "kind": "object",
+      "file": "malformed/text-truncated.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a01787f0261",
+      "cid": "010120a0257feeba824ab0f5e779a0a9db50bbe424b644b9ec8e83f7d7dc74f8b9be99",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "trailing-field",
+      "kind": "object",
+      "file": "malformed/trailing-field.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a01780100",
+      "cid": "01012025c07038ca324b00200deef804fc2a45175902f91bbdb89714f90d7606f9d9ef",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "reference-count-overlong",
+      "kind": "object",
+      "file": "malformed/reference-count-overlong.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed48000",
+      "cid": "01012086c9b4dd58cc2b9945b8405fb02ab416378f8768d921246bb0092cfbd1c791b7",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "reference-count-impossible",
+      "kind": "object",
+      "file": "malformed/reference-count-impossible.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4ffffffffffffffffff01",
+      "cid": "010120c50b5a3cea6ed69ca2ead73163e19128e90dab53ab1233558df63679d607b34d",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "reference-truncated",
+      "kind": "object",
+      "file": "malformed/reference-truncated.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed40100010120aa",
+      "cid": "0101207a5062dff1c81520c2bf08dfdd6e235a391a005ad71c95a94556929efcb1b791",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "reference-tag",
+      "kind": "object",
+      "file": "malformed/reference-tag.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed401020101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2",
+      "cid": "0101208aa09384540f0d102bbf209e742adebbd5384589db6d4b90e548bb27607dad7d",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "reference-zero-hash",
+      "kind": "object",
+      "file": "malformed/reference-zero-hash.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed40100010001ab",
+      "cid": "010120bc15ec9041078738acefe51765b7b02f0d89fe52cc4a51570477fe77764c0555",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "unsupported-namespace",
+      "kind": "object",
+      "file": "malformed/unsupported-namespace.bin",
+      "raw_hex": "01010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed40101000082df50e3dc284ad980d29836cdb86a6a01788001ff",
+      "cid": "0101200e89820d0664965952c0c09688b2fd0dbb07a2200f67c7a40974fb423f45068c",
+      "links": [
+        "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4"
+      ],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "UnsupportedSchema",
+        "namespace_uuid": "82df50e3dc284ad980d29836cdb86a6a",
+        "type": "x",
+        "version": "128"
+      }
+    },
+    {
+      "id": "unsupported-type",
+      "kind": "object",
+      "file": "malformed/unsupported-type.bin",
+      "raw_hex": "01010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed40101000081df50e3dc284ad980d29836cdb86a6a01798001ff",
+      "cid": "0101207491200ca28b2185bfaee2f620e89d34c5362d7e07c72d4e1676f6c56f892529",
+      "links": [
+        "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4"
+      ],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "UnsupportedSchema",
+        "namespace_uuid": "81df50e3dc284ad980d29836cdb86a6a",
+        "type": "y",
+        "version": "128"
+      }
+    },
+    {
+      "id": "unsupported-version",
+      "kind": "object",
+      "file": "malformed/unsupported-version.bin",
+      "raw_hex": "01010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed40101000081df50e3dc284ad980d29836cdb86a6a01788101ff",
+      "cid": "0101209e8db235cb4fc6849a74d2cf07804834b20c0935fd378f49318791b3665c358d",
+      "links": [
+        "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4"
+      ],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "UnsupportedSchema",
+        "namespace_uuid": "81df50e3dc284ad980d29836cdb86a6a",
+        "type": "x",
+        "version": "129"
+      }
+    },
+    {
+      "id": "keyed-child",
+      "kind": "object",
+      "file": "malformed/keyed-child.bin",
+      "raw_hex": "01010101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c20101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed401010101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c20100",
+      "cid": "0101204b9aa26f8f7be0fe20ec1bc400f769f0a4a51753cc09bff68fac0a37799f5f87",
+      "links": [
+        "0101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2"
+      ],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "KeyInPlaintext"
+      }
+    },
+    {
+      "id": "reference-trailing",
+      "kind": "object",
+      "file": "malformed/reference-trailing.bin",
+      "raw_hex": "01010101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c20101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed401000101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c200",
+      "cid": "010120346411fddb2b384ae699de84398f9a4348b9dbb425754516b16e5a66dd5a974d",
+      "links": [
+        "0101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2"
+      ],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "MalformedEncoding"
+      }
+    },
+    {
+      "id": "draft-reference-cid",
+      "kind": "object",
+      "file": "malformed/draft-reference-cid.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed401008101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2",
+      "cid": "010120599112d8a38da553762c0928c9530585d57d6b2ecdcaac2481d4ed9db6586bed",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "DraftNotAllowed",
+        "id": "81"
+      }
+    },
+    {
+      "id": "draft-reference-hash",
+      "kind": "object",
+      "file": "malformed/draft-reference-hash.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed401000181208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2",
+      "cid": "010120b948a1f0e3f9db99bd698403bf6577dcfb57e6678ab10e07b492a27679f6fb1c",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "DraftNotAllowed",
+        "id": "81"
+      }
+    },
+    {
+      "id": "draft-mention",
+      "kind": "object",
+      "file": "malformed/draft-mention.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017880018181205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed400",
+      "cid": "010120f19007b2b12243b44f92bbaecad2fe034960a0a49cfea6f59de55170cb291e7f",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "DraftNotAllowed",
+        "id": "81"
+      }
+    },
+    {
+      "id": "both-link-differences",
+      "kind": "object",
+      "file": "malformed/both-link-differences.bin",
+      "raw_hex": "01020101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4010120e701dcadc5881d80bcc628afb257565e9c473feb62ce671a9d470a77ae124fe00101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed40300010120e1ecb5150412dd6dc079b3fb1a6e23340c0a508a7e87fbf7c4fc5948928becb2000101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c200010120e1ecb5150412dd6dc079b3fb1a6e23340c0a508a7e87fbf7c4fc5948928becb2",
+      "cid": "01012082f1cc828faf976cd8dc4b1c290c1b50b046cdf2ac23c045aad73fe57a9108b9",
+      "links": [
+        "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+        "010120e701dcadc5881d80bcc628afb257565e9c473feb62ce671a9d470a77ae124fe0"
+      ],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "LinkMismatch",
+        "missing": [
+          "0101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2",
+          "010120e1ecb5150412dd6dc079b3fb1a6e23340c0a508a7e87fbf7c4fc5948928becb2"
+        ],
+        "extra": [
+          "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+          "010120e701dcadc5881d80bcc628afb257565e9c473feb62ce671a9d470a77ae124fe0"
+        ]
+      }
+    },
+    {
+      "id": "omitted-link",
+      "kind": "object",
+      "file": "malformed/omitted-link.bin",
+      "raw_hex": "01000101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed401000101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2",
+      "cid": "0101201e7d8ede2a87384725b47df114578e047f71b6f3ebe3eb87d4a4d9c7c993d279",
+      "links": [],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "LinkMismatch",
+        "missing": [
+          "0101208e55e4c0885719ecfcacb516acd411d4e2904537a8d03c80b9aac1c4ecb101c2"
+        ],
+        "extra": []
+      }
+    },
+    {
+      "id": "mention-as-link",
+      "kind": "object",
+      "file": "malformed/mention-as-link.bin",
+      "raw_hex": "01010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed40101000081df50e3dc284ad980d29836cdb86a6a017880010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed400",
+      "cid": "010120b594aaca7359b20f36daeb1e3e0f9f3f4059a20ac706bace563c08adf49d25eb",
+      "links": [
+        "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4"
+      ],
+      "expected_error": {
+        "step": 6,
+        "fault": "PostCid",
+        "code": "LinkMismatch",
+        "missing": [],
+        "extra": [
+          "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4"
+        ]
+      }
+    }
+  ]
+}

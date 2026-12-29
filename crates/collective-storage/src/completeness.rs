@@ -217,18 +217,6 @@ pub struct LinkGraphReport {
     pub unknown_children: BTreeSet<Cid>,
 }
 
-fn check_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), ObjectError> {
-    let version = cid.version();
-    if !version.is_supported() || (!policy.allows_draft() && version.is_draft()) {
-        return Err(ObjectError::UnsupportedCidVersion { version });
-    }
-    let algorithm = cid.hash_algorithm();
-    if !algorithm.is_supported() || (!policy.allows_draft() && algorithm.is_draft()) {
-        return Err(ObjectError::UnsupportedHashAlgorithm { algorithm });
-    }
-    Ok(())
-}
-
 /// Evaluate local link-graph completeness starting at `root` with an optional
 /// shard `stop_set` under [`ObjectBounds::DRAFT_DEFAULT`] and
 /// [`FormatPolicy::AllowDraft`] (ADR 0003, ADR 0009).
@@ -350,7 +338,7 @@ pub fn inspect_link_graph_with_policy<L: EnvelopeLookup + ?Sized>(
         }
 
         let is_root = cid == *root;
-        if let Err(error) = check_cid_verifiable(&cid, policy) {
+        if let Err(error) = cid.check_verifiable(policy) {
             if is_root {
                 return Err(CompletenessError { at: cid, error });
             }

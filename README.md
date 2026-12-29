@@ -121,8 +121,10 @@ keys in the [macOS Data Protection Keychain](./platform/macos/README.md)
 or an [enrolled KeePassXC vault on Linux](./crates/collective-storage-fs/docs/external/linux.md).
 The [storage trial](./crates/collective-storage-trial/README.md) uses it
 with disposable keys and synthetic data. No preview command uses it.
-Non-loopback TCP, Tor, production disk storage,
-frozen durable stored formats, and filesystem mounts are not yet built. The
+The [public object and history formats](./spec/README.md#check-the-frozen-public-formats)
+are frozen and available in the format library. The preview still uses drafts.
+Non-loopback TCP, Tor, production disk storage, durable filesystem
+editions and filesystem mounts are not yet built. The
 [architecture decision records](./docs/adrs/README.md) track the choices we
 make, the alternatives we consider, and the trade-offs we accept along the way.
 

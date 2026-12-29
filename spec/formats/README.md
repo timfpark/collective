@@ -11,8 +11,8 @@ definitions or serialization library defaults
 
 | Specification | Stability | Scope |
 | --- | --- | --- |
-| [`candidate-public-object-v1.md`](./candidate-public-object-v1.md) | Offline candidate only, no assignments | Public SHA-256 CIDs, envelopes, links, tagged references, identity transformations and namespaced serialization |
-| [`candidate-public-history-v1.md`](./candidate-public-history-v1.md) | Offline candidate only, no assignments | Public commits with bare parent mentions and separate history indexes with required archive links |
+| [`public-object-v1.md`](./public-object-v1.md) | Frozen durable | Public SHA-256 CIDs, envelopes, links, tagged references, identity transformations and namespaced serialization |
+| [`public-history-v1.md`](./public-history-v1.md) | Frozen durable | Public commits with bare parent mentions and separate history indexes with required archive links |
 | [`draft-object-v0.md`](./draft-object-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 1–2 simulation binary/text `Cid`, `ObjectEnvelope`, `PayloadCodecHeader`, `ObjectRef`, draft codec stages, and six-step pipeline |
 | [`draft-entity-v0.md`](./draft-entity-v0.md) | Unstable / non-durable draft (`0x82` serialization) | Namespaced application entity prefix, exact version selection and child reference checks |
 | [`draft-namespaced-library-v0.md`](./draft-namespaced-library-v0.md) | Simulation only (`0x82` serialization) | Library `collection`, `book` and `page` v1, repeated references and non-required mentions |
@@ -32,7 +32,20 @@ definitions or serialization library defaults
 | [`draft-shard-v0.md`](./draft-shard-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 2 simulation host-layer `ShardDescriptor`, `ShardId`, domain-separated canonical paged Merkle manifest pages, traversal bounds, and fault attribution |
 | [`draft-recovery-v0.md`](./draft-recovery-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | External recovery records, manifest-ordered shard frames and systematic Reed-Solomon fragments |
 
-## Status
+## Durable registry
+
+[Public object v1](./public-object-v1.md#profile-selection) assigns `0x01`
+independently to CID version, SHA-256, envelope version, payload codec
+version and namespaced serialization. Compression and encryption are
+both `none` (`0x00`). The [durable core](./public-history-v1.md#exact-bytes)
+uses UUIDv4 `3d0aa317-31d6-4593-8a6e-55780bbe254b` for `commit` v1 and
+`history-index` v1. No filesystem schema is assigned here.
+
+Keep these versions and [vectors](../vectors/README.md) unchanged for
+existing citations. Retired test identifiers `0xf1..=0xf5` and the test
+core UUID are not aliases. [Qualify new versions separately](../../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers).
+
+## Draft status
 
 `draft-object-v0`, `draft-entity-v0`, `draft-namespaced-library-v0`,
 `draft-file-v0`, `draft-file-cutoffs-v0`,
@@ -50,4 +63,3 @@ The library fixtures, experimental inline cutoffs, file indexes, ordered
 and prefix directory pages, namespaced history, access envelopes, DAG
 nodes and policies are not part of that preview.
 Durable readers reject all draft identifiers.
-No frozen durable specifications are published yet.

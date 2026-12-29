@@ -17,13 +17,16 @@ use core::fmt;
 
 use crate::access::ObjectRef;
 use crate::error::{CodecStage, ObjectError, UnsupportedCodecReason};
-use crate::id::{FormatPolicy, RESERVED_ZERO, is_draft_id, is_durable_id};
+use crate::id::{FormatPolicy, RESERVED_MAX, RESERVED_ZERO, is_draft_id, is_durable_id};
 
 /// Version identifier for the payload codec header itself (ADR 0009).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PayloadCodecVersion(u8);
 
 impl PayloadCodecVersion {
+    /// Frozen four-octet public codec header.
+    pub const V1: Self = Self(0x01);
+
     /// Unstable Stage 1 simulation payload codec header version (draft namespace).
     pub const DRAFT_V1: Self = Self(0x81);
 
@@ -54,13 +57,14 @@ impl PayloadCodecVersion {
     /// Returns `true` if this build recognizes this payload codec header version.
     #[must_use]
     pub const fn is_supported(self) -> bool {
-        matches!(self, Self::DRAFT_V1)
+        matches!(self, Self::V1 | Self::DRAFT_V1)
     }
 }
 
 impl fmt::Debug for PayloadCodecVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            Self::V1 => f.write_str("PayloadCodecVersion::V1"),
             Self::DRAFT_V1 => f.write_str("PayloadCodecVersion::DRAFT_V1"),
             Self(raw) => write!(f, "PayloadCodecVersion(0x{raw:02x})"),
         }
@@ -72,6 +76,9 @@ impl fmt::Debug for PayloadCodecVersion {
 pub struct SerializationCodec(u8);
 
 impl SerializationCodec {
+    /// Frozen public namespaced entity serialization.
+    pub const NAMESPACED_V1: Self = Self(0x01);
+
     /// Draft namespaced entity serialization (ADR 0016), shared across applications.
     pub const DRAFT_NAMESPACED_V1: Self = Self(0x82);
 
@@ -102,13 +109,21 @@ impl SerializationCodec {
     /// Returns `true` if this build supports this serialization algorithm.
     #[must_use]
     pub const fn is_supported(self) -> bool {
-        matches!(self, Self::DRAFT_NAMESPACED_V1)
+        matches!(self, Self::NAMESPACED_V1 | Self::DRAFT_NAMESPACED_V1)
+    }
+
+    pub(crate) const fn for_policy(policy: FormatPolicy) -> Self {
+        match policy {
+            FormatPolicy::DurableOnly => Self::NAMESPACED_V1,
+            FormatPolicy::AllowDraft => Self::DRAFT_NAMESPACED_V1,
+        }
     }
 }
 
 impl fmt::Debug for SerializationCodec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            Self::NAMESPACED_V1 => f.write_str("SerializationCodec::NAMESPACED_V1"),
             Self::DRAFT_NAMESPACED_V1 => f.write_str("SerializationCodec::DRAFT_NAMESPACED_V1"),
             Self(raw) => write!(f, "SerializationCodec(0x{raw:02x})"),
         }
@@ -259,6 +274,14 @@ pub struct PayloadCodecHeader {
 }
 
 impl PayloadCodecHeader {
+    /// The only header in public-object-v1. Neither stage transforms the bytes.
+    pub const PUBLIC_V1: Self = Self::from_raw_parts(
+        PayloadCodecVersion::V1,
+        SerializationCodec::NAMESPACED_V1,
+        CompressionCodec::NONE,
+        EncryptionCodec::NONE,
+    );
+
     /// Fixed canonical byte length of a v1 payload codec header:
     /// `[version, serialization, compression, encryption]`.
     pub const WIRE_LEN: usize = 4;
@@ -395,8 +418,7 @@ impl PayloadCodecHeader {
     ///
     /// # Errors
     ///
-    /// - [`ObjectError::MalformedEncoding`] if `version` or required `serialization`
-    ///   uses the reserved `0x00` sentinel.
+    /// - [`ObjectError::MalformedEncoding`] for reserved identifiers.
     /// - [`ObjectError::UnsupportedCodec`] naming the exact failing stage and reason.
     pub fn validate(&self, policy: FormatPolicy) -> Result<(), ObjectError> {
         self.validate_for_serialization(self.serialization, policy)
@@ -408,74 +430,33 @@ impl PayloadCodecHeader {
         expected: SerializationCodec,
         policy: FormatPolicy,
     ) -> Result<(), ObjectError> {
-        if self.version.as_u8() == RESERVED_ZERO {
-            return Err(ObjectError::MalformedEncoding {
-                detail: "payload codec version 0x00 is reserved",
-            });
-        }
-        if !self.version.is_supported() {
-            return Err(ObjectError::UnsupportedCodec {
-                stage: CodecStage::PayloadCodecVersion,
-                id: self.version.as_u8(),
-                reason: UnsupportedCodecReason::Unknown,
-            });
-        }
-        if !policy.allows_draft() && self.version.is_draft() {
-            return Err(ObjectError::UnsupportedCodec {
-                stage: CodecStage::PayloadCodecVersion,
-                id: self.version.as_u8(),
-                reason: UnsupportedCodecReason::DraftNotAllowed,
-            });
-        }
-
-        if self.serialization.as_u8() == RESERVED_ZERO {
-            return Err(ObjectError::MalformedEncoding {
-                detail: "serialization codec identifier 0x00 is reserved",
-            });
-        }
-        if self.serialization != expected || !self.serialization.is_supported() {
-            return Err(ObjectError::UnsupportedCodec {
-                stage: CodecStage::Serialization,
-                id: self.serialization.as_u8(),
-                reason: UnsupportedCodecReason::Unknown,
-            });
-        }
-        if !policy.allows_draft() && self.serialization.is_draft() {
-            return Err(ObjectError::UnsupportedCodec {
-                stage: CodecStage::Serialization,
-                id: self.serialization.as_u8(),
-                reason: UnsupportedCodecReason::DraftNotAllowed,
-            });
-        }
-
-        if !self.compression.is_supported() {
-            return Err(ObjectError::UnsupportedCodec {
-                stage: CodecStage::Compression,
-                id: self.compression.as_u8(),
-                reason: UnsupportedCodecReason::Unknown,
-            });
-        }
-        if !policy.allows_draft() && self.compression.is_draft() {
-            return Err(ObjectError::UnsupportedCodec {
-                stage: CodecStage::Compression,
-                id: self.compression.as_u8(),
-                reason: UnsupportedCodecReason::DraftNotAllowed,
-            });
-        }
-
-        if !self.encryption.is_supported() {
-            return Err(ObjectError::UnsupportedCodec {
-                stage: CodecStage::Encryption,
-                id: self.encryption.as_u8(),
-                reason: UnsupportedCodecReason::Unknown,
-            });
-        }
-        if !policy.allows_draft() && self.encryption.is_draft() {
-            return Err(ObjectError::UnsupportedCodec {
-                stage: CodecStage::Encryption,
-                id: self.encryption.as_u8(),
-                reason: UnsupportedCodecReason::DraftNotAllowed,
-            });
+        let supported = [
+            self.version.is_supported(),
+            self.serialization == expected && self.serialization.is_supported(),
+            self.compression.is_supported(),
+            self.encryption.is_supported(),
+        ];
+        let stages = [
+            CodecStage::PayloadCodecVersion,
+            CodecStage::Serialization,
+            CodecStage::Compression,
+            CodecStage::Encryption,
+        ];
+        for ((stage, id), known) in stages.into_iter().zip(self.to_bytes()).zip(supported) {
+            let optional = matches!(stage, CodecStage::Compression | CodecStage::Encryption);
+            if (id == RESERVED_ZERO && !optional) || id == RESERVED_MAX {
+                return Err(ObjectError::MalformedEncoding {
+                    detail: "reserved payload codec identifier",
+                });
+            }
+            let reason = if !policy.allows_draft() && is_draft_id(id) {
+                UnsupportedCodecReason::DraftNotAllowed
+            } else if !known || (policy.allows_draft() && is_durable_id(id)) {
+                UnsupportedCodecReason::Unknown
+            } else {
+                continue;
+            };
+            return Err(ObjectError::UnsupportedCodec { stage, id, reason });
         }
 
         Ok(())

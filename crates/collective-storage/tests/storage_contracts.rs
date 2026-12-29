@@ -1195,8 +1195,8 @@ fn link_graph_completeness_skips_unverifiable_children_and_traverses_siblings() 
     .unwrap();
     let cid_v2_child = Cid::from_parts(
         CidVersion::from_u8(0x02),
-        HashAlgorithm::from_u8(0x01),
-        &[0xB2; 20],
+        HashAlgorithm::SHA256,
+        &[0xB2; 32],
     )
     .unwrap();
 

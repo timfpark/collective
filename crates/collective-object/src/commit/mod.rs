@@ -1,6 +1,6 @@
 //! Pure `#![no_std]` + `alloc` ADR 0013 immutable history layer:
 //! schema-agnostic [`Commit`], [`CommitParentRef`], [`CommitAuthor`], and
-//! opt-in blind archival [`HistoryIndex`] types, canonical draft wire codecs,
+//! opt-in blind archival [`HistoryIndex`] types, canonical wire codecs,
 //! and pure link/codec/signature validators.
 //!
 //! Governs the pure contract half of ADR 0013 (without wall-clock reads,
@@ -20,8 +20,8 @@
 //!   binds a canonical domain-separated transcript verified through an explicit
 //!   caller-supplied callback.
 //!
-//! Both entities use ADR 0016 schema prefixes. Neither draft is allowed
-//! under [`crate::FormatPolicy::DurableOnly`].
+//! Both entities use ADR 0016 schema prefixes. [`crate::FormatPolicy::DurableOnly`]
+//! selects the public v1 schemas: no keys, timestamps, authors or signatures.
 
 mod format;
 pub mod wire;
@@ -39,7 +39,10 @@ use crate::codec::PayloadCodecHeader;
 use crate::envelope::{ObjectEnvelope, canonicalize_links};
 use crate::error::{BoundKind, ObjectError};
 
-pub use format::{COMMIT_V1, HISTORY_INDEX_V1, HeadTarget, decode_head_target_object};
+pub use format::{
+    COMMIT_V1, HISTORY_INDEX_V1, HeadTarget, PUBLIC_COMMIT_V1, PUBLIC_HISTORY_INDEX_V1,
+    decode_head_target_object,
+};
 pub use wire::{
     COMMIT_AUTHOR_TAG_ADVISORY_LABEL, COMMIT_AUTHOR_TAG_NONE, COMMIT_AUTHOR_TAG_SIGNED,
     COMMIT_PARENT_REF_TAG_BARE, COMMIT_PARENT_REF_TAG_KEYED, COMMITTED_AT_ABSENT,
@@ -74,6 +77,16 @@ pub struct CommitBounds {
 }
 
 impl CommitBounds {
+    /// Frozen public-history-v1 ceilings. Author fields are absent.
+    pub const PUBLIC_V1: Self = Self {
+        max_commit_parents: 16,
+        max_commit_message_bytes: 4_096,
+        max_author_label_bytes: 0,
+        max_author_public_key_bytes: 0,
+        max_author_signature_bytes: 0,
+        max_history_index_entries: 1_024,
+    };
+
     /// Minimum permissible `max_commit_parents` per ADR 0013 so multi-parent
     /// merges and bounded staged conflict merges are always expressible.
     pub const MIN_COMMIT_PARENTS_LIMIT: usize = 2;

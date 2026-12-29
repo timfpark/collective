@@ -12,7 +12,7 @@ use core::fmt;
 use crate::access::ObjectRef;
 use crate::cid::Cid;
 use crate::error::{BoundKind, LinkOrderViolation, ObjectBounds, ObjectError};
-use crate::id::{FormatPolicy, is_draft_id, is_durable_id};
+use crate::id::{FormatPolicy, RESERVED_MAX, RESERVED_ZERO, is_draft_id, is_durable_id};
 
 /// Encoded byte length of the `envelope_version` prefix field (`u8`).
 pub const ENVELOPE_VERSION_LEN: usize = 1;
@@ -27,6 +27,9 @@ pub const MIN_LINK_COUNT_FRAMING_LEN: usize = 1;
 pub struct EnvelopeVersion(u8);
 
 impl EnvelopeVersion {
+    /// Frozen public-object-v1 envelope.
+    pub const V1: Self = Self(0x01);
+
     /// Unstable Stage 1 simulation envelope version (draft namespace `0x80..=0xFE`).
     ///
     /// Rejected by durable readers and never promoted in place to a durable ID.
@@ -59,13 +62,14 @@ impl EnvelopeVersion {
     /// Returns `true` if this build understands how to parse links for this version.
     #[must_use]
     pub const fn is_supported(self) -> bool {
-        matches!(self, Self::DRAFT_V1)
+        matches!(self, Self::V1 | Self::DRAFT_V1)
     }
 }
 
 impl fmt::Debug for EnvelopeVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            Self::V1 => f.write_str("EnvelopeVersion::V1"),
             Self::DRAFT_V1 => f.write_str("EnvelopeVersion::DRAFT_V1"),
             Self(raw) => write!(f, "EnvelopeVersion(0x{raw:02x})"),
         }
@@ -83,21 +87,29 @@ impl fmt::Debug for EnvelopeVersion {
 /// Returns [`ObjectError::UnsortedOrDuplicateLinks`] at the first violating index.
 pub fn validate_canonical_links(links: &[Cid]) -> Result<(), ObjectError> {
     for (index, window) in links.windows(2).enumerate() {
-        let pair_index = index + 1;
-        match window[0].cmp(&window[1]) {
-            Ordering::Less => {}
-            Ordering::Equal => {
-                return Err(ObjectError::UnsortedOrDuplicateLinks {
-                    index: pair_index,
-                    kind: LinkOrderViolation::Duplicate,
-                });
-            }
-            Ordering::Greater => {
-                return Err(ObjectError::UnsortedOrDuplicateLinks {
-                    index: pair_index,
-                    kind: LinkOrderViolation::Unsorted,
-                });
-            }
+        validate_next_link(&window[0], &window[1], index + 1)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_next_link(prev: &Cid, next: &Cid, index: usize) -> Result<(), ObjectError> {
+    let kind = match prev.cmp(next) {
+        Ordering::Less => return Ok(()),
+        Ordering::Equal => LinkOrderViolation::Duplicate,
+        Ordering::Greater => LinkOrderViolation::Unsorted,
+    };
+    Err(ObjectError::UnsortedOrDuplicateLinks { index, kind })
+}
+
+pub(crate) fn check_link_ids(
+    links: &[Cid],
+    bounds: &ObjectBounds,
+    policy: FormatPolicy,
+) -> Result<(), ObjectError> {
+    bounds.link_count(links.len() as u64, policy)?;
+    if policy == FormatPolicy::DurableOnly {
+        for link in links {
+            link.validate_public_reference()?;
         }
     }
     Ok(())
@@ -139,6 +151,20 @@ pub struct ObjectEnvelope {
 }
 
 impl ObjectEnvelope {
+    // The wire reader checks version, bounds, CID policy and adjacent pairs
+    // as it consumes them, before copying the opaque remainder.
+    pub(crate) fn from_parsed_parts(
+        version: EnvelopeVersion,
+        links: Vec<Cid>,
+        payload_section: Vec<u8>,
+    ) -> Self {
+        Self {
+            version,
+            links,
+            payload_section,
+        }
+    }
+
     /// Constructs and validates an [`ObjectEnvelope`] under [`FormatPolicy::AllowDraft`].
     ///
     /// Checks `version` first so unfamiliar envelope versions always yield
@@ -312,7 +338,13 @@ impl ObjectEnvelope {
         &self,
         required_cids: impl IntoIterator<Item = &'a Cid>,
     ) -> Result<(), ObjectError> {
-        verify_required_links(&self.links, required_cids)
+        let required: BTreeSet<_> = required_cids.into_iter().collect();
+        if self.version == EnvelopeVersion::V1 {
+            for cid in &required {
+                cid.validate_public_reference()?;
+            }
+        }
+        compare_links(&self.links, required)
     }
 
     /// Cross-checks that `self.links()` matches the bare CIDs of all required
@@ -325,15 +357,18 @@ impl ObjectEnvelope {
         &self,
         required_refs: impl IntoIterator<Item = &'a ObjectRef>,
     ) -> Result<(), ObjectError> {
-        self.verify_required_links(required_refs.into_iter().map(ObjectRef::cid))
+        let mut required = BTreeSet::new();
+        for reference in required_refs {
+            if self.version == EnvelopeVersion::V1 {
+                reference.validate_public()?;
+            }
+            required.insert(reference.cid());
+        }
+        compare_links(&self.links, required)
     }
 }
 
-pub(crate) fn verify_required_links<'a>(
-    links: &[Cid],
-    required_cids: impl IntoIterator<Item = &'a Cid>,
-) -> Result<(), ObjectError> {
-    let required: BTreeSet<&Cid> = required_cids.into_iter().collect();
+fn compare_links(links: &[Cid], required: BTreeSet<&Cid>) -> Result<(), ObjectError> {
     let visible: BTreeSet<&Cid> = links.iter().collect();
 
     let missing: Vec<Cid> = required
@@ -369,19 +404,17 @@ fn validate_envelope_parts_with_policy(
     policy: FormatPolicy,
 ) -> Result<(), ObjectError> {
     validate_envelope_version(version, policy)?;
-    if links.len() > bounds.max_links {
-        return Err(ObjectError::BoundsExceeded {
-            kind: BoundKind::LinkCount,
-            actual: links.len(),
-            limit: bounds.max_links,
-        });
+    check_link_ids(links, bounds, policy)?;
+    let min_encoded = if policy == FormatPolicy::DurableOnly {
+        crate::wire::envelope_parts_encoded_len(links, payload_section.len())
+    } else {
+        min_encoded_len_for_parts(links, payload_section)
     }
-    let min_encoded =
-        min_encoded_len_for_parts(links, payload_section).ok_or(ObjectError::BoundsExceeded {
-            kind: BoundKind::RawObjectBytes,
-            actual: usize::MAX,
-            limit: bounds.max_raw_object_bytes,
-        })?;
+    .ok_or(ObjectError::BoundsExceeded {
+        kind: BoundKind::RawObjectBytes,
+        actual: usize::MAX,
+        limit: bounds.max_raw_object_bytes,
+    })?;
     let effective_len = match encoded_len {
         Some(len) if len < min_encoded => {
             return Err(ObjectError::MalformedEncoding {
@@ -391,21 +424,22 @@ fn validate_envelope_parts_with_policy(
         Some(len) => len,
         None => min_encoded,
     };
-    if effective_len > bounds.max_raw_object_bytes {
-        return Err(ObjectError::BoundsExceeded {
-            kind: BoundKind::RawObjectBytes,
-            actual: effective_len,
-            limit: bounds.max_raw_object_bytes,
-        });
-    }
+    bounds.check_encoded_size(effective_len, policy)?;
     validate_canonical_links(links)
 }
 
-fn validate_envelope_version(
+pub(crate) fn validate_envelope_version(
     version: EnvelopeVersion,
     policy: FormatPolicy,
 ) -> Result<(), ObjectError> {
-    if !version.is_supported() || (!policy.allows_draft() && version.is_draft()) {
+    if policy == FormatPolicy::DurableOnly
+        && matches!(version.as_u8(), RESERVED_ZERO | RESERVED_MAX)
+    {
+        return Err(ObjectError::MalformedEncoding {
+            detail: "reserved envelope version",
+        });
+    }
+    if !version.is_supported() || version.is_draft() != policy.allows_draft() {
         return Err(ObjectError::UnknownEnvelopeVersion { version });
     }
     Ok(())

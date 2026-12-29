@@ -347,18 +347,6 @@ impl GcSweepPlan {
     }
 }
 
-fn check_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), ObjectError> {
-    let version = cid.version();
-    if !version.is_supported() || (!policy.allows_draft() && version.is_draft()) {
-        return Err(ObjectError::UnsupportedCidVersion { version });
-    }
-    let algorithm = cid.hash_algorithm();
-    if !algorithm.is_supported() || (!policy.allows_draft() && algorithm.is_draft()) {
-        return Err(ObjectError::UnsupportedHashAlgorithm { algorithm });
-    }
-    Ok(())
-}
-
 enum CachedEnvelope {
     Links(Vec<Cid>),
     Absent,
@@ -588,7 +576,7 @@ impl GcSweepPlanner {
                 continue;
             }
 
-            if let Err(source) = check_cid_verifiable(&cid, self.policy) {
+            if let Err(source) = cid.check_verifiable(self.policy) {
                 self.record_unverifiable(cid, source);
                 continue;
             }

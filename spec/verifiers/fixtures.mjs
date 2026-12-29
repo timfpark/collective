@@ -9,7 +9,7 @@ export function loadSuite(format, bounds) {
   const dir = join(import.meta.dirname, "../vectors", format);
   const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
   assert.equal(manifest.format, format);
-  assert.equal(manifest.status, "candidate-only");
+  assert.equal(manifest.status, "frozen");
   assert.equal(manifest.bindings, "bindings.json");
   assert.equal(manifest.table_version, 1);
   assert.deepEqual(manifest.bounds, bounds);

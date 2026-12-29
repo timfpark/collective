@@ -18,6 +18,14 @@ const PEER: &str = "&peer=";
 const MAX_LINK_BYTES: usize = 256;
 const MAX_ALIAS_BYTES: usize = 32;
 
+pub(crate) fn is_preview_cid(root: &Cid) -> bool {
+    root.version() == CidVersion::DRAFT_V1
+        && matches!(
+            root.hash_algorithm(),
+            HashAlgorithm::DRAFT_SHA256 | HashAlgorithm::DRAFT_SHA512
+        )
+}
+
 /// No rejected input, including possible credentials, survives in an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkError {
@@ -41,12 +49,7 @@ impl PublicLink {
             return Err(LinkError::Invalid);
         }
         // Cid also preserves unknown identifiers for blind traversal.
-        if root.version() != CidVersion::DRAFT_V1
-            || !matches!(
-                root.hash_algorithm(),
-                HashAlgorithm::DRAFT_SHA256 | HashAlgorithm::DRAFT_SHA512
-            )
-        {
+        if !is_preview_cid(&root) {
             return Err(LinkError::UnsupportedCid);
         }
         Ok(Self {

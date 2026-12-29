@@ -120,7 +120,7 @@ fn cid_unknown_version_and_hash_algorithm_are_unverifiable_but_parseable_in_link
     assert!(!err.is_peer_fault());
 
     let unknown_ver = CidVersion::from_u8(0x02);
-    let future_ver_cid = Cid::from_parts(unknown_ver, HashAlgorithm::from_u8(0x01), &[0xCD; 20])
+    let future_ver_cid = Cid::from_parts(unknown_ver, HashAlgorithm::SHA256, &[0xCD; 32])
         .expect("unknown CID version must remain parseable for forward-compatible links");
     let err = future_ver_cid
         .verify_raw_bytes(b"any bytes")

@@ -5,7 +5,7 @@
 use collective_object::Cid;
 
 use super::{Binding, Error, Owner, Rejection, Reply, Role, STORE_BYTES, Sessions};
-use crate::link::{PublicLink, safe_alias};
+use crate::link::{PublicLink, is_preview_cid, safe_alias};
 
 impl<F> Sessions<F> {
     pub(super) async fn status(&self) -> Reply {
@@ -67,12 +67,7 @@ impl Reading {
             .ok()
             .and_then(|text| text.split_once('/'))
             .ok_or(Error::Unknown)?;
-        if !safe_alias(alias)
-            || !root.version().is_supported()
-            || !root.hash_algorithm().is_supported()
-            || used > limit
-            || limit != STORE_BYTES
-        {
+        if !safe_alias(alias) || !is_preview_cid(&root) || used > limit || limit != STORE_BYTES {
             return Err(Error::Unknown);
         }
         Ok((

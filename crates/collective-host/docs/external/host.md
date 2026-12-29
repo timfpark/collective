@@ -7,6 +7,10 @@ transport. `start` runs configured background work; `shutdown` cancels it.
 
 ## Save or publish
 
+Host authoring and batch publication remain draft-only. Selecting
+`DurableOnly` for verification does not enable durable writes, even for
+objects already encoded by the [format library](../../../collective-object/README.md).
+
 - [`encode_object`](../../src/host/publish.rs) takes sorted, unique child
   CIDs and opaque payload bytes without writing. `write_object` and
   `write_objects` save locally and flush before returning. On failure,

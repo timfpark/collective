@@ -556,11 +556,11 @@ impl std::error::Error for EditionCoverageError {
 
 pub(crate) fn check_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), ShardError> {
     let version = cid.version();
-    if !version.is_supported() || (!policy.allows_draft() && version.is_draft()) {
+    if !version.is_supported_with_policy(policy) {
         return Err(ShardError::UnsupportedCidVersion { version });
     }
     let algorithm = cid.hash_algorithm();
-    if !algorithm.is_supported() || (!policy.allows_draft() && algorithm.is_draft()) {
+    if !algorithm.is_supported_with_policy(policy) {
         return Err(ShardError::UnsupportedHashAlgorithm { algorithm });
     }
     Ok(())

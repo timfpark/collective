@@ -1,6 +1,5 @@
 //! Explicit canonical binary wire codecs, signing transcript encoder, and
-//! six-step helpers for `draft-namespaced-commit-v0`
-//! and `draft-namespaced-history-index-v0` (ADRs 0009, 0013 and 0016).
+//! six-step helpers for `public-history-v1` and the separate namespaced drafts.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -8,14 +7,16 @@ use alloc::vec::Vec;
 use zeroize::Zeroize;
 
 use crate::access::{ObjectKey, ObjectRef};
-use crate::cid::{Cid, CidVersion, MIN_CID_WIRE_LEN};
+use crate::cid::{Cid, MIN_CID_WIRE_LEN};
 use crate::codec::CompressionCodec;
+use crate::commit::format::PublicHistory;
 use crate::commit::{
     COMMIT_V1, Commit, CommitAuthor, CommitBounds, CommitParentRef, HISTORY_INDEX_V1, HistoryIndex,
-    verify_commit_codec, verify_commit_links, verify_history_index_codec,
-    verify_history_index_links,
+    PUBLIC_COMMIT_V1, PUBLIC_HISTORY_INDEX_V1, verify_commit_codec, verify_commit_links,
+    verify_history_index_codec, verify_history_index_links,
 };
-use crate::error::{BoundKind, ObjectBounds, ObjectError};
+use crate::entity::Schema;
+use crate::error::{BoundKind, ObjectBounds, ObjectError, check_bound};
 use crate::id::FormatPolicy;
 use crate::pipeline::{
     DecodedObject, EncodedObject, WriteEncryption, decode_object, decompress_stage, encode_object,
@@ -23,7 +24,8 @@ use crate::pipeline::{
 };
 use crate::wire::{
     append_keyless_ref, decode_keyless_ref, decode_object_ref_prefix, decode_payload_codec_header,
-    decode_uvarint, encode_object_ref_into, encode_uvarint, uvarint_encoded_len,
+    decode_public_ref_prefix, decode_uvarint, encode_object_ref_into, encode_uvarint,
+    uvarint_encoded_len,
 };
 
 /// Canonical wire tag for [`CommitParentRef::Bare`] (zero key bytes follow).
@@ -163,8 +165,8 @@ pub fn decode_commit_parent_ref(bytes: &[u8]) -> Result<CommitParentRef, ObjectE
     Ok(reference)
 }
 
-fn append_commit_fields_before_author(commit: &Commit, out: &mut Vec<u8>) {
-    COMMIT_V1.encode_prefix(out).expect("valid commit schema");
+fn append_commit_fields_before_author(commit: &Commit, schema: Schema<'_>, out: &mut Vec<u8>) {
+    schema.encode_prefix(out).expect("valid commit schema");
     encode_object_ref_into(commit.data_root(), out);
 
     encode_uvarint(commit.parents().len() as u64, out);
@@ -204,18 +206,22 @@ pub fn commit_author_signing_transcript(
     let domain = NAMESPACED_COMMIT_AUTHOR_SIGNING_DOMAIN;
     let mut out = Vec::with_capacity(domain.len() + 64 + commit.message().len() + public_key.len());
     out.extend_from_slice(domain);
-    append_commit_fields_before_author(commit, &mut out);
+    append_commit_fields_before_author(commit, COMMIT_V1, &mut out);
     encode_uvarint(public_key.len() as u64, &mut out);
     out.extend_from_slice(public_key);
     Ok(out)
 }
 
-/// Encode the canonical [`Commit`] entity. Use
-/// [`encode_commit_object`] to enforce the outer encryption and link rules.
+/// Encode the draft [`Commit`] entity only. Use [`encode_commit_object`]
+/// to select public v1 and enforce the outer codec and link rules.
 #[must_use]
 pub fn encode_commit(commit: &Commit) -> Vec<u8> {
+    encode_commit_entity(commit, COMMIT_V1)
+}
+
+fn encode_commit_entity(commit: &Commit, schema: Schema<'_>) -> Vec<u8> {
     let mut out = Vec::new();
-    append_commit_fields_before_author(commit, &mut out);
+    append_commit_fields_before_author(commit, schema, &mut out);
 
     match commit.author() {
         None => out.push(COMMIT_AUTHOR_TAG_NONE),
@@ -262,6 +268,10 @@ pub fn decode_commit(
     commit_bounds: &CommitBounds,
     policy: FormatPolicy,
 ) -> Result<Commit, ObjectError> {
+    if policy == FormatPolicy::DurableOnly {
+        return PublicHistory::decode(cid, bytes, None, object_bounds, commit_bounds)?
+            .into_commit();
+    }
     commit_bounds.validate()?;
     if bytes.len() > object_bounds.max_decompressed_bytes {
         return Err(ObjectError::BoundsExceeded {
@@ -270,34 +280,41 @@ pub fn decode_commit(
             limit: object_bounds.max_decompressed_bytes,
         });
     }
-    if !policy.allows_draft() {
-        return Err(ObjectError::MalformedEncoding {
-            detail: "draft Commit entity rejected under durable format policy",
-        });
-    }
-
-    decode_commit_fields(COMMIT_V1.fields(cid, bytes)?, commit_bounds)
+    decode_commit_fields(COMMIT_V1.fields(cid, bytes)?, commit_bounds, policy)
 }
 
 pub(super) fn decode_commit_fields(
     fields: &[u8],
     commit_bounds: &CommitBounds,
+    policy: FormatPolicy,
 ) -> Result<Commit, ObjectError> {
-    let (data_root, rest) = decode_object_ref_prefix(fields)?;
+    let (data_root, rest) = match policy {
+        FormatPolicy::DurableOnly => decode_public_ref_prefix(fields)?,
+        FormatPolicy::AllowDraft => decode_object_ref_prefix(fields)?,
+    };
 
     let (parent_count_u64, mut remaining) = decode_uvarint(rest)?;
-    if parent_count_u64 > commit_bounds.max_commit_parents as u64 {
-        return Err(ObjectError::BoundsExceeded {
-            kind: BoundKind::CommitParents,
-            actual: usize::try_from(parent_count_u64).unwrap_or(usize::MAX),
-            limit: commit_bounds.max_commit_parents,
+    let parent_count = check_bound(
+        parent_count_u64,
+        BoundKind::CommitParents,
+        commit_bounds.max_commit_parents,
+        CommitBounds::PUBLIC_V1.max_commit_parents,
+        policy,
+    )?;
+    if parent_count > remaining.len() / MIN_COMMIT_PARENT_REF_LEN {
+        return Err(ObjectError::MalformedEncoding {
+            detail: "truncated commit parents",
         });
     }
-    let parent_count = parent_count_u64 as usize;
-    let safe_parent_cap = parent_count.min(remaining.len() / MIN_COMMIT_PARENT_REF_LEN);
-    let mut parents = Vec::with_capacity(safe_parent_cap);
+    let mut parents = Vec::with_capacity(parent_count);
     for _ in 0..parent_count {
-        let (parent, after_parent) = decode_commit_parent_ref_prefix(remaining)?;
+        let (parent, after_parent) = match policy {
+            FormatPolicy::DurableOnly => {
+                let (parent, tail) = decode_public_ref_prefix(remaining)?;
+                (CommitParentRef::bare(parent.into_cid()), tail)
+            }
+            FormatPolicy::AllowDraft => decode_commit_parent_ref_prefix(remaining)?,
+        };
         parents.push(parent);
         remaining = after_parent;
     }
@@ -309,7 +326,7 @@ pub(super) fn decode_commit_fields(
         })?;
     let (committed_at, remaining) = match ts_flag {
         COMMITTED_AT_ABSENT => (None, remaining),
-        COMMITTED_AT_PRESENT => {
+        COMMITTED_AT_PRESENT if policy.allows_draft() => {
             if remaining.len() < 8 {
                 return Err(ObjectError::MalformedEncoding {
                     detail: "truncated Commit committed_at timestamp",
@@ -328,14 +345,13 @@ pub(super) fn decode_commit_fields(
     };
 
     let (message_len_u64, remaining) = decode_uvarint(remaining)?;
-    if message_len_u64 > commit_bounds.max_commit_message_bytes as u64 {
-        return Err(ObjectError::BoundsExceeded {
-            kind: BoundKind::CommitMessageBytes,
-            actual: usize::try_from(message_len_u64).unwrap_or(usize::MAX),
-            limit: commit_bounds.max_commit_message_bytes,
-        });
-    }
-    let message_len = message_len_u64 as usize;
+    let message_len = check_bound(
+        message_len_u64,
+        BoundKind::CommitMessageBytes,
+        commit_bounds.max_commit_message_bytes,
+        CommitBounds::PUBLIC_V1.max_commit_message_bytes,
+        policy,
+    )?;
     if remaining.len() < message_len {
         return Err(ObjectError::MalformedEncoding {
             detail: "Commit message length extends past end of input",
@@ -357,7 +373,7 @@ pub(super) fn decode_commit_fields(
             })?;
     let (author, remaining) = match author_tag {
         COMMIT_AUTHOR_TAG_NONE => (None, remaining),
-        COMMIT_AUTHOR_TAG_ADVISORY_LABEL => {
+        COMMIT_AUTHOR_TAG_ADVISORY_LABEL if policy.allows_draft() => {
             let (label_len_u64, after_len) = decode_uvarint(remaining)?;
             if label_len_u64 == 0 {
                 return Err(ObjectError::MalformedEncoding {
@@ -387,7 +403,7 @@ pub(super) fn decode_commit_fields(
                 &after_len[label_len..],
             )
         }
-        COMMIT_AUTHOR_TAG_SIGNED => {
+        COMMIT_AUTHOR_TAG_SIGNED if policy.allows_draft() => {
             let (pk_len_u64, after_pk_len) = decode_uvarint(remaining)?;
             if pk_len_u64 == 0 {
                 return Err(ObjectError::MalformedEncoding {
@@ -465,6 +481,8 @@ pub(super) fn decode_commit_fields(
 /// host-visible `links` equal strictly `[commit.data_root().cid()]` — never
 /// `parents` (ADR 0003, ADR 0013).
 ///
+/// Public v1 requires an absent timestamp and author, a public data root
+/// and bare parents. It never drops metadata to make a draft fit.
 /// Hard-rejects unencrypted (`WriteEncryption::None`) commits carrying
 /// [`ObjectRef::Keyed`] `data_root` or any [`CommitParentRef::Keyed`] parent
 /// with [`ObjectError::KeyInPlaintext`]. Encrypted commits should default to
@@ -482,19 +500,32 @@ pub fn encode_commit_object(
     commit_bounds: &CommitBounds,
     policy: FormatPolicy,
 ) -> Result<EncodedObject, ObjectError> {
-    commit_bounds.validate()?;
+    let schema = match policy {
+        FormatPolicy::DurableOnly => {
+            commit.data_root().cid().check_public_identifiers()?;
+            if commit.has_keyed_refs() {
+                return Err(ObjectError::KeyInPlaintext);
+            }
+            if commit.committed_at().is_some() || commit.author().is_some() {
+                return Err(ObjectError::MalformedEncoding {
+                    detail: "public commit time and author must be absent",
+                });
+            }
+            commit.validate(&CommitBounds::PUBLIC_V1)?;
+            for parent in commit.parents() {
+                parent.cid().check_public_identifiers()?;
+            }
+            PUBLIC_COMMIT_V1
+        }
+        FormatPolicy::AllowDraft => COMMIT_V1,
+    };
     commit.validate(commit_bounds)?;
-    if !policy.allows_draft() {
-        return Err(ObjectError::UnsupportedCidVersion {
-            version: CidVersion::DRAFT_V1,
-        });
-    }
     if matches!(encryption, WriteEncryption::None) && commit.has_keyed_refs() {
         return Err(ObjectError::KeyInPlaintext);
     }
 
     let links = commit.required_links();
-    let mut entity_bytes = encode_commit(commit);
+    let mut entity_bytes = encode_commit_entity(commit, schema);
     let result = encode_object(
         &links,
         &entity_bytes,
@@ -533,6 +564,17 @@ pub fn decode_commit_object(
     policy: FormatPolicy,
 ) -> Result<(DecodedObject, Commit), ObjectError> {
     let decoded = decode_object(expected_cid, raw_bytes, key, object_bounds, policy)?;
+    if policy == FormatPolicy::DurableOnly {
+        let commit = PublicHistory::decode(
+            expected_cid,
+            decoded.entity_bytes(),
+            Some(decoded.envelope()),
+            object_bounds,
+            commit_bounds,
+        )?
+        .into_commit()?;
+        return Ok((decoded, commit));
+    }
     let commit = decode_commit(
         expected_cid,
         decoded.entity_bytes(),
@@ -594,12 +636,16 @@ pub fn decode_commit_object_for_parent_ref(
     )
 }
 
-/// Encode the canonical [`HistoryIndex`] entity. Namespaced
-/// pages carry a public reference tag for every required child.
+/// Encode the draft [`HistoryIndex`] entity only. Use
+/// [`encode_history_index_object`] for public v1.
 #[must_use]
 pub fn encode_history_index(index: &HistoryIndex) -> Vec<u8> {
+    encode_history_entity(index, HISTORY_INDEX_V1)
+}
+
+fn encode_history_entity(index: &HistoryIndex, schema: Schema<'_>) -> Vec<u8> {
     let mut out = Vec::new();
-    HISTORY_INDEX_V1
+    schema
         .encode_prefix(&mut out)
         .expect("valid history-index schema");
 
@@ -640,6 +686,9 @@ pub fn decode_history_index(
     commit_bounds: &CommitBounds,
     policy: FormatPolicy,
 ) -> Result<HistoryIndex, ObjectError> {
+    if policy == FormatPolicy::DurableOnly {
+        return PublicHistory::decode(cid, bytes, None, object_bounds, commit_bounds)?.into_index();
+    }
     commit_bounds.validate()?;
     if bytes.len() > object_bounds.max_decompressed_bytes {
         return Err(ObjectError::BoundsExceeded {
@@ -648,38 +697,38 @@ pub fn decode_history_index(
             limit: object_bounds.max_decompressed_bytes,
         });
     }
-    if !policy.allows_draft() {
-        return Err(ObjectError::MalformedEncoding {
-            detail: "draft HistoryIndex entity rejected under durable format policy",
-        });
-    }
-
     let fields = HISTORY_INDEX_V1.fields(cid, bytes)?;
+    decode_history_index_fields(fields, object_bounds, commit_bounds, policy)
+}
+
+pub(super) fn decode_history_index_fields(
+    fields: &[u8],
+    object_bounds: &ObjectBounds,
+    commit_bounds: &CommitBounds,
+    policy: FormatPolicy,
+) -> Result<HistoryIndex, ObjectError> {
     let (entry_count_u64, mut remaining) = decode_uvarint(fields)?;
     if entry_count_u64 == 0 {
         return Err(ObjectError::MalformedEncoding {
             detail: "HistoryIndex must contain at least one entry",
         });
     }
-    if entry_count_u64 > commit_bounds.max_history_index_entries as u64 {
-        return Err(ObjectError::BoundsExceeded {
-            kind: BoundKind::HistoryIndexEntries,
-            actual: usize::try_from(entry_count_u64).unwrap_or(usize::MAX),
-            limit: commit_bounds.max_history_index_entries,
+    let entry_count = check_bound(
+        entry_count_u64,
+        BoundKind::HistoryIndexEntries,
+        commit_bounds.max_history_index_entries,
+        CommitBounds::PUBLIC_V1.max_history_index_entries,
+        policy,
+    )?;
+    object_bounds.link_count(entry_count_u64, policy)?;
+    if entry_count > remaining.len() / (1 + MIN_CID_WIRE_LEN) {
+        return Err(ObjectError::MalformedEncoding {
+            detail: "truncated history entries",
         });
     }
-    if entry_count_u64 > object_bounds.max_links as u64 {
-        return Err(ObjectError::BoundsExceeded {
-            kind: BoundKind::LinkCount,
-            actual: usize::try_from(entry_count_u64).unwrap_or(usize::MAX),
-            limit: object_bounds.max_links,
-        });
-    }
-    let entry_count = entry_count_u64 as usize;
-    let safe_entry_cap = entry_count.min(remaining.len() / (1 + MIN_CID_WIRE_LEN));
-    let mut entries = Vec::with_capacity(safe_entry_cap);
+    let mut entries = Vec::with_capacity(entry_count);
     for _ in 0..entry_count {
-        let (cid, after_cid) = decode_keyless_ref(remaining)?;
+        let (cid, after_cid) = decode_index_ref(remaining, policy)?;
         entries.push(cid);
         remaining = after_cid;
     }
@@ -700,14 +749,8 @@ pub fn decode_history_index(
                     actual: usize::MAX,
                     limit: object_bounds.max_links,
                 })?;
-            if total_links > object_bounds.max_links {
-                return Err(ObjectError::BoundsExceeded {
-                    kind: BoundKind::LinkCount,
-                    actual: total_links,
-                    limit: object_bounds.max_links,
-                });
-            }
-            let (prev_cid, after_prev) = decode_keyless_ref(remaining)?;
+            object_bounds.link_count(total_links as u64, policy)?;
+            let (prev_cid, after_prev) = decode_index_ref(remaining, policy)?;
             (Some(prev_cid), after_prev)
         }
         _ => {
@@ -726,6 +769,16 @@ pub fn decode_history_index(
     HistoryIndex::new(entries, prev_index, commit_bounds)
 }
 
+fn decode_index_ref(bytes: &[u8], policy: FormatPolicy) -> Result<(Cid, &[u8]), ObjectError> {
+    match policy {
+        FormatPolicy::AllowDraft => decode_keyless_ref(bytes),
+        FormatPolicy::DurableOnly => {
+            let (reference, tail) = decode_public_ref_prefix(bytes)?;
+            Ok((reference.into_cid(), tail))
+        }
+    }
+}
+
 /// Encodes a [`HistoryIndex`] as an unencrypted (`encryption = none`) stored
 /// [`EncodedObject`] whose visible `links` equal
 /// `canonical_sort(entries ∪ prev_index)` (ADR 0013).
@@ -740,10 +793,19 @@ pub fn encode_history_index_object(
     commit_bounds: &CommitBounds,
     policy: FormatPolicy,
 ) -> Result<EncodedObject, ObjectError> {
-    commit_bounds.validate()?;
+    let schema = match policy {
+        FormatPolicy::DurableOnly => {
+            index.validate(&CommitBounds::PUBLIC_V1)?;
+            for cid in index.entries().iter().chain(index.prev_index()) {
+                cid.check_public_identifiers()?;
+            }
+            PUBLIC_HISTORY_INDEX_V1
+        }
+        FormatPolicy::AllowDraft => HISTORY_INDEX_V1,
+    };
     index.validate(commit_bounds)?;
     let links = index.required_links();
-    let entity_bytes = encode_history_index(index);
+    let entity_bytes = encode_history_entity(index, schema);
     encode_object(
         &links,
         &entity_bytes,
@@ -776,6 +838,18 @@ pub fn decode_history_index_object(
     commit_bounds: &CommitBounds,
     policy: FormatPolicy,
 ) -> Result<(DecodedObject, HistoryIndex), ObjectError> {
+    if policy == FormatPolicy::DurableOnly {
+        let decoded = decode_object(expected_cid, raw_bytes, None, object_bounds, policy)?;
+        let index = PublicHistory::decode(
+            expected_cid,
+            decoded.entity_bytes(),
+            Some(decoded.envelope()),
+            object_bounds,
+            commit_bounds,
+        )?
+        .into_index()?;
+        return Ok((decoded, index));
+    }
     let envelope = verify_and_decode_envelope(expected_cid, raw_bytes, object_bounds, policy)?;
     let (header, payload) = decode_payload_codec_header(envelope.payload_section())?;
     header.validate(policy)?;

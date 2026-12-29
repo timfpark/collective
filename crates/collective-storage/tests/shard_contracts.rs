@@ -1311,8 +1311,8 @@ fn unsupported_cids_unfamiliar_envelope_version_and_opaque_payload_codecs() {
     .unwrap();
     let cid_foreign_ver = Cid::from_parts(
         CidVersion::from_u8(0x02),
-        HashAlgorithm::from_u8(0x01),
-        &[0xC2; 20],
+        HashAlgorithm::SHA256,
+        &[0xC2; 32],
     )
     .unwrap();
     let cid_foreign_stop = Cid::from_parts(
