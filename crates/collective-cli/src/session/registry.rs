@@ -95,7 +95,7 @@ impl Owner {
 pub(super) enum Selection {
     Output(Vec<u8>),
     Open(Option<(Attachment, Owner)>),
-    Prepared(control::Prepared),
+    Prepared(control::Prepared, Option<Vec<u8>>),
     Share(share::Pending),
     Own(Server, Owner, Vec<u8>),
 }
@@ -160,10 +160,15 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
 
     let (owner, input) = match operation {
         Operation::Start(owner, input) => (*owner, input.to_vec()),
-        Operation::Join(link) => (
-            Owner::Standalone(Role::Reader),
-            link.to_string().into_bytes(),
-        ),
+        Operation::Join(link) => {
+            if !status.host && status.readers.occupied() {
+                return Err(Error::ReaderPrompt);
+            }
+            (
+                Owner::Standalone(Role::Reader),
+                link.to_string().into_bytes(),
+            )
+        }
         Operation::Serve(path) => {
             if status.share != 0 {
                 return Err(Rejection::Conflict.into());
@@ -183,7 +188,7 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
             return Ok(Selection::Open(Some((client, Owner::Host))));
         }
         Operation::Reader(action) => {
-            if status.reader != 1 {
+            if status.readers.joined.is_empty() {
                 return Err(Rejection::NotJoined.into());
             }
             let owner = if status.host {
@@ -219,13 +224,19 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
     {
         let client = Attachment::connect(&root.join(Owner::Host.directory())).await?;
         drop(gate);
-        return Ok(Selection::Prepared(
-            client.prepare(role as u8, &input).await?,
-        ));
+        let mut client = client.prepare(role as u8, &input).await?;
+        let proposal = if role == Role::Reader {
+            let proposal = client.proposal().await??;
+            reader::check(&reader::parse_link(&input)?, &proposal)?;
+            Some(proposal)
+        } else {
+            None
+        };
+        return Ok(Selection::Prepared(client, proposal));
     }
     let conflict = match owner {
-        Owner::Host => status.host || status.reader != 0 || status.share != 0,
-        Owner::Standalone(Role::Reader) => status.reader != 0,
+        Owner::Host => status.host || status.readers.occupied() || status.share != 0,
+        Owner::Standalone(Role::Reader) => status.readers.occupied(),
         Owner::Standalone(Role::Share) => status.share != 0,
     };
     if conflict {
@@ -258,6 +269,9 @@ async fn leave(dir: &Path, status: &Status, action: &Action) -> Result<Selection
     let (owner, share) = match (status.host, reply.as_deref()) {
         (true, Ok([share @ 0..=2])) if control::occupied(dir)? => {
             ("Foreground host still running.", *share)
+        }
+        (false, Ok([0])) if control::occupied(dir)? => {
+            ("Standalone reader still running.", status.share)
         }
         (false, Ok([])) if !control::occupied(dir)? => ("Standalone join ended.", status.share),
         (_, Err(Rejection::NotJoined)) => return Err(Rejection::NotJoined.into()),

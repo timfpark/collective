@@ -13,8 +13,8 @@ use tokio::net::UnixStream;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use super::{
-    Attachment, MAX_BODY, Rejection, Reply, Request, Response, decode, read_frame, rejection,
-    write_body, write_frame,
+    Attachment, Delivery, MAX_BODY, Rejection, Reply, Request, Response, decode, deliver,
+    read_frame, rejection, write_body, write_frame,
 };
 
 pub(super) const OPEN: u8 = 3;
@@ -27,6 +27,7 @@ pub(crate) struct FileRead {
     pub root: Cid,
     pub network: bool,
     pub bytes: Reply,
+    pub delivery: Option<Delivery>,
 }
 
 impl Attachment {
@@ -58,13 +59,13 @@ pub(super) async fn exchange(
 
 async fn send(stream: &mut UnixStream, response: Response) -> io::Result<()> {
     let mut receipt = Vec::new();
-    let result = match response {
+    let (result, delivery) = match response {
         Response::File(read) => {
             receipt.push(u8::from(read.network));
             receipt.extend_from_slice(read.root.as_canonical_bytes());
-            read.bytes
+            (read.bytes, read.delivery)
         }
-        Response::Reply(Err(reason)) => Err(reason),
+        Response::Reply(Err(reason)) => (Err(reason), None),
         _ => return Err(ErrorKind::InvalidData.into()),
     };
     let (tag, bytes) = match result {
@@ -72,9 +73,12 @@ async fn send(stream: &mut UnixStream, response: Response) -> io::Result<()> {
         Ok(_) => return Err(ErrorKind::InvalidData.into()),
         Err(reason) => (reason as u8, Vec::new()),
     };
-    stream.write_u32(bytes.len() as u32).await?;
-    stream.write_all(&bytes).await?;
-    write_frame(stream, tag, &receipt).await
+    deliver(delivery, async {
+        stream.write_u32(bytes.len() as u32).await?;
+        stream.write_all(&bytes).await?;
+        write_frame(stream, tag, &receipt).await
+    })
+    .await
 }
 
 async fn receive(stream: &mut UnixStream) -> io::Result<Result<FileRead, Rejection>> {
@@ -103,5 +107,6 @@ async fn receive(stream: &mut UnixStream) -> io::Result<Result<FileRead, Rejecti
         root,
         network: *network != 0,
         bytes,
+        delivery: None,
     }))
 }

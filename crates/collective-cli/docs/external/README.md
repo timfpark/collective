@@ -128,7 +128,7 @@ mkdir "$HOME/collective-preview" &&
 - `version`, `-V`, `--version`: print the executable name and version.
 - `host` (Linux and macOS): keep a host running in this terminal.
 - `join <public-link>` (Linux and macOS): verify the root directory and
-  keep one temporary reader.
+  keep a temporary reader.
 - `ls <alias[/path]>` (Linux and macOS): list a directory in a joined snapshot.
 - `open <public-link> <path>` (Linux and macOS): read once without joining.
 - `open <alias>/<path>` (Linux and macOS): read from a joined snapshot.
@@ -180,13 +180,17 @@ Joining cannot approve it. For an active share, compare the root on the
 confirmed snapshot is available to others, even if you joined a different
 one under the same name.
 
-The reader's evictable RAM cache shows bytes used and its 16 MiB limit,
-**not** the size of a share or a promise of offline access. This preview
+`status` lists active readers by name. Each reader's count includes the
+objects it used that are still in memory. These counts can overlap: if
+two readers use the same object, the **shared 16 MiB cache** counts it
+only once. A read can evict another reader's data, even its root. The
+name still works, but the reader may need its peer again. The cache
+excludes one-shot reads and the separately confirmed share. This preview
 keeps no offline copies, donates 0 B and makes no announcements.
 
 | Action | What ends |
 | --- | --- |
-| `collective leave town` or `leave town` at `reader>` | Cancel reads and discard the reader's name, peer hints and cache. End standalone `join`, not a host or share. End of input at the prompt also leaves. |
+| `collective leave town` or `leave town` at `reader>` | Cancel that reader's reads. Discard its name, peer hint and any cached objects no other reader uses. The last leave ends standalone `join`, not a host or share. |
 | `collective unserve` from a shell | Close the public listener and connections and discard the snapshot. The reader can still use cached files. |
 | Ctrl-C, termination (`SIGTERM`), terminal loss (`SIGHUP`) or owner exit | End just that standalone session, or **both roles** if this is the foreground host. Interruption exits `130`. Closing a client tab does not stop a host. |
 | `collective stop` | End this account's host or all its standalone sessions. Wait for work to end and connections to close. Already stopped is a successful no-op. |
@@ -272,9 +276,13 @@ only the root. No files, subdirectories or peer addresses are saved to disk.
 
 - **Without a host**, `join` stays at `reader>`. Type `help` to see the
   [reader commands](#reader-commands) or go straight to the suggested file.
+  To add another snapshot, type `join <link>` at that same prompt without
+  shell quotes. A second shell can list, read, check status and leave, but
+  can't add a join to this prompt.
 - **With a host**, `join` returns to your shell. The host keeps the
   reader until `collective leave town` or host exit. Closing the calling
-  tab does not end it.
+  tab does not end it. Run `collective join '<link>'` again for each
+  additional snapshot.
 
 For a root that lists `page-07.txt`, look for `Try: open town/page-07.txt`
 at the prompt or `Try: collective open town/page-07.txt` in the shell.
@@ -285,8 +293,17 @@ share.
 
 `town` is a temporary local name, not a path. Names start with an ASCII
 letter or digit and allow only those characters, `-` and `_` (32 characters
-maximum). Device names such as `CON` are invalid. A second join, even
-with a different name, fails without replacing the reader (exit `1`).
+maximum). Device names such as `CON` are invalid. Use the exact spelling
+shown by `join`. For a different root with a name already taken, even
+with different capitalization, expect `town-2`, `town-3` and so on.
+The stem may get shorter to fit. `Already joined` means the same root
+is open. Its name and peer stay unchanged. Leave and rejoin to change peers.
+
+The account has eight slots, including joins and leaves in progress.
+One join can verify its root at a time and two joined reads can run
+together across all names. `Busy` means try again later. For
+`Reader limit reached`, leave a snapshot first. Both exit `1` without
+replacing another reader.
 
 Use exactly one address: `127.0.0.1` or `[::1]` with a decimal port from
 `1` to `65535` and no leading zeros. Keep the fields in the order shown,
@@ -309,13 +326,17 @@ examples use `town` as the snapshot's local name (alias).
 | Command | Examples and results |
 | --- | --- |
 | `help` | Show commands and examples for the current reader. |
+| `join <link>` | Paste another public link here. Use the name printed by `join`. |
 | `ls [path]` | `ls` or `ls town` lists the root. `ls archive` or `ls town/archive` lists a directory. |
 | `open <path>` | `open page-07.txt` or `open town/page-07.txt` reads the same file. |
 | `status` | Check cache use and what this account is sharing. |
-| `leave <alias>` | `leave town` or Ctrl-D closes the reader and discards its cache, not a separate share. |
+| `leave <alias>` | `leave town` closes that reader. Ctrl-D closes all readers at this prompt, not a separate share. |
 
-The prompt isn't a shell. For links, output redirection or other commands,
-use `collective` in a shell. Include the alias for joined reads there.
+**After adding another snapshot**, `ls` lists the joined names. Include
+the name for every path, for example `ls town` or `open town/page-07.txt`.
+Keep using names even after leaving one reader. The prompt never picks
+a replacement for a reader you left. For output redirection or other
+commands, use `collective` in a shell.
 
 A missing or extra argument shows how to use that command. An unknown
 command points to `help`. Both show exit `2` and leave the prompt open.
@@ -325,8 +346,9 @@ changing the reader, cache or share.
 ## List a joined directory
 
 Listing a directory doesn't change where the next path starts.
-Only at `reader>` can you omit the alias for `ls` and `open`. With
-`town` joined, a path starting with `town/` already includes the alias.
+Only at the initial `reader>` prompt, before adding a second snapshot,
+can you omit the alias for `ls` and `open`. With `town` joined, a path
+starting with `town/` already includes the alias.
 `ls township` looks for a child named `township`. Use `ls town/town`
 for a child named `town`. A failed lookup never tries a different path.
 Leaving still takes the alias: `leave town`.
@@ -375,8 +397,8 @@ process or through an existing foreground host. Its temporary cache and
 connection are discarded even on failure or interruption. Any joined
 reader stays separate.
 
-If you already joined `town`, type `open history/page-07.txt` or
-`open town/history/page-07.txt` at `reader>`. From another shell under
+If you already joined `town`, type `open town/history/page-07.txt`
+at `reader>`. From another shell under
 the same account, use the full name:
 
 ```sh

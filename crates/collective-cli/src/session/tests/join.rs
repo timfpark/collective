@@ -262,7 +262,8 @@ async fn standalone_prompt_and_shell_dispatch_on_the_same_verified_reader() {
             assert!(status.contains(field), "{status}");
         }
         assert!(!status.contains("page-07"));
-        dir.conflict(&join(&root, "Town", peer));
+        let (out, error) = dir.spawn(&join(&root, "Town", peer)).finish(1);
+        assert!(out.is_empty() && error.contains("join <link>") && error.contains("reader>"));
         dir.listing("ls town", ROOT_NAMES, LOCAL);
         let (_, failure) = dir.spawn("open town/no.txt").finish(3);
         let input = reader.0.as_mut().unwrap().stdin.as_mut().unwrap();
@@ -275,7 +276,7 @@ async fn standalone_prompt_and_shell_dispatch_on_the_same_verified_reader() {
             .unwrap();
         let (out, log) = reader.finish(0);
         assert_eq!(out, format!("{status}1890\n"));
-        assert!(log.contains("Left town.") && log.contains("hints and cache discarded"));
+        assert!(log.contains("Left town.") && log.contains("hints and cache claims discarded"));
         assert!(
             log.contains(&format!("{} (exit 3)", failure.trim())),
             "{log}"
@@ -379,17 +380,18 @@ async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_read
         let again = join(&root, "town", peer);
         dir.spawn(&format!("{again}&net=tor")).finish(2);
         dir.spawn_with_policy(&again, true).finish(2);
-        dir.conflict(&join(&Cid::from_draft_sha256(b"replacement"), "town", peer));
-        dir.conflict(&join(&root, "other", peer));
+        let (out, notice) = dir.spawn(&join(&root, "other", peer)).finish(0);
+        assert!(out.is_empty() && notice.contains(&format!("Already joined town at {root}")));
+        assert_eq!(dir.ok("status"), cold);
         assert!(dir.spawn("ls other").finish(1).1.contains("Not joined"));
         dir.listing("ls town", ROOT_NAMES, LOCAL);
         assert_eq!(dir.spawn("open town/page-07.txt").finish(0).0, "1890\n");
         let status = dir.ok("status");
-        assert!(status.contains("Reader: joined (cache never served)"));
+        assert!(status.contains(ONE_READER) && status.contains("never served"));
         assert!(status.contains("Serving: 1 snapshot (separately confirmed on this account)"));
         dir.ok("leave town");
         let status = dir.ok("status");
-        assert!(status.contains("Reader: none") && status.contains("Serving: 1 snapshot"));
+        assert!(status.contains(NO_READERS) && status.contains("Serving: 1 snapshot"));
         assert!(!status.contains("town") && !status.contains(&root.to_text()));
         dir.spawn(&again).finish(0);
         assert_eq!(dir.ok("status"), cold);
@@ -673,7 +675,7 @@ async fn eof_interrupt_and_stop_close_an_idle_prompt_without_another_line() {
             if end != "stop" {
                 assert!(!share.exited());
                 let status = dir.ok("status");
-                assert!(status.contains("Reader: none") && status.contains("Serving: 1 snapshot"));
+                assert!(status.contains(NO_READERS) && status.contains("Serving: 1 snapshot"));
             }
         }
         share.finish(0);
@@ -711,11 +713,14 @@ async fn reject_the_whole_link_and_both_processes_privacy_policy_before_dialing(
             }
             if attached {
                 let client = Attachment::connect(&dir.0.join("a/host")).await.unwrap();
-                let staged = client
+                let mut staged = client
                     .prepare(Role::Reader as u8, input.as_bytes())
                     .await
                     .unwrap();
-                assert_eq!(staged.commit().await.unwrap(), Err(Rejection::InvalidLink));
+                assert_eq!(
+                    staged.proposal().await.unwrap(),
+                    Err(Rejection::InvalidLink)
+                );
                 let client = Attachment::connect(&dir.0.join("a/host")).await.unwrap();
                 assert!(matches!(
                     client
@@ -743,7 +748,7 @@ async fn reject_the_whole_link_and_both_processes_privacy_policy_before_dialing(
                     .unwrap(),
                 Err(Rejection::InvalidPath)
             ));
-            assert!(dir.ok("status").contains("Reader: none"));
+            assert!(dir.ok("status").contains(NO_READERS));
             dir.ok("stop");
             host.finish(0);
         } else {
@@ -765,7 +770,7 @@ async fn reject_the_whole_link_and_both_processes_privacy_policy_before_dialing(
             .1
             .contains("Tor-only")
     );
-    assert!(dir.ok("status").contains("Reader: none"));
+    assert!(dir.ok("status").contains(NO_READERS));
     dir.ok("stop");
     host.finish(0);
     listener.set_nonblocking(true).unwrap();

@@ -217,7 +217,7 @@ fn only_the_confirmed_capture_is_readable_until_withdrawal_in_either_mode() {
             owner.after_link(0);
         }
         let status = dir.ok("status");
-        assert!(status.contains("Reader: joined") && status.contains("Peer listener: none"));
+        assert!(status.contains(ONE_READER) && status.contains("Peer listener: none"));
         assert!(status.contains(&format!("Joined town at {}", link.root())));
         assert!(!status.contains("Snapshot:") && !status.contains(&link.peer().to_string()));
         let (listed, notice) = dir.spawn("ls town").finish(0);
@@ -262,7 +262,7 @@ fn only_the_confirmed_capture_is_readable_until_withdrawal_in_either_mode() {
         } else {
             next.signal(Signal::INT);
             next.after_link(130);
-            assert!(dir.ok("status").contains("Reader: joined"));
+            assert!(dir.ok("status").contains(ONE_READER));
             dir.ok("stop");
             reader.unwrap().finish(0);
         }
@@ -294,7 +294,7 @@ fn leaving_the_same_snapshot_keeps_the_confirmed_share_fetchable() {
             Some(publisher)
         };
         let serving = dir.ok("status");
-        assert!(serving.contains("Reader: none") && serving.contains("Serving: 1 snapshot"));
+        assert!(serving.contains(NO_READERS) && serving.contains("Serving: 1 snapshot"));
         assert!(serving.contains(&format!("Snapshot: town at {}", link.root())));
         assert!(serving.contains(&link.peer().to_string()));
         assert!(serving.contains("0 B used /"));
@@ -322,7 +322,16 @@ fn leaving_the_same_snapshot_keeps_the_confirmed_share_fetchable() {
         assert_ne!(cold, warm);
         assert!(warm.contains(&format!("{total} B used / {STORE_BYTES} B limit")));
         assert!(warm.contains("Offline copies: none | Donated: 0 B | Announcing: no"));
-        dir.conflict(&format!("join {link}"));
+        if attached {
+            assert!(
+                dir.spawn(&format!("join {link}"))
+                    .finish(0)
+                    .1
+                    .contains("Already joined town")
+            );
+        } else {
+            dir.conflict(&format!("join {link}"));
+        }
         assert!(dir.spawn("leave other").finish(1).1.contains("Not joined"));
         assert_eq!(dir.ok("status"), warm);
 

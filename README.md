@@ -136,13 +136,14 @@ using one public link.
 with anyone on this machine, and `collective unserve` withdraws it.
 `collective open <link> <path>` reads one verified file from a public snapshot
 on this machine. For repeated browsing and reads, `collective join <link>`
-verifies the snapshot's root directory over loopback and keeps a reader in
-memory at a `reader>` prompt (`help`, `ls`, `open <path>`) or in an explicitly
-started foreground `collective host` (`collective ls <alias>`,
-`collective open <alias>/<path>`), listing directories without fetching their
-files. `join` and `serve` stay in the foreground unless you already started
-`collective host`. `collective status` shows who owns each session and what
-others can fetch. `collective leave <alias>` closes just the reader, even if
+verifies the snapshot's root directory over loopback. Keep up to eight
+readers in memory at one `reader>` prompt or in an explicitly started
+foreground `collective host`. Use `collective ls <alias>` to list a
+directory without fetching its files and `collective open <alias>/<path>`
+to read from that snapshot. `join` and `serve` stay in the foreground
+unless you already started `collective host`. `collective status` shows
+who owns each session and what others can fetch.
+`collective leave <alias>` closes just that reader, even if
 you are sharing the same snapshot. Ctrl-C ends what that terminal owns;
 `collective stop` ends all sessions for your account. Reading donates no
 space and serves nothing.

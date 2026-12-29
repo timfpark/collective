@@ -78,12 +78,24 @@ impl PublicLink {
             .iter()
             .any(|name| name.eq_ignore_ascii_case(&alias))
         {
-            let suffix = format!("-{next}");
-            let keep = self.name.len().min(MAX_ALIAS_BYTES - suffix.len());
-            alias = format!("{}{suffix}", &self.name[..keep]);
+            alias = self.numbered_alias(next);
             next += 1;
         }
         alias
+    }
+
+    fn numbered_alias(&self, number: usize) -> String {
+        let suffix = format!("-{number}");
+        let keep = self.name.len().min(MAX_ALIAS_BYTES - suffix.len());
+        format!("{}{suffix}", &self.name[..keep])
+    }
+
+    /// A 32-byte name ending in `-2`..=`-slots` collides with one numbered
+    /// suffix, so `slots` distinct slots can reach `slots + 1`.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn allows_alias(&self, alias: &str, slots: usize) -> bool {
+        alias == self.name
+            || (2..=slots.saturating_add(1)).any(|number| alias == self.numbered_alias(number))
     }
 }
 

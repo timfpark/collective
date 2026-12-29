@@ -52,6 +52,31 @@ fn collisions_change_only_the_local_suggestion() {
 }
 
 #[test]
+fn full_length_numbered_label_reaches_slots_plus_one_across_eight_slots() {
+    let root = Cid::from_draft_sha256(b"numbered");
+    let stem = "a".repeat(MAX_ALIAS_BYTES - 2);
+    for ending in [2, 8] {
+        let name = format!("{stem}-{ending}");
+        let link = PublicLink::new(root.clone(), &name, PEER.parse().unwrap()).unwrap();
+        let mut occupied = Vec::new();
+        for _ in 0..8 {
+            let refs: Vec<_> = occupied.iter().map(String::as_str).collect();
+            let alias = link.available_alias(&refs);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            assert!(link.allows_alias(&alias, 8));
+            occupied.push(alias);
+        }
+        assert_eq!(occupied.first().unwrap(), &name);
+        assert_eq!(occupied.last().unwrap(), &format!("{stem}-9"));
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            assert!(!link.allows_alias(&format!("{}-10", &stem[..MAX_ALIAS_BYTES - 3]), 8));
+            assert!(!link.allows_alias("other", 8));
+        }
+    }
+}
+
+#[test]
 fn unsafe_aliases_are_neither_published_nor_accepted() {
     let root = Cid::from_draft_sha256(b"town");
     let peer = PEER.parse().unwrap();

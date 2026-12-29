@@ -439,10 +439,12 @@ fn check_reader(status: &str, root: &Cid, used: usize, join: &Running) {
     assert!((1..=CACHE_LIMIT).contains(&used));
     for field in [
         "Owner: Standalone reader",
-        "Reader: joined (cache never served)",
+        "Readers: 1 joined, 0 joining, 0 leaving | 8 slots",
         "Peer listener: none | Serving: nothing",
         &format!("Joined town at {root}"),
-        &format!("Cache: evictable RAM only | {used} B used / {CACHE_LIMIT} B limit per reader"),
+        &format!(
+            "Cache: evictable RAM only | {used} B used / {CACHE_LIMIT} B limit (16 MiB shared, never served)"
+        ),
         "Offline copies: none | Donated: 0 B | Announcing: no",
     ] {
         assert!(status.contains(field), "{status}");
