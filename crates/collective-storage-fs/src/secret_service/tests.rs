@@ -563,17 +563,19 @@ fn the_disk_store_reopens_unattended_and_stops_on_lease_loss() {
     tests::with_account(|account, _| {
         let bus = Double::default();
         let interactive = bus.provider(true).unwrap();
-        let mut store = ObjectStore::create_confirmed(account, &interactive).unwrap();
+        let mut store =
+            ObjectStore::create_confirmed(account, &interactive, tests::LIMITS).unwrap();
         let (cid, bytes) = tests::object(b"synthetic vault test");
-        store.put(&cid, bytes.clone()).unwrap();
+        store.put_object(&cid, bytes.clone()).unwrap();
+        store.flush().unwrap();
         drop(store);
         let unattended = bus.provider(false).unwrap();
         let mut reopened = ObjectStore::open(account, &unattended).unwrap();
-        assert_eq!(reopened.get(&cid).unwrap(), bytes);
+        assert_eq!(reopened.get_object(&cid).unwrap(), bytes);
         bus.fault(Fault::Relocked);
-        assert_eq!(reopened.get(&cid), Err(Locked.into()));
+        assert_eq!(reopened.get_object(&cid), Err(Locked.into()));
         bus.fault(Fault::None);
-        assert_eq!(reopened.put(&cid, bytes), Err(Locked.into()));
+        assert_eq!(reopened.put_object(&cid, bytes), Err(Locked.into()));
         assert_eq!(bus.0.lock().unwrap().changes, [VaultChange::Created]);
     });
 }

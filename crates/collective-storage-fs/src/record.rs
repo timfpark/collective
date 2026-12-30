@@ -17,17 +17,28 @@ use crate::keys::{Keys, OVERHEAD, corrupt};
 
 const LOCATOR_LEN: usize = OVERHEAD + 1 + 8;
 const NAME_HEADER: usize = 1 + 1 + 8;
+pub(crate) const FRAME_OVERHEAD: usize = LOCATOR_LEN + OVERHEAD + NAME_HEADER;
 
 // Distinct domains even for records encrypted under the same control key.
 pub(crate) const CHECKPOINT: u8 = 0;
 const LOCATOR: u8 = 5;
 
-fn kind(purpose: RecordPurpose) -> u8 {
+pub(crate) fn kind(purpose: RecordPurpose) -> u8 {
     match purpose {
         RecordPurpose::Object => 1,
         RecordPurpose::Metadata => 2,
         RecordPurpose::Pin => 3,
         RecordPurpose::Control => 4,
+    }
+}
+
+pub(crate) fn purpose(kind: u8) -> Result<RecordPurpose> {
+    match kind {
+        1 => Ok(RecordPurpose::Object),
+        2 => Ok(RecordPurpose::Metadata),
+        3 => Ok(RecordPurpose::Pin),
+        4 => Ok(RecordPurpose::Control),
+        _ => Err(corrupt()),
     }
 }
 
@@ -121,13 +132,7 @@ pub(crate) fn locate(
         &locator_ad(checkpoint.identity, token),
         row.get(..LOCATOR_LEN).ok_or_else(corrupt)?,
     )?;
-    let purpose = match location[0] {
-        1 => RecordPurpose::Object,
-        2 => RecordPurpose::Metadata,
-        3 => RecordPurpose::Pin,
-        4 => RecordPurpose::Control,
-        _ => return Err(corrupt()),
-    };
+    let purpose = purpose(location[0])?;
     let revision = u64::from_be_bytes(location[1..].try_into().map_err(|_| corrupt())?);
     if revision > checkpoint.revision {
         return Err(corrupt());

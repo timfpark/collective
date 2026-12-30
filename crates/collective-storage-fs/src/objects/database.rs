@@ -11,17 +11,19 @@ use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
 
+use super::capacity::{PAGE_SIZE, full};
 use super::{corrupt, io_error};
 use crate::{PrivateDirectory, Result};
 
-const DATA: &str = "data";
-const WAL: &str = "data-wal";
+pub(super) const DATA: &str = "data";
+pub(super) const WAL: &str = "data-wal";
 const SCHEMA: &str = "CREATE TABLE kv(k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID, STRICT";
 // Includes room for the encrypted name, locator, tags and SQLite row framing.
 const ROW_LIMIT: i32 = ObjectBounds::PUBLIC_V1.max_raw_object_bytes as i32 + 1024;
 
 pub(super) fn sql_error(error: rusqlite::Error) -> LocalStoreError {
     match error.sqlite_error_code() {
+        Some(ErrorCode::DiskFull) => full(PAGE_SIZE),
         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => LocalStoreError::Busy,
         Some(
             ErrorCode::DatabaseCorrupt
@@ -56,6 +58,8 @@ fn configure(conn: &Connection, create: bool) -> Result<()> {
     conn.execute_batch("PRAGMA fullfsync=ON;")
         .map_err(sql_error)?;
     if create {
+        conn.pragma_update(None, "page_size", PAGE_SIZE as i64)
+            .map_err(sql_error)?;
         conn.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL;")
             .map_err(sql_error)?;
     }
@@ -74,6 +78,7 @@ fn verify_settings(conn: &Connection) -> Result<()> {
         }
     }
     for (name, expected) in [
+        ("page_size", PAGE_SIZE as i64),
         ("synchronous", 2),
         ("wal_autocheckpoint", 1000),
         ("auto_vacuum", 2),
@@ -93,6 +98,12 @@ fn verify_settings(conn: &Connection) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub(super) fn page_count(conn: &Connection) -> Result<u64> {
+    conn.pragma_query_value(None, "page_count", |row| row.get::<_, u32>(0))
+        .map(u64::from)
+        .map_err(sql_error)
 }
 
 pub(super) struct Database {
