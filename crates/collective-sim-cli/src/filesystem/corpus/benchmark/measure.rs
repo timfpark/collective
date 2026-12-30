@@ -123,9 +123,41 @@ pub fn repeat<T>(
     repeats: usize,
     unit: &str,
     count: u64,
+    run: impl FnMut() -> Result<T, Error>,
+    check: impl FnMut(&T) -> Result<(), Error>,
+) -> Result<(T, Json), Error> {
+    let (result, samples) = checked_samples(repeats, run, check)?;
+    Ok((result, summary(&samples, unit, count)))
+}
+
+/// Normalize total process time by useful bytes, not encoded or wire bytes.
+pub fn repeat_bytes<T>(
+    repeats: usize,
+    bytes: usize,
+    run: impl FnMut() -> Result<T, Error>,
+    check: impl FnMut(&T) -> Result<(), Error>,
+) -> Result<Json, Error> {
+    if bytes == 0 {
+        return Err("missing useful byte denominator".into());
+    }
+    let (_, samples) = checked_samples(repeats, run, check)?;
+    let wall: Vec<_> = samples.iter().map(|s| s.wall_ns).collect();
+    let cpu: Option<u64> = samples.iter().map(|s| s.cpu_us).sum();
+    Ok(object([
+        ("timing", summary(&samples, "useful_bytes", bytes as u64)),
+        ("wall_ns_p95", Json::opt_uint(nearest_rank_u64(&wall, 95))),
+        (
+            "cpu_ns_per_useful_byte",
+            Json::opt_float(cpu.map(|us| us as f64 * 1000.0 / repeats as f64 / bytes as f64)),
+        ),
+    ]))
+}
+
+fn checked_samples<T>(
+    repeats: usize,
     mut run: impl FnMut() -> Result<T, Error>,
     mut check: impl FnMut(&T) -> Result<(), Error>,
-) -> Result<(T, Json), Error> {
+) -> Result<(T, Vec<Sample>), Error> {
     check(&run()?)?;
     let mut samples = Vec::with_capacity(repeats);
     for _ in 0..repeats {
@@ -133,7 +165,7 @@ pub fn repeat<T>(
         check(&result)?;
         samples.push(sample);
         if samples.len() == repeats {
-            return Ok((result, summary(&samples, unit, count)));
+            return Ok((result, samples));
         }
     }
     Err("missing benchmark repetitions".into())

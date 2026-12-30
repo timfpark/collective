@@ -182,6 +182,17 @@ samples the same store before and after retirement. See the
 [trial limits](../external/publication-experiment.md) and
 [failure tests](../../src/filesystem/corpus/publication/tests.rs).
 
+The [content trial](../../src/filesystem/corpus/content/mod.rs) is separate
+from the draft archive. Its [fixture](../../src/filesystem/corpus/content/fixture.rs)
+uses public v1 objects and counts reference occurrences before link
+deduplication. The [simulated helper](../../src/filesystem/corpus/content/network.rs)
+follows only CID-verified envelope links. Keep the draft-only object
+store out of this path. The local run uses the same reader with resident
+objects and [process counters](../../src/filesystem/corpus/benchmark/measure.rs).
+An [excluded suite](../external/content-encryption-experiment.md#implementation-screen)
+has no encoder, measurements or paired delta. See the
+[rejection tests](../../src/filesystem/corpus/content/tests.rs).
+
 The [history case](../../src/filesystem/corpus/history.rs) derives required
 pairs from the workload, not successful builds. Give the fresh writer only
 the final rows and the editor only the prior graph and operation. Check every

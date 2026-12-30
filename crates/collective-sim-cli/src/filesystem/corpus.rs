@@ -7,6 +7,7 @@ mod chunks;
 mod combined;
 #[cfg(feature = "compression-trial")]
 pub(crate) mod compression;
+pub(crate) mod content;
 pub(crate) mod directories;
 mod fill;
 mod flat;
@@ -513,6 +514,32 @@ impl Report {
 
 fn hash(value: &Json) -> Result<String, Error> {
     Ok(sha256_hex(value.to_canonical_compact()?.as_bytes()))
+}
+
+fn build_fingerprint() -> Result<Json, Error> {
+    Ok(object([
+        (
+            "simulator_version",
+            Json::string(crate::scorecard::SIMULATOR_VERSION),
+        ),
+        ("os", Json::string(std::env::consts::OS)),
+        ("arch", Json::string(std::env::consts::ARCH)),
+        ("debug_assertions", Json::Bool(cfg!(debug_assertions))),
+        (
+            "executable_sha256",
+            Json::string(sha256_hex(&fs::read(std::env::current_exe()?)?)),
+        ),
+        (
+            "cargo_lock_sha256",
+            Json::string(sha256_hex(include_bytes!("../../../../Cargo.lock"))),
+        ),
+        (
+            "toolchain_sha256",
+            Json::string(sha256_hex(include_bytes!(
+                "../../../../rust-toolchain.toml"
+            ))),
+        ),
+    ]))
 }
 
 fn ready<T>(run: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {

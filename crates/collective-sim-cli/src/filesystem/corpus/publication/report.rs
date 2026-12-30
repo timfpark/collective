@@ -2,13 +2,12 @@
 //! file, reader or duplicate run. Never drop a failed pair to score a cell.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 use collective_sim::HostConfig;
 use collective_transport::TransportKind;
 
-use super::super::{DATA_SEED, VERSION, graph::Profile, hash};
+use super::super::{DATA_SEED, VERSION, build_fingerprint, graph::Profile, hash};
 use super::fixture::Plan;
 use super::{
     BUDGET, Case, Error, GC_DELAY, GENESIS, Json, RETENTION_INTERVAL, Run, SAVE_INTERVAL, history,
@@ -21,7 +20,7 @@ use crate::compare::{
 };
 use crate::evidence::save;
 use crate::read_sim::{COHORT, Links, PROFILES};
-use crate::scorecard::{SIMULATOR_VERSION, nearest_rank_u64};
+use crate::scorecard::nearest_rank_u64;
 use crate::suite::DEFAULT_FULL_ADR_SEEDS;
 
 const EFFECT: f64 = 0.05;
@@ -345,30 +344,10 @@ pub(crate) fn execute(output: Option<&Path>) -> Result<(), Error> {
     }
     let verdict = "Advisory only: separate commits meet the per-run limits; retain private saves at local cost. Disclosing control vetoed.";
     if let Some(path) = output {
-        let build = object([
-            ("simulator_version", Json::string(SIMULATOR_VERSION)),
-            ("os", Json::string(std::env::consts::OS)),
-            ("arch", Json::string(std::env::consts::ARCH)),
-            ("debug_assertions", Json::Bool(cfg!(debug_assertions))),
-            (
-                "executable_sha256",
-                Json::string(sha256_hex(&fs::read(std::env::current_exe()?)?)),
-            ),
-            (
-                "cargo_lock_sha256",
-                Json::string(sha256_hex(include_bytes!("../../../../../../Cargo.lock"))),
-            ),
-            (
-                "toolchain_sha256",
-                Json::string(sha256_hex(include_bytes!(
-                    "../../../../../../rust-toolchain.toml"
-                ))),
-            ),
-        ]);
         let report = object([
             ("schema_version", Json::uint(1)),
             ("kind", Json::string("publication_experiment")),
-            ("build", build),
+            ("build", build_fingerprint()?),
             ("corpus", Json::string(VERSION)),
             ("data_seed", Json::uint(DATA_SEED)),
             (
