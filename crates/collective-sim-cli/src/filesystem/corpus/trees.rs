@@ -398,7 +398,7 @@ pub(super) async fn evaluate<const N: usize>(
                 let (leaves, splice) = histories[*i].apply(*op)?;
                 (leaves, Some(splice))
             }
-            Origin::Catalog(_) => return Err("expected file inputs".into()),
+            _ => return Err("expected file inputs".into()),
         };
         let fresh = Leaves::import(&c.image)?;
         if actual.parts != fresh.parts {

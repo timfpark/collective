@@ -17,6 +17,8 @@ use collective_fs::draft::file::FileSchema;
 use collective_fs::draft::file_index::Grouping;
 use tempfile::NamedTempFile;
 
+#[cfg(feature = "compression-trial")]
+use super::compression::{self, Codec};
 use super::graph::{Graph, Profile};
 use super::{
     Case, DATA_SEED, Error, Json, PUBLISHER_BUDGET, REQUEST_SEED, VERSION, Workload, combined,
@@ -30,6 +32,8 @@ use crate::scorecard::SIMULATOR_VERSION;
 enum Candidate {
     File(Profile),
     Directory(Layout),
+    #[cfg(feature = "compression-trial")]
+    Compression(Codec),
 }
 
 impl Candidate {
@@ -46,6 +50,14 @@ impl Candidate {
             (Case::Combined, "flat") => return Ok(Self::File(Profile::Flat)),
             (Case::Combined, "ordered") => return Ok(Self::File(combined::REFERENCE)),
             (Case::Combined, "adaptive") => return Ok(Self::File(combined::ADAPTIVE)),
+            #[cfg(feature = "compression-trial")]
+            (Case::PersonalWeb { .. }, name) => {
+                return Codec::ALL
+                    .into_iter()
+                    .find(|codec| codec.name() == name)
+                    .map(Self::Compression)
+                    .ok_or_else(|| CliError::new("expected none, zstd, lz4 or brotli"));
+            }
             (Case::Trees, "flat") => return Ok(Self::File(Profile::Trees(None))),
             (Case::Trees, "fixed") => return Ok(Self::File(Profile::Trees(Some(Grouping::Fixed)))),
             (Case::Trees, "anchored") => {
@@ -78,6 +90,8 @@ impl Candidate {
         match self {
             Self::File(p) => p.id(),
             Self::Directory(layout) => directories::history::policy(layout),
+            #[cfg(feature = "compression-trial")]
+            Self::Compression(codec) => Profile::Compression(codec).id(),
         }
     }
 }
@@ -119,9 +133,17 @@ impl Benchmark {
                         "combined" => Case::Combined,
                         "quick" => Case::Quick,
                         "million" => Case::Million,
+                        #[cfg(feature = "compression-trial")]
+                        "personal-web-tiny" => Case::PersonalWeb { tiny: true },
+                        #[cfg(feature = "compression-trial")]
+                        "personal-web" => Case::PersonalWeb { tiny: false },
+                        #[cfg(not(feature = "compression-trial"))]
+                        "personal-web" | "personal-web-tiny" => {
+                            return Err(CliError::new("build with --features compression-trial"));
+                        }
                         _ => {
                             return Err(CliError::new(
-                                "expected sizes, trees, combined, quick or million",
+                                "expected sizes, trees, combined, quick, million or a personal-web case",
                             ));
                         }
                     })
@@ -183,20 +205,30 @@ impl Benchmark {
             );
         }
         let ((workload, fingerprint), setup) = measure::time(|| {
-            let workload = Workload::generate(self.case)?;
+            let workload = match self.candidate {
+                #[cfg(feature = "compression-trial")]
+                Candidate::Compression(_) => compression::inputs(self.case)?.0,
+                _ => Workload::generate(self.case)?,
+            };
             let fingerprint = hash(&workload.json(self.case))?;
             Ok((workload, fingerprint))
         })?;
         let mut proxies = disk::Proxies::default();
-        let results = match self.candidate {
-            Candidate::File(profile) => files::run(&workload, profile, self.repeats, &mut proxies),
+        let (results, failures) = match self.candidate {
+            Candidate::File(profile) => files::run(&workload, profile, self.repeats, &mut proxies)
+                .map(|json| (json, Vec::<String>::new())),
             Candidate::Directory(layout) => directories::benchmark::run(
                 &workload,
                 self.case,
                 layout,
                 self.repeats,
                 &mut proxies,
-            ),
+            )
+            .map(|json| (json, Vec::new())),
+            #[cfg(feature = "compression-trial")]
+            Candidate::Compression(codec) => {
+                compression::local::run(&workload, self.case, codec, self.repeats)
+            }
         }
         .map_err(|e| {
             format!(
@@ -211,6 +243,7 @@ impl Benchmark {
         } else {
             "unsupported CPU and peak RSS on this OS"
         };
+        let memory_only = matches!(self.case, Case::PersonalWeb { .. });
         let report = object([
             ("schema_version", Json::uint(1)),
             ("kind", Json::string("filesystem_benchmark")),
@@ -237,8 +270,12 @@ impl Benchmark {
             ("clock", Json::string("local monotonic wall time; no virtual latency or network")),
             ("resources", Json::string(resources)),
             ("process_peak_rss_bytes", Json::opt_uint(measure::peak_rss_bytes()?)),
-            ("cache", Json::string("fresh readers, resident objects; buffered I/O after write and sync_all; cold disk unsupported")),
-            ("proxy", Json::string("synthetic bytes at observed lengths, contiguous file; sync_all is not evidence of durability")),
+            ("cache", Json::string(if memory_only {
+                "resident inputs and objects; no disk or network"
+            } else {
+                "fresh readers, resident objects; buffered I/O after write and sync_all; cold disk unsupported"
+            })),
+            ("proxy", if memory_only { Json::Null } else { Json::string("synthetic bytes at observed lengths, contiguous file; sync_all is not evidence of durability") }),
             ("fixture_setup", setup.json()),
             ("results", results),
             ("disk_proxies", proxies),
@@ -258,7 +295,11 @@ impl Benchmark {
         } else {
             io::stdout().write_all(report.as_bytes())?;
         }
-        Ok(())
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("{} disqualified: {}", self.layout, failures.join("; ")).into())
+        }
     }
 }
 

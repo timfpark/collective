@@ -213,7 +213,7 @@ async fn run(profile: Profile, workload: &Workload) -> Result<Trial, Error> {
                 let base = trial.get(candidate(&workload.checkpoints[*parent]))?;
                 base.apply(*edit).await?
             }
-            Origin::Catalog(_) => return Err("catalog is not a history fixture".into()),
+            _ => return Err("expected history file inputs".into()),
         };
         trial.editions.insert((Fresh, c.id), fresh);
         trial.editions.insert(candidate(c), edited);

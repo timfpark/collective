@@ -17,6 +17,11 @@ target/release/collective-sim-cli filesystem-benchmark \
 Omit `--output` for JSON on stdout. Use a new filename for each report.
 The two descriptions are operator declarations. Keep reports temporary.
 
+For `personal-web-tiny` or `personal-web`, see the separate
+[compression trial](./compression-experiment.md). Its feature-gated
+benchmark measures memory-resident encodes and verified decodes, not
+the disk proxies described below.
+
 | `--case` | `--layout` | What changes |
 | --- | --- | --- |
 | [`sizes`](./filesystem-sizes.md) | `fixed`, `fastcdc-gear` or `rabin64` followed by `-64`, `-256`, `-512` or `-1024` | Target part size in KiB. For inline cutoffs compare `inline-1`, `fixed-1024` (4 KiB) and `inline-16` at fixed 1 MiB cuts. |

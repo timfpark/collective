@@ -152,6 +152,24 @@ verified window. Check the whole result against the oracle before giving
 credit. A Gear part straddling two playback windows should produce a
 local hit, not a second transfer. Local hits need no simulated time estimate.
 
+With `compression-trial`, [DPC-2](../external/compression-experiment.md)
+hashes the original fixture before appending [encoded samples](../../src/filesystem/corpus/compression/media.rs).
+Keep [codec selection and bounds](../../src/filesystem/corpus/compression/codec.rs)
+at the binary edge. Only linkless inline files and data leaves reach it.
+The recursive editor and `DataReader` use the selected policy, never an
+oracle or a decoded shadow store. [Storage accounting](../../src/filesystem/corpus/compression/storage.rs)
+checks the uncompressed costs against public v1 independently and probes
+forced encodes outside the writer. [Pair](../../src/filesystem/corpus/compression/comparison.rs)
+the ordinary replay reports before interpreting the separate
+[local measurements](../../src/filesystem/corpus/compression/local.rs).
+Exercise the tiny cross-process replay and rejection cases with:
+
+```sh
+cargo test --locked --release -p collective-sim-cli \
+  --features compression-trial --bin collective-sim-cli \
+  --test sim_cli_e2e compression_
+```
+
 The [publication trial](../../src/filesystem/corpus/publication/mod.rs)
 uses just the generated blog and one photo. [Freeze](../../src/filesystem/corpus/publication/fixture.rs)
 the reviewed imports and forbidden IDs before either arm. Keep the

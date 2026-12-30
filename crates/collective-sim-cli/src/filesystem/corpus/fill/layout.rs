@@ -173,7 +173,7 @@ pub(in crate::filesystem::corpus) fn resume_cuts(
     cutter.feed(bytes);
     while *end < parts.len() && !cutter.at_cut() {
         let part = &parts[*end];
-        let data = part.decode_data(old.raw(&part.child)?, DRAFT)?;
+        let data = old.profile.decode_part(part, old.raw(&part.child)?)?;
         work.prior_bytes_decoded += part.length;
         cutter.feed(data.as_bytes());
         bytes.extend_from_slice(data.as_bytes());

@@ -97,7 +97,7 @@ fn run(profile: Profile, workload: &Workload) -> Result<Trial, Error> {
                     rewrite(&base.published.graph, Pass::Fixed(*edit))?
                 }
             }
-            Origin::Catalog(_) => return Err("expected a fill scan, not a catalog".into()),
+            _ => return Err("expected a fill scan".into()),
         };
         trial.push(match published {
             Output::Written(published) => Ok(Edition { draft, published }),

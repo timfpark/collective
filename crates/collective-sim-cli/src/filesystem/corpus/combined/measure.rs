@@ -11,7 +11,6 @@ use super::super::identity::{Nodes, ordered_parts_sha256};
 use super::super::logical::split;
 use super::super::{Checkpoint, Edit, Origin, directories};
 use super::{Edition, Error, Json, Node, Profile, REEL, object};
-use crate::filesystem::DRAFT;
 
 impl Edition {
     pub fn measure(
@@ -48,13 +47,15 @@ impl Edition {
                 }
                 if seen.insert(cid) && !prior.is_some_and(|old| old.graph.objects.contains_key(cid))
                 {
-                    inline += length as u64;
+                    inline += graph
+                        .profile
+                        .stored_body(cid, &graph.objects[cid], length as u64)?;
                 }
                 "inline"
             } else {
                 let mut offset = 0;
                 for part in parts {
-                    let data = part.decode_data(graph.raw(&part.child)?, DRAFT)?;
+                    let data = graph.profile.decode_part(part, graph.raw(&part.child)?)?;
                     let end = offset + data.as_bytes().len();
                     if end > length || data.as_bytes() != content.range(offset..end).as_ref() {
                         return Err(format!("{}: incorrect part at {path}:{offset}", c.id).into());

@@ -341,6 +341,7 @@ fn filesystem_read_does_not_accept_other_suites_or_seeds() {
     for command in [
         "filesystem-read",
         "filesystem-experiment",
+        "compression-experiment",
         "filesystem-shard-experiment",
         "directory-experiment",
     ] {
@@ -937,6 +938,112 @@ fn personal_web_charges_partial_reads_and_retries_but_not_retained_traffic() {
             totals["wire_bytes_per_useful_byte"].as_f64(),
             boundary_wire as f64 / 131072.0
         );
+    }
+}
+
+#[cfg(feature = "compression-trial")]
+#[test]
+fn compression_replays_personal_web_and_charges_the_selected_objects() {
+    let args = ["--case=personal-web-tiny", "--seeds=1000"];
+    let text = run_report("compression-experiment", &args);
+    assert_eq!(text, run_report("compression-experiment", &args));
+    let parsed = TestJson::parse_and_assert_canonical_key_order(&text);
+    let trial = parsed.obj();
+    let original =
+        TestJson::parse_and_assert_canonical_key_order(&run_report("filesystem-experiment", &args));
+    assert_eq!(
+        trial["personal_web_sha256"],
+        original.obj()["fixture_sha256"]
+    );
+    let inputs = trial["workload"].obj();
+    for (key, old) in original.obj()["workload"].obj() {
+        if matches!(key.as_str(), "checkpoints" | "requests") {
+            assert_eq!(&inputs[key].arr()[..old.arr().len()], old.arr());
+        } else {
+            assert_eq!(&inputs[key], old);
+        }
+    }
+    let arms = trial["arms"].arr();
+    let baseline = arms[0].obj();
+    let storage = baseline["storage"].obj()["checkpoints"].arr();
+    assert_eq!(arms.len(), 4);
+    for (arm, codec) in arms
+        .iter()
+        .map(TestJson::obj)
+        .zip(["none", "zstd", "lz4", "brotli"])
+    {
+        assert_eq!(arm["codec"].as_str(), codec);
+        assert_eq!(arm["status"].as_str(), "verified");
+        let control = arm["control"].obj();
+        assert!(control["history_independent"].as_bool() && control["replay_passed"].as_bool());
+        let checkpoints = control["checkpoints"].arr();
+        for (i, entry) in inputs["checkpoints"].arr().iter().enumerate() {
+            let prior = &entry.obj()["same_as"];
+            if !prior.is_null() {
+                let old = checkpoints
+                    .iter()
+                    .find(|c| c.obj()["id"] == *prior)
+                    .unwrap();
+                for key in ["root_cid", "reachable_sha256"] {
+                    assert_eq!(old.obj()[key], checkpoints[i].obj()[key]);
+                }
+            }
+        }
+        let rows = arm["storage"].obj()["checkpoints"].arr();
+        let mixed = rows.last().unwrap().obj();
+        assert!(mixed["duplicate_content_bytes_saved"].as_u64() > 0);
+        if codec == "none" {
+            for row in rows.iter().map(TestJson::obj) {
+                assert_eq!(row["stored_bytes"], row["public_v1_reference_bytes"]);
+            }
+        } else {
+            assert!(
+                rows[0].obj()["stored_bytes"].as_u64() < storage[0].obj()["stored_bytes"].as_u64()
+            );
+            assert!(mixed["forced_expansion_bytes"].as_u64() > 0);
+            for leaf in mixed["unique_content"].arr().iter().map(TestJson::obj) {
+                if leaf["path"].as_str().ends_with(".txt") {
+                    assert!(leaf["stored_bytes"].as_u64() < leaf["identity_bytes"].as_u64());
+                } else {
+                    assert_eq!(leaf["stored_bytes"], leaf["identity_bytes"]);
+                }
+            }
+        }
+        let post = rows[0].obj()["unique_content"]
+            .arr()
+            .iter()
+            .map(TestJson::obj)
+            .find(|leaf| leaf["path"].as_str().ends_with("hello-world.html"))
+            .unwrap();
+        for name in ["direct", "tor"] {
+            let run = arm["profiles"].obj()[name].obj()["runs"].arr()[0].obj();
+            let operations = run["operations"].arr();
+            assert_eq!(operations.len(), inputs["requests"].arr().len() * 4);
+            let cold = operations
+                .iter()
+                .map(TestJson::obj)
+                .find(|op| {
+                    op["phase"].as_str() == "one_shot" && op["operation"].as_str() == "blog_post"
+                })
+                .unwrap()["observation"]
+                .obj();
+            let costs = cold["costs"].obj();
+            assert_eq!(
+                costs["reply_bytes"].as_u64(),
+                costs["metadata_bytes"].as_u64() + post["stored_bytes"].as_u64()
+                    - post["framing_bytes"].as_u64()
+            );
+            assert_eq!(cold["first_verified_bytes_ns"], cold["latency_ns"]);
+            for op in operations
+                .iter()
+                .map(TestJson::obj)
+                .filter(|op| op["phase"].as_str() == "repeat")
+            {
+                let obs = op["observation"].obj();
+                assert!(op["verified"].as_bool() && obs["first_verified_bytes_ns"].is_null());
+                assert_eq!(obs["costs"].obj()["wire_bytes"].as_u64(), 0);
+            }
+        }
     }
 }
 
