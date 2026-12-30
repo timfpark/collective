@@ -137,6 +137,15 @@ verified links from one public root, excluding temporary and retired objects.
 The [identity check](../../src/filesystem/corpus/identity.rs) compares ordered
 parts, file and directory nodes, roots and the exact reachable bytes.
 
+The [personal web generator](../../src/filesystem/corpus/personal_web.rs)
+freezes the operations and cache schedule before building any objects.
+Use the [recursive editor](../../src/filesystem/corpus/combined/writer.rs)
+in flat mode against the ordinary snapshot builder. Withhold all graphs
+on a single identity mismatch. During [playback](../external/filesystem-experiment.md#personal-web)
+take the first timestamp only after the application reader returns a
+verified window. Check the whole result against the oracle before giving
+credit. Local hits need no simulated time estimate.
+
 The [history case](../../src/filesystem/corpus/history.rs) derives required
 pairs from the workload, not successful builds. Give the fresh writer only
 the final rows and the editor only the prior graph and operation. Check every

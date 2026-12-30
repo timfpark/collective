@@ -16,6 +16,7 @@ mod identity;
 mod logical;
 mod manifests;
 mod parallel;
+mod personal_web;
 pub(crate) mod reads;
 pub(crate) mod shards;
 mod sizes;
@@ -64,6 +65,7 @@ impl Default for Draw {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Case {
     Quick,
+    PersonalWeb { tiny: bool },
     Edits,
     Parts,
     Million,
@@ -80,9 +82,18 @@ pub(crate) enum Case {
 }
 
 impl Case {
+    fn operation(self, request: &Request) -> &'static str {
+        match self {
+            Self::PersonalWeb { .. } => personal_web::operation(request),
+            _ => request.kind(),
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Quick => "quick",
+            Self::PersonalWeb { tiny: true } => "personal-web-tiny",
+            Self::PersonalWeb { tiny: false } => "personal-web",
             Self::Edits => "edits",
             Self::Parts => "parts",
             Self::Million => "million",
@@ -189,6 +200,7 @@ impl Workload {
             ..Self::default()
         };
         match case {
+            Case::PersonalWeb { tiny } => return personal_web::generate(w, tiny),
             Case::Quick => {
                 let town = INPUTS.map(|(path, text, copies)| (path, Text(text, copies)));
                 w.add(FIXTURE_ID, Import(town.into()))?;
@@ -403,12 +415,18 @@ impl Workload {
             ])
         });
         let requests = self.requests.iter().map(|r| {
-            object([
+            let mut request = object([
                 ("checkpoint", id(r.target)),
                 ("path", Json::string(&r.path)),
                 ("op", r.op.json()),
                 ("expected", r.expected.json()),
-            ])
+            ]);
+            if matches!(case, Case::PersonalWeb { .. })
+                && let Json::Object(fields) = &mut request
+            {
+                fields.insert("operation".into(), Json::string(case.operation(r)));
+            }
+            request
         });
         let faults = self.requests.iter().enumerate().filter_map(|(i, r)| {
             let fault = match r.fault? {
@@ -424,7 +442,7 @@ impl Workload {
                 ("fault", Json::string(fault)),
             ]))
         });
-        object([
+        let mut workload = object([
             ("corpus", Json::string(VERSION)),
             ("case", Json::string(case.name())),
             ("data_seed", Json::uint(self.draw.data)),
@@ -443,7 +461,13 @@ impl Workload {
             ("failure_schedule", Json::Array(faults.collect())),
             ("checkpoints", Json::Array(checkpoints.collect())),
             ("requests", Json::Array(requests.collect())),
-        ])
+        ]);
+        if let Case::PersonalWeb { tiny } = case
+            && let Json::Object(fields) = &mut workload
+        {
+            fields.insert("access_schedule".into(), personal_web::schedule(tiny));
+        }
+        workload
     }
 }
 

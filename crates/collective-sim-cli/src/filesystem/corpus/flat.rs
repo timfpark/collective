@@ -159,6 +159,10 @@ pub(super) struct Control {
 }
 
 pub(super) async fn check(case: Case, workload: &Workload) -> Result<Control, Error> {
+    if matches!(case, Case::PersonalWeb { .. }) {
+        // Nested edits need the recursive editor, still checked against `build`.
+        return super::combined::replayed(case, Profile::Flat, workload).await;
+    }
     let mut editions: Vec<Result<Graph, Limit>> = Vec::new();
     for checkpoint in &workload.checkpoints {
         if let Some(limit) = unsupported(Profile::Flat, &checkpoint.inventory) {

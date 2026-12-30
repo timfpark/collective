@@ -37,6 +37,31 @@ fn group<'a>(report: &'a Json, phase: &str, kind: &str) -> &'a BTreeMap<String, 
 }
 
 #[test]
+fn personal_web_withholds_timings_on_one_wrong_history_pair() {
+    use crate::filesystem::Links;
+    use crate::filesystem::corpus::Corpus;
+    use std::path::Path;
+
+    let case = Case::PersonalWeb { tiny: true };
+    let mut workload = Workload::generate(case).unwrap();
+    // Every individual read still verifies, but these two revisions differ.
+    let corrected = workload
+        .checkpoints
+        .iter_mut()
+        .find(|c| c.id == "correction")
+        .unwrap();
+    corrected.same_as = Some(0);
+    let corpus = Corpus::checked(case, workload).unwrap();
+    assert!(corpus.controls[0].graphs.is_empty());
+    let links =
+        Links::from_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios/profiles"))
+            .unwrap();
+    let report = measure(case, &[1000], corpus, &links).unwrap();
+    assert!(!report.passed);
+    assert_eq!(report.json.as_object().unwrap()["profiles"], Json::Null);
+}
+
+#[test]
 fn width_one_preserves_the_original_serial_trace_paths_and_charges() {
     use crate::filesystem::corpus::Corpus;
 

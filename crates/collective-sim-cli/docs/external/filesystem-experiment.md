@@ -17,6 +17,7 @@ reads, hits, misses and the first 32 or all names of a catalog. `edits`
 includes the first 64 KiB, aligned, boundary-crossing, tail and seeded
 random ranges, and a full read of the original 8 MiB file. `parts` tests
 repeated data. `million` exceeds the flat directory limit.
+The [personal web cases](#personal-web) use the same flat control.
 [`sizes`](./filesystem-sizes.md) varies chunk targets and inline cutoffs.
 [`trees`](./filesystem-trees.md) compares three file indexes.
 [`catalogs`](./filesystem-catalogs.md) tests when a directory needs pages.
@@ -38,9 +39,9 @@ Match the inputs, selected seeds, cache and retry settings, simulator
 version and `link_profile_sha256`. Pair by profile, seed, `target_index`
 and `phase`. Never combine direct and simulated Tor. On each `broadband`
 profile one publisher holds the verified objects. The reader knows only
-that publisher. There is no background traffic. Only `combined`, `catalogs`,
-`manifests` and `parallel` inject faults. In `catalogs` the publisher has only
-directory metadata.
+that publisher. There is no background traffic. Only the personal web cases,
+`combined`, `catalogs`, `manifests` and `parallel` inject faults. In `catalogs`
+the publisher has only directory metadata.
 Each seed runs twice, requiring identical trace fingerprints and results.
 Only the first run counts.
 
@@ -81,6 +82,58 @@ to cross-check the sizing and file index layouts on real hardware.
   seconds. Traffic ratios divide by useful bytes from **remote** reads
   only. No useful bytes or zero elapsed time leaves the corresponding
   rate `null`, not a speed advantage.
+
+## Personal web
+
+Replay generated files in memory, with no live peers or media decoding:
+
+```sh
+cargo run --locked --release -q -p collective-sim-cli -- filesystem-experiment \
+  --case personal-web --seeds 1000 --output "$TMPDIR/personal-web.json"
+```
+
+Use `personal-web-tiny` for the smaller fixture. `filesystem-corpus` with
+the same case and no `--seeds` runs just the local checks. Both commands
+hash the [logical workload](./filesystem-corpus.md#shared-case-format),
+including every size, edit, request, expected answer, fault and
+`access_schedule` (cache phases, retries and distributions). Media use
+independent streams named by initial path under data seed 205. Request
+seed 285 fixes the seeks. The network seed selects a run from the five
+paired seeds, not new files or offsets.
+
+| Operation | Tiny | Larger |
+| --- | --- | --- |
+| Blog | 256-byte post and a 43-byte index | 8 KiB post, same index |
+| Album | 33 photos cycling through 256, 512, 1,024 and 2,048 bytes | 256 photos cycling through 16, 32, 64 and 128 KiB |
+| Music | 1 MiB + 17 bytes | 8 MiB + 17 bytes |
+| Video | 2 MiB, four scattered seeks | 16 MiB, 16 scattered seeks |
+
+Correct one digit of `2025`, prepend a 32-byte heading, undo both
+changes and try the reverse edit order. Rename `photo-032.jpg` to
+`cover.jpg` and back. Verify the first 32 names, full listing, hit,
+proven miss and untouched siblings. Reopen the original post and photo
+last. `control.checkpoints[].delta.new_object_bytes` charges each new
+raw object once against its parent. The [exact history check](./filesystem-corpus.md#comparing-histories)
+must pass before timing. A 257th photo and a separate 256 MiB + 1 byte
+video of repeated `Z` need 257 names and 257 parts respectively. Both
+are `unsupported`, never smaller successful trials.
+
+Read `music_playback` in consecutive 1 MiB windows through the short
+tail. `first_window_ns` measures the first verified window of a whole-file
+read, `latency_ns` the entire operation. The separate `music_prefix`
+checks the first 64 KiB after adding the video. All video seeks request
+64 KiB. Draw one start uniformly within each equal region so the window
+fits, then shuffle. Also center a window on each odd MiB boundary.
+
+Two cold attempts withhold the album proof or a named file (`unavailable`,
+not `proven_miss`). Two more corrupt the second part of a boundary seek
+or drop its first attempt. `failed_object_requests` counts failed calls
+and rejected replies. `incomplete_verifications` earn no useful bytes
+or latency, but their time and traffic count toward throughput and wire
+amplification. Only `timed_successes` supply percentiles. Local-only
+successes, including every retained repeat, have zero traffic and `null`
+timings. See `unmeasured` for excluded costs. This is not a layout
+comparison and does not change the [FSX-13 verdict](../../../../scorecard/records/fsx-13/README.md).
 
 ## The town-history page
 
