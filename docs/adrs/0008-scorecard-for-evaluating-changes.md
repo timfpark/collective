@@ -2,7 +2,7 @@
 title: Scorecard for evaluating network and storage changes
 description: How Collective defines, computes, stores, and compares eight user-visible dimensions across simulated and real-machine evaluations.
 author: Collective contributors
-ms.date: 2026-12-23
+ms.date: 2026-12-30
 ms.topic: reference
 keywords:
   - adr
@@ -74,7 +74,13 @@ exists yet; this record establishes the evaluation contract before code is
 written. Concrete threat-model assumptions, user walkthrough commands, and
 protocol or storage algorithms are separate decisions.
 
-Status: Accepted
+Status: Accepted; amended 2026-12-30 by
+[ADR 0034](./0034-qualifying-scorecard-dimensions.md)
+
+*ADR 0034 replaces joint activation in Stages 3 and 4 with separate
+evidence and human qualification for each dimension. Keep Stage 2,
+its floors, safety checks, replay and the combined PR Smoke budget.
+The measurement definitions and protected acceptance rules below stand.*
 
 ## Why Collective needs a scorecard before protocol work
 
