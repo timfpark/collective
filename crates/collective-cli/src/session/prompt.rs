@@ -7,8 +7,7 @@ use std::process::ExitCode;
 use collective_fs::draft::MAX_PATH_BYTES;
 use tokio::sync::mpsc;
 
-use super::{Action, Error, Handlers, Rejection, Response, Sessions, Status, open, reader};
-use crate::control::Listing;
+use super::{Action, End, Error, Handlers, Rejection, Response, Sessions, Status, open, reader};
 
 const MAX_LINE: usize = MAX_PATH_BYTES + 64; // verb, alias, separators and line ending
 const TOR_ONLY_FLAG: &str = "--tor-only";
@@ -57,36 +56,39 @@ pub(super) async fn confirmed() -> Result<bool, Error> {
         }))
 }
 
-fn help(shortcut: Option<&str>, first_file: Option<&str>) -> io::Result<()> {
-    let Some(alias) = shortcut else {
-        return writeln!(
-            io::stderr(),
-            "Reader commands (include the alias in every path):
-  join <link>          Add a public snapshot.
-  ls                   List joined names.
-  ls <alias[/path]>    List a directory.
-  open <alias>/<path>  Read a verified file.
-  status               Show cache use and sharing.
-  leave <alias>        Close one reader. Ctrl-D closes all readers.
-  help                 Show these commands."
-        );
-    };
-    // A file named like the policy flag can only be opened with its alias.
-    let path = first_file
-        .filter(|&name| name != TOR_ONLY_FLAG)
-        .unwrap_or("<path>");
+fn help(shortcut: Option<&str>, first_file: Option<&str>, verbose: bool) -> io::Result<()> {
+    let mut err = io::stderr().lock();
+    if let Some(alias) = shortcut {
+        let path = first_file.unwrap_or("<path>");
+        writeln!(
+            err,
+            "ls [path]            List a directory. 'ls' and 'ls {alias}' list the root.\n\
+             open <path>          Read a verified file, e.g. open {alias}/{path}\n\
+             leave <alias>        'leave {alias}' closes this reader, not a share."
+        )?;
+    } else {
+        writeln!(
+            err,
+            "ls                   List joined names.\n\
+             ls <alias[/path]>    List a directory.\n\
+             open <alias>/<path>  Read a verified file.\n\
+             leave <alias>        Close one reader, not a share."
+        )?;
+    }
     writeln!(
-        io::stderr(),
-        "Reader commands (paths start at the snapshot root):
-  join <link>     Add a public snapshot. Then include aliases in all paths.
-  ls [path]       List a directory. 'ls' and 'ls {alias}' list the root.
-  open <path>     Read a verified file.
-  status          Show cache use and sharing.
-  leave <alias>   Close this reader with 'leave {alias}' or Ctrl-D.
-  help            Show these commands.
-Use a relative path ('open {path}') or include the alias ('open {alias}/{path}').
-Use a shell for redirection and other commands (see 'collective --help')."
-    )
+        err,
+        "join <link>          Add a snapshot. Then include aliases in all paths.\n\
+         status               Show sessions. Add --verbose for cache use.\n\
+         help                 Show commands. Ctrl-D closes all readers here."
+    )?;
+    if verbose {
+        writeln!(
+            err,
+            "Use a shell for redirection, 'collective unserve' to withdraw a share,\n\
+             or 'collective stop' to end all sessions for this account."
+        )?;
+    }
+    Ok(())
 }
 
 fn usage(shortcut: Option<&str>, words: &[&str]) -> io::Result<()> {
@@ -129,12 +131,11 @@ pub(super) async fn run(
     sessions: &Sessions<impl Handlers>,
     alias: &str,
     first_file: Option<&str>,
-) -> Result<Option<String>, Error> {
+) -> Result<End, Error> {
     let mut lines = stdin_lines(false)?;
     // Keep the original single-reader shortcuts, but never infer a new
     // default from the remaining aliases after a leave.
     let mut shortcut = Some(alias);
-    writeln!(io::stderr(), "Type 'help' for reader commands.")?;
     loop {
         write!(io::stderr(), "reader> ")?;
         io::stderr().flush()?;
@@ -144,7 +145,7 @@ pub(super) async fn run(
             .ok_or(Error::Input)?
             .map_err(|_| Error::Input)?;
         if line.is_empty() {
-            return Ok(None);
+            return Ok(End::Eof);
         }
         let Some(text) = str::from_utf8(&line)
             .ok()
@@ -156,16 +157,26 @@ pub(super) async fn run(
             )?;
             continue;
         };
-        let mut words = text.split_ascii_whitespace();
-        let command: Vec<_> = words.clone().take(3).collect();
-        let result = match command.as_slice() {
-            [] => continue,
-            _ if words.any(|word| word == TOR_ONLY_FLAG) => Err(Rejection::TorOnly.into()),
-            ["help"] => {
-                help(shortcut, first_file)?;
+        let words = text.split_ascii_whitespace();
+        if words.clone().any(|word| word == TOR_ONLY_FLAG) {
+            Error::from(Rejection::TorOnly).report(true, sessions.verbose)?;
+            continue;
+        }
+        let mut command: Vec<_> = words.take(4).collect();
+        let verbose = match crate::take_verbose(&mut command) {
+            Ok(false) if command.is_empty() => continue,
+            Ok(detailed) => detailed || sessions.verbose,
+            Err(reason) => {
+                writeln!(io::stderr(), "{reason} (exit 2)")?;
                 continue;
             }
-            ["join", input] => match sessions.prompt_join(root, input).await {
+        };
+        let result = match command.as_slice() {
+            ["help"] => {
+                help(shortcut, first_file, verbose)?;
+                continue;
+            }
+            ["join", input] => match sessions.prompt_join(root, input, verbose).await {
                 Ok(name) => {
                     if shortcut.is_some_and(|alias| alias != name) {
                         shortcut = None;
@@ -186,26 +197,45 @@ pub(super) async fn run(
                     .flat_map(|r| format!("{}\n", r.alias).into_bytes())
                     .collect())
             }
-            ["status"] => Status::for_reader(root, sessions)
+            ["status"] => match Status::for_reader(root, sessions)
                 .await
-                .map(|status| status.display().into_bytes()),
+                .and_then(|status| status.output(verbose))
+            {
+                Ok(()) => continue,
+                Err(error) => Err(error),
+            },
             words if let Some(action) = parse_action(shortcut, words) => {
                 match sessions.dispatch(&action).await? {
-                    Response::Stop => return Ok(Some(action.alias().to_owned())),
+                    Response::Stop => {
+                        return Ok(End::Leave {
+                            alias: action.alias().to_owned(),
+                            verbose,
+                        });
+                    }
                     Response::Reply(Ok(_)) if matches!(action, Action::Leave(_)) => {
-                        writeln!(io::stderr(), "{}", reader::left(action.alias()))?;
-                        continue;
+                        match Status::for_reader(root, sessions).await {
+                            Ok(status) => {
+                                writeln!(io::stderr(), "{}", status.left(action.alias()))?;
+                                if verbose {
+                                    reader::leave_details()?;
+                                }
+                                continue;
+                            }
+                            Err(error) => Err(error),
+                        }
                     }
                     Response::File(read) => {
-                        match open::output(read, action.target(), "Standalone reader").await {
+                        match open::output(read, action.target(), "Standalone reader", verbose)
+                            .await
+                        {
                             Ok(()) => continue,
                             Err(error) => Err(error),
                         }
                     }
                     Response::Reply(reply) => reply.map_err(Error::from),
-                    Response::Listing(listing) => {
-                        listing.map_err(Error::from).and_then(Listing::output)
-                    }
+                    Response::Listing(listing) => listing
+                        .map_err(Error::from)
+                        .and_then(|listing| listing.output(verbose)),
                 }
             }
             ["ls" | "open", _] => Err(Rejection::InvalidPath.into()),
@@ -221,8 +251,7 @@ pub(super) async fn run(
                 }
             }
             Err(error) => {
-                let (code, message) = error.diagnostic();
-                writeln!(io::stderr(), "{message} (exit {code})")?;
+                error.report(true, verbose)?;
             }
         }
     }

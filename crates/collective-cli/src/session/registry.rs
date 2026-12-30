@@ -10,12 +10,11 @@ use tokio::time::{sleep, timeout};
 
 use super::{
     Action, Error, Handlers, Operation, Owner, READER_ACTION, Role, STATUS, STOP, Sessions, Status,
-    UNSERVE, reader, share, status,
+    UNSERVE, reader, share, status::STOPPED,
 };
 use crate::control::{self, Attachment, Endpoint, Lease, Rejection, Server};
 
-const STOPPED: &str = "Stopped. No peer listener. No automatic start.\n";
-const NOT_SERVING: &str = "Not serving. No snapshot to withdraw.\n";
+const NOT_SERVING: &str = "Not serving. No snapshot to withdraw.";
 
 // Check the OS directory itself as private, not just as an ancestor of
 // the registry. Only the registry can be created by a starting session.
@@ -94,6 +93,7 @@ impl Owner {
 
 pub(super) enum Selection {
     Output(Vec<u8>),
+    Status(Status),
     Open(Option<(Attachment, Owner)>),
     Prepared(control::Prepared, Option<Vec<u8>>),
     Share(share::Pending),
@@ -114,7 +114,11 @@ pub(crate) async fn account_lock(root: &Path, create: bool) -> Result<Option<Lea
     .map_err(|_| Error::Unknown)?
 }
 
-pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Selection, Error> {
+pub(super) async fn select(
+    root: &Path,
+    operation: &Operation<'_>,
+    verbose: bool,
+) -> Result<Selection, Error> {
     let starting = matches!(
         operation,
         Operation::Start(..) | Operation::Join(_) | Operation::Serve(_)
@@ -123,9 +127,11 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
         return match operation {
             Operation::OneShot(..) => Ok(Selection::Open(None)),
             Operation::Reader(_) => Err(Rejection::NotJoined.into()),
-            Operation::Unserve => Ok(Selection::Output(NOT_SERVING.into())),
-            Operation::Status => Ok(Selection::Output(Status::default().display().into_bytes())),
-            Operation::Stop { .. } => Ok(Selection::Output(STOPPED.into())),
+            Operation::Unserve => Ok(Selection::Output(
+                format!("{NOT_SERVING} No sessions running.\n").into_bytes(),
+            )),
+            Operation::Status => Ok(Selection::Status(Status::default())),
+            Operation::Stop { .. } => Ok(Selection::Output(format!("{STOPPED}\n").into_bytes())),
             _ => Err(Error::Unknown),
         };
     };
@@ -150,13 +156,10 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
                 return Err(Error::Unknown);
             }
         }
-        return Ok(Selection::Output(STOPPED.into()));
+        return Ok(Selection::Output(format!("{STOPPED}\n").into_bytes()));
     }
 
-    let mut status = Status::default();
-    for owner in Owner::ALL {
-        status.check(root, owner).await?;
-    }
+    let status = Status::load(root).await?;
 
     let (owner, input) = match operation {
         Operation::Start(owner, input) => (*owner, input.to_vec()),
@@ -171,12 +174,14 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
         }
         Operation::Serve(path) => {
             if status.share != 0 {
-                return Err(Rejection::Conflict.into());
+                return Err(Error::ShareConflict);
             }
             if status.host {
                 let client = Attachment::connect(&root.join(Owner::Host.directory())).await?;
                 drop(gate);
-                return Ok(Selection::Share(share::attach(client, path).await?));
+                return Ok(Selection::Share(
+                    share::attach(client, path, verbose).await?,
+                ));
             }
             (Owner::Standalone(Role::Share), Vec::new())
         }
@@ -199,24 +204,17 @@ pub(super) async fn select(root: &Path, operation: &Operation<'_>) -> Result<Sel
             let dir = root.join(owner.directory());
             if matches!(action, Action::Leave(_)) {
                 // As for stop, keep the account gate through endpoint release.
-                return leave(&dir, &status, action).await;
+                return leave(root, &dir, status.host, action).await;
             }
             let client = Attachment::connect(&dir).await?;
             drop(gate);
             if matches!(action, Action::Open(_)) {
                 return Ok(Selection::Open(Some((client, owner))));
             }
-            let reply = if matches!(action, Action::List(_)) {
-                client
-                    .listing(READER_ACTION, &action.encode())
-                    .await??
-                    .output()?
-            } else {
-                client.command(READER_ACTION, &action.encode()).await??
-            };
-            return Ok(Selection::Output(reply));
+            let listing = client.listing(READER_ACTION, &action.encode()).await??;
+            return Ok(Selection::Output(listing.output(verbose)?));
         }
-        Operation::Status => return Ok(Selection::Output(status.display().into_bytes())),
+        Operation::Status => return Ok(Selection::Status(status)),
         Operation::Stop { .. } | Operation::Unserve => unreachable!(),
     };
     if let Owner::Standalone(role) = owner
@@ -264,53 +262,64 @@ async fn stop(dir: &Path, owner: Owner, recovery: Option<&Lease>) -> Result<bool
     Ok(true)
 }
 
-async fn leave(dir: &Path, status: &Status, action: &Action) -> Result<Selection, Error> {
+async fn leave(root: &Path, dir: &Path, host: bool, action: &Action) -> Result<Selection, Error> {
     let reply = control::request(dir, READER_ACTION, &action.encode()).await?;
-    let (owner, share) = match (status.host, reply.as_deref()) {
-        (true, Ok([share @ 0..=2])) if control::occupied(dir)? => {
-            ("Foreground host still running.", *share)
-        }
-        (false, Ok([0])) if control::occupied(dir)? => {
-            ("Standalone reader still running.", status.share)
-        }
-        (false, Ok([])) if !control::occupied(dir)? => ("Standalone join ended.", status.share),
+    match (host, reply.as_deref()) {
+        (true, Ok([0..=2])) | (false, Ok([0])) if control::occupied(dir)? => {}
+        (false, Ok([])) if !control::occupied(dir)? => {}
         (_, Err(Rejection::NotJoined)) => return Err(Rejection::NotJoined.into()),
         _ => return Err(Error::Unknown),
-    };
-    let left = reader::left(action.alias());
-    let sharing = status::sharing(share);
-    Ok(Selection::Output(
-        format!("{left}\n{owner} {sharing}\n").into_bytes(),
-    ))
+    }
+    let left = Status::load(root).await?.left(action.alias());
+    Ok(Selection::Output(format!("{left}\n").into_bytes()))
 }
 
 async fn unserve(root: &Path) -> Result<Selection, Error> {
     let host = root.join(Owner::Host.directory());
-    let message = if control::occupied(&host)? {
+    let withdrawn = if control::occupied(&host)? {
         match control::request(&host, UNSERVE, &[]).await??.as_slice() {
-            [1] => "Foreground host still running.",
-            [0] => return Ok(Selection::Output(NOT_SERVING.into())),
+            [1] => true,
+            [0] => false,
             _ => return Err(Error::Unknown),
         }
     } else {
-        // A standalone share is the entire owner. Require its normal shutdown
-        // acknowledgement and endpoint release, without probing the reader.
+        // Withdraw first, even if the independent reader cannot be reached.
         let owner = Owner::Standalone(Role::Share);
-        if !stop(&root.join(owner.directory()), owner, None).await? {
-            return Ok(Selection::Output(NOT_SERVING.into()));
-        }
-        "Standalone serve ended."
+        stop(&root.join(owner.directory()), owner, None).await?
+    };
+    let message = if withdrawn {
+        "Sharing withdrawn. Peer listener closed. Others may still have copies."
+    } else {
+        NOT_SERVING
+    };
+    let status = Status::load(root).await?;
+    let remaining = status.remaining();
+    let next = if status.readers.joined.is_empty() {
+        ""
+    } else {
+        " To close a reader: collective leave <alias>"
     };
     Ok(Selection::Output(
-        format!(
-            "Sharing withdrawn. Peer listener and connections closed; snapshot discarded. \
-         {message} Others may still have copies.\n"
-        )
-        .into_bytes(),
+        format!("{message}\n{remaining}{next}\n").into_bytes(),
     ))
 }
 
 impl Status {
+    // The caller holds the account gate. Use a fresh view after a change:
+    // a pending join or offer may have finished while a reader drained.
+    async fn load(root: &Path) -> Result<Self, Error> {
+        let mut status = Self::default();
+        for owner in Owner::ALL {
+            status.check(root, owner).await?;
+        }
+        Ok(status)
+    }
+
+    pub(super) async fn after_exit(root: &Path) -> Result<Self, Error> {
+        let _gate = account_lock(root, false).await?.ok_or(Error::Unknown)?;
+        Self::load(root).await
+    }
+
     /// Use the prompt's own reader and check the independent share at
     /// reporting time, not just before starting a potentially slow join.
     pub(super) async fn for_reader(

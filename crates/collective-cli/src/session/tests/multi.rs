@@ -44,7 +44,7 @@ async fn reservations_serialize_aliases_and_duplicates_keep_the_original_route_e
     ]);
     let (_, requests) = publish(objects, move |peer| {
         let dir = PrivateDir::new();
-        let host = dir.spawn("host");
+        let host = dir.spawn("host --verbose");
         dir.wait_status("Foreground host");
         let trap = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let other = trap.local_addr().unwrap();
@@ -94,7 +94,8 @@ async fn reservations_serialize_aliases_and_duplicates_keep_the_original_route_e
 
         dir.spawn(&format!("join {eighth}")).finish(0);
         let full = dir.ok("status");
-        assert!(full.contains("8 joined, 0 joining, 0 leaving"));
+        assert!(full.contains("8 joined"));
+        assert!(dir.cache_report().contains("8/8 occupied"));
         assert!(
             dir.spawn(&ninth)
                 .finish(1)
@@ -157,23 +158,23 @@ async fn standalone_readers_share_only_verified_cids_and_leave_releases_only_one
             );
         }
         let status = dir.ok("status");
-        assert!(status.contains(&format!(
-            "Joined town at {root} | root verified | {total} B cached"
-        )));
-        assert!(status.contains(&format!(
-            "Joined town-2 at {archive} | root verified | {shared} B cached"
-        )));
-        assert!(status.contains(&format!("{total} B used / {STORE_BYTES} B limit")));
+        assert!(status.contains(&format!("Joined town at {root} (root verified)")));
+        assert!(status.contains(&format!("Joined town-2 at {archive} (root verified)")));
+        let cache = dir.cache_report();
+        assert!(cache.contains(&format!("town: {total} B cached")));
+        assert!(cache.contains(&format!("town-2: {shared} B cached")));
+        assert!(cache.contains(&format!("{total} B used / {STORE_BYTES} B limit")));
         let invalid = join(&file, "bad", trap.local_addr().unwrap());
         assert!(owner.at_prompt(&invalid).contains("exit 7"));
         assert_eq!(dir.ok("status"), status);
+        assert_eq!(dir.cache_report(), cache);
         assert!(
             dir.ok("leave town")
                 .contains("Standalone reader still running")
         );
         let remaining = dir.ok("status");
         assert!(!remaining.contains(&root.to_text()));
-        assert!(remaining.contains(&format!("{shared} B used /")));
+        assert!(dir.cache_report().contains(&format!("{shared} B used /")));
         assert!(
             owner
                 .at_prompt("open town-2/other.txt")
@@ -271,7 +272,7 @@ async fn an_unfit_join_does_not_evict_and_a_verified_read_can_finish_uncached() 
     let (c, _) = edition(&mut objects, "a-longer-name", b"c");
     let budget = (objects[&a].len() + objects[&b].len()) as u64;
     let listener = Listener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let mut sessions = Sessions::new(Owner::Host, Preview).unwrap();
+    let mut sessions = Sessions::new(Owner::Host, Preview, false).unwrap();
     sessions.readers = Readers::new(budget);
     let add = async |root: &Cid| add_root(&sessions, &listener, &objects, root).await;
     add(&a).await.unwrap();
@@ -304,7 +305,7 @@ async fn an_unfit_join_does_not_evict_and_a_verified_read_can_finish_uncached() 
 async fn a_draining_reader_is_hidden_but_still_occupies_its_slot_until_handoff_stops() {
     let mut objects = Objects::new();
     let listener = Listener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let sessions = Sessions::new(Owner::Host, Preview).unwrap();
+    let sessions = Sessions::new(Owner::Host, Preview, false).unwrap();
     for n in 0..8 {
         let (root, _) = edition(&mut objects, "page", &[n]);
         add_root(&sessions, &listener, &objects, &root)
@@ -398,7 +399,7 @@ async fn leave_drains_a_delayed_read_before_alias_reuse_without_cancelling_the_o
     assert!(notice.contains(&format!("against {music}")));
     let expected = objects[&music].len() + objects[&song].len() + objects[&new].len();
     let status = dir.ok("status");
-    assert!(status.contains(&format!("{expected} B used /")));
+    assert!(dir.cache_report().contains(&format!("{expected} B used /")));
     assert!(!status.contains(&old.to_text()));
     let read = dir.spawn("open town/page");
     supply(&listener, &new_page, &objects).await;
@@ -414,7 +415,7 @@ async fn eight_joins_with_a_full_length_numbered_label_pass_receipt_check() {
     let mut objects = Objects::new();
     let listener = Listener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let peer = listener.local_addr().unwrap();
-    let sessions = Sessions::new(Owner::Host, Preview).unwrap();
+    let sessions = Sessions::new(Owner::Host, Preview, false).unwrap();
     let stem = "a".repeat(30);
     let label = format!("{stem}-2");
     for n in 0..readers::SLOTS {

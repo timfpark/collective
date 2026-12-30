@@ -1,4 +1,4 @@
-//! Foreground ownership (ADRs 0019 and 0028). Each join has a distinct
+//! Foreground ownership (ADRs 0019, 0028 and 0035). Each join has a distinct
 //! route and task group. Only the reader cache is shared across joins.
 
 mod cache;
@@ -75,16 +75,45 @@ pub(super) enum Operation<'a> {
     Stop { recover_stale: bool },
 }
 
+impl Operation<'_> {
+    fn output(&self, bytes: &[u8], verbose: bool) -> Result<(), Error> {
+        crate::write_stdout(bytes).map_err(|_| Error::Output)?;
+        if verbose {
+            match self {
+                Self::Reader(Action::Leave(_)) => reader::leave_details()?,
+                Self::Unserve => writeln!(
+                    io::stderr(),
+                    "Withdrawal does not clear reader caches or recall copies."
+                )?,
+                Self::Stop { .. } => writeln!(
+                    io::stderr(),
+                    "Host, reader and share endpoints clear. No consent retained."
+                )?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum Error {
     Unknown,
     Interrupted,
     Input,
     Import,
-    Declined,
+    Declined {
+        attached: bool,
+    },
     Output,
     ReaderPrompt,
+    ShareConflict,
     Rejected(Rejection),
+    Read {
+        reason: Rejection,
+        root: collective_object::Cid,
+        network: bool,
+    },
 }
 
 impl From<io::Error> for Error {
@@ -102,21 +131,74 @@ impl From<Rejection> for Error {
 impl Error {
     pub(super) fn diagnostic(&self) -> (u8, &'static str) {
         match self {
-            Self::Unknown => (1, "UNKNOWN: check the owning terminal"),
+            Self::Unknown => (
+                1,
+                "UNKNOWN: check the owning terminal. Run 'collective status' before retrying.",
+            ),
             Self::Interrupted => (130, "Interrupted."),
             Self::Input => (1, "Cannot read terminal input."),
             Self::Import => (
                 1,
                 "Cannot serve this directory; nothing shared. Check entries, permissions and size.",
             ),
-            Self::Declined => (1, "Sharing declined. Nothing shared."),
-            Self::Output => (1, "Cannot write output. Check the destination."),
+            Self::Declined { attached: true } => (
+                1,
+                "Sharing declined. Nothing shared. Foreground host still running.",
+            ),
+            Self::Declined { attached: false } => (
+                1,
+                "Sharing declined. Nothing shared. Other sessions unchanged.",
+            ),
+            Self::Output => (
+                1,
+                "Cannot write output. Check the destination and 'collective status'.",
+            ),
             Self::ReaderPrompt => (
                 1,
                 "Ownership conflict. Use 'join <link>' at the owning reader> prompt.",
             ),
-            Self::Rejected(reason) => reader::diagnostic(*reason),
+            Self::ShareConflict => (
+                1,
+                "Sharing conflict. Only one share per account. Check 'collective status' and withdraw it with 'collective unserve' first.",
+            ),
+            Self::Rejected(reason) | Self::Read { reason, .. } => reader::diagnostic(*reason),
         }
+    }
+
+    pub(super) fn report(&self, prompt: bool, verbose: bool) -> io::Result<u8> {
+        let (code, message) = match self {
+            Self::Rejected(Rejection::NotJoined) if prompt => (
+                1,
+                "Not joined. Use 'status' to check names or 'join <link>' to add a reader.",
+            ),
+            _ => self.diagnostic(),
+        };
+        let mut err = io::stderr().lock();
+        if prompt {
+            writeln!(err, "{message} (exit {code})")?;
+        } else {
+            writeln!(err, "{message}")?;
+        }
+        match self {
+            Self::Read { root, network, .. } => {
+                writeln!(err, "Edition: {root}\n{}", status::source(*network))?;
+                if verbose {
+                    writeln!(err, "Read incomplete. No file bytes written.")?;
+                }
+            }
+            // A failed join or listing has no source receipt. Show the
+            // network policy without claiming a specific object was fetched.
+            Self::Rejected(_) if (3..=7).contains(&code) => writeln!(err, "{}", status::DIRECT)?,
+            Self::Interrupted => {
+                writeln!(err, "Check 'collective status' for remaining sessions.")?
+            }
+            Self::Unknown if verbose => writeln!(
+                err,
+                "Local control could not confirm the outcome. No automatic retry."
+            )?,
+            _ => {}
+        }
+        Ok(code)
     }
 }
 
@@ -124,15 +206,15 @@ pub(super) fn tor_only() -> bool {
     std::env::var_os("COLLECTIVE_TOR_ONLY").is_some()
 }
 
-pub(super) fn run(operation: Operation<'_>) -> Result<Option<Vec<u8>>, Error> {
+pub(super) fn run(operation: Operation<'_>, verbose: bool) -> Result<(), Error> {
     // Cargo builds the walkthrough's real binary without cfg(test). Pass the
     // override unchanged through the registry checks; never retry the default.
     #[cfg(debug_assertions)]
     if let Some(root) = std::env::var_os("COLLECTIVE_CONTROL_DIR") {
-        return run_in(Path::new(&root), operation, Preview);
+        return run_in(Path::new(&root), operation, Preview, verbose);
     }
 
-    run_in(&registry::default_root()?, operation, Preview)
+    run_in(&registry::default_root()?, operation, Preview, verbose)
 }
 
 struct Interrupt {
@@ -163,57 +245,118 @@ fn run_in(
     root: &Path,
     operation: Operation<'_>,
     handlers: impl Handlers,
-) -> Result<Option<Vec<u8>>, Error> {
-    Builder::new_current_thread().enable_all().build()?.block_on(async {
-        let mut interrupt = Interrupt::install()?;
-        let selection = tokio::select! {
-            biased;
-            () = interrupt.received() => return Err(Error::Interrupted),
-            result = registry::select(root, &operation) => result?,
-        };
-        let (server, owner, input) = match selection {
-            Selection::Output(output) => return Ok(Some(output)),
-            Selection::Share(pending) => return pending.commit().await.map(Some),
-            Selection::Open(client) => {
-                return tokio::select! {
-                    biased;
-                    () = interrupt.received() => Err(Error::Interrupted),
-                    result = open::run(&operation, client) => result.map(|()| None),
-                };
-            }
-            Selection::Prepared(client, proposal) => {
-                // Past this point we must await the outcome or report
-                // uncertainty, not mistake a late interrupt for cancellation.
-                let receipt = client.commit().await??;
-                if let Operation::Join(link) = &operation {
-                    if receipt.get(1..) != proposal.as_deref() {
-                        return Err(Error::Unknown);
-                    }
-                    reader::report(link, &receipt, None)?;
+    verbose: bool,
+) -> Result<(), Error> {
+    Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let mut interrupt = Interrupt::install()?;
+            let selection = tokio::select! {
+                biased;
+                () = interrupt.received() => return Err(Error::Interrupted),
+                result = registry::select(root, &operation, verbose) => result?,
+            };
+            let (server, owner, input) = match selection {
+                Selection::Status(status) => return status.output(verbose),
+                Selection::Output(bytes) => return operation.output(&bytes, verbose),
+                Selection::Share(pending) => {
+                    return operation.output(&pending.commit().await?, verbose);
                 }
-                return Ok(None);
-            }
-            Selection::Own(server, owner, input) => (server, owner, input),
-        };
+                Selection::Open(client) => {
+                    return tokio::select! {
+                        biased;
+                        () = interrupt.received() => Err(Error::Interrupted),
+                        result = open::run(&operation, client, verbose) => result,
+                    };
+                }
+                Selection::Prepared(client, proposal) => {
+                    // Past this point we must await the outcome or report
+                    // uncertainty, not mistake a late interrupt for cancellation.
+                    let receipt = client.commit().await??;
+                    if let Operation::Join(link) = &operation {
+                        if receipt.get(1..) != proposal.as_deref() {
+                            return Err(Error::Unknown);
+                        }
+                        reader::report(link, &receipt, None, verbose)?;
+                    }
+                    return Ok(());
+                }
+                Selection::Own(server, owner, input) => (server, owner, input),
+            };
 
-        let sessions = Sessions::new(owner, handlers)?;
-        let result = tokio::select! {
-            biased;
-            () = interrupt.received() => Err(Error::Interrupted),
-            result = sessions.start(root, &operation, &input) => result.map(|left| (None, left)),
-            result = server.serve(async |request| sessions.handle(request).await) => result.map(|stop| (Some(stop), None)).map_err(Error::from),
+            let sessions = Sessions::new(owner, handlers, verbose)?;
+            let result = tokio::select! {
+                biased;
+                () = interrupt.received() => Ok(End::Interrupted),
+                result = sessions.start(root, &operation, &input) => result,
+                result = server.serve(async |request| sessions.handle(request).await) => {
+                    result.map(End::Requested).map_err(Error::from)
+                }
+            };
+            let count = sessions.shutdown().await;
+            server.close()?;
+            result?.report(root, owner, count, verbose).await
+        })
+}
+
+enum End {
+    Requested(crate::control::StopReply),
+    Leave { alias: String, verbose: bool },
+    Eof,
+    Interrupted,
+}
+
+impl End {
+    /// Report only after the owner's tasks and control endpoint are gone.
+    async fn report(
+        self,
+        root: &Path,
+        owner: Owner,
+        count: usize,
+        verbose: bool,
+    ) -> Result<(), Error> {
+        let ended = match owner {
+            Owner::Host => "Foreground host ended. Its readers and shares are closed.",
+            Owner::Standalone(Role::Reader) => "Standalone reader ended.",
+            Owner::Standalone(Role::Share) if count == 0 => {
+                "Standalone serve ended. Nothing shared."
+            }
+            Owner::Standalone(Role::Share) => {
+                "Standalone serve ended. Others may still have copies."
+            }
         };
-        let count = sessions.shutdown().await;
-        server.close()?;
-        writeln!(io::stderr(), "Connections closed. Sessions discarded: {count}.")?;
-        let (stop, left) = result?;
-        if let Some(stop) = stop {
-            stop.acknowledge().await?;
-        } else if let Some(alias) = left {
-            writeln!(io::stderr(), "{}", reader::left(&alias))?;
+        let interrupted = matches!(self, Self::Interrupted);
+        match self {
+            Self::Requested(stop) => {
+                // The client holds the account gate and reports what survives.
+                stop.acknowledge().await?;
+                writeln!(io::stderr(), "{ended}")?;
+            }
+            Self::Leave { alias, verbose } => {
+                let status = Status::after_exit(root).await?;
+                writeln!(io::stderr(), "{}", status.left(&alias))?;
+                if verbose {
+                    reader::leave_details()?;
+                }
+            }
+            Self::Interrupted if owner == Owner::Host => writeln!(io::stderr(), "{ended}")?,
+            Self::Eof | Self::Interrupted => {
+                let status = Status::after_exit(root).await?;
+                writeln!(io::stderr(), "{ended} {}", status.remaining())?;
+            }
         }
-        Ok(None)
-    })
+        if verbose {
+            writeln!(
+                io::stderr(),
+                "Connections closed. Sessions discarded: {count}."
+            )?;
+        }
+        if interrupted {
+            return Err(Error::Interrupted);
+        }
+        Ok(())
+    }
 }
 
 fn engine(
@@ -326,6 +469,7 @@ type Slot = RwLock<Option<Share>>;
 
 struct Sessions<F> {
     owner: Owner,
+    verbose: bool,
     foreground: Option<Host>,
     readers: Readers,
     share: Slot,
@@ -334,22 +478,30 @@ struct Sessions<F> {
 }
 
 impl<F: Handlers> Sessions<F> {
-    fn new(owner: Owner, handlers: F) -> Result<Self, Error> {
+    fn new(owner: Owner, handlers: F, verbose: bool) -> Result<Self, Error> {
         let foreground = if owner == Owner::Host {
             let host = engine(None, None, None)?;
             host.start().map_err(|_| Rejection::Failed)?;
             writeln!(
                 io::stderr(),
-                "DRAFT PUBLIC | Foreground host. Ctrl-C here or collective stop to exit.\n\
-                 Control: this account only | Donated: 0 B | Announcing: no\n\
+                "Foreground host running. Ctrl-C here or 'collective stop' ends all sessions.\n\
+                 DRAFT PUBLIC | Donated: 0 B | Announcing: no\n\
                  Peer listener: none | Serving: nothing"
             )?;
+            if verbose {
+                writeln!(
+                    io::stderr(),
+                    "Control: this account only | {} reader slots | Max 1 share | {STORE_BYTES} B cache limit",
+                    readers::SLOTS
+                )?;
+            }
             Some(host)
         } else {
             None
         };
         Ok(Self {
             owner,
+            verbose,
             foreground,
             readers: Readers::new(STORE_BYTES),
             share: Slot::default(),
@@ -363,14 +515,15 @@ impl<F: Handlers> Sessions<F> {
         root: &Path,
         operation: &Operation<'_>,
         input: &[u8],
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<End, Error> {
         if let Operation::Serve(path) = operation {
             self.serve(path).await?;
         } else if let Owner::Standalone(role) = self.owner {
             let receipt = self.activate(role, input, None).await??;
             if let Operation::Join(link) = operation {
                 let status = Status::for_reader(root, self).await?;
-                let (alias, first_file) = reader::report(link, &receipt, Some(status.share))?;
+                let (alias, first_file) =
+                    reader::report(link, &receipt, Some(status.share), self.verbose)?;
                 return prompt::run(root, self, alias, first_file).await;
             }
         }
@@ -447,10 +600,10 @@ impl<F: Handlers> Sessions<F> {
             Err(error) => return Ok(Err(error)),
         };
         if self.owner == Owner::Host {
-            writeln!(
-                io::stderr(),
-                "Sharing confirmed: 1 snapshot | Transferred: {bytes} B"
-            )?;
+            writeln!(io::stderr(), "Sharing confirmed: 1 snapshot")?;
+            if self.verbose {
+                writeln!(io::stderr(), "Transferred: {bytes} B")?;
+            }
         }
         *guard = Some(session);
         Ok(Ok(Vec::new()))

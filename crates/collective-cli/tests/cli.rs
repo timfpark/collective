@@ -68,29 +68,54 @@ fn clean_install_runs_without_setup_and_removes_completely() {
     for expected in [
         "Usage: collective",
         "DRAFT PUBLIC",
-        "loopback only",
-        "Only your account controls it",
+        "Direct (loopback only; not anonymous)",
+        "Only your account controls",
         "foreground host",
         "At reader>, type 'help'",
+        "--verbose",
         "ls <alias[/path]>",
         "open <public-link> <path>",
         "open <alias>/<path>",
         "leave <alias>",
         "serve <directory>",
+        "anyone on this machine",
+        "stop --recover-stale",
+        "without prompting",
+        "frozen public snapshot",
+        "nothing and donates 0 B",
+        "Edit originals, not snapshots",
+        "No commits, publishing, durable backup",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in {help}");
+    }
+    assert!(!text.contains("DARWIN_USER_TEMP_DIR"));
+    let detailed = run_command(
+        profile::command(&executable)
+            .args(["--help", "--verbose"])
+            .env("COLLECTIVE_CONTROL_DIR", &executable)
+            .env("COLLECTIVE_TOR_ONLY", "1")
+            .current_dir(&home),
+    )
+    .unwrap();
+    assert!(detailed.status.success());
+    assert_eq!(detailed.stdout, help.as_bytes());
+    let details = String::from_utf8(detailed.stderr)
+        .unwrap()
+        .replace('\n', " ");
+    for expected in [
         "collective stop --recover-stale",
         "/run/user/<euid>/collective",
         "/tmp/collective-<euid>",
         "DARWIN_USER_TEMP_DIR",
-        "frozen public snapshot",
-        "original files stay editable",
-        "can't create a living collection or edit one in place",
-        "no versioned commits, revision history, publishing or durable backup",
         "'collective unserve', then 'collective serve ./town'",
         "send the new link",
         "Old links do not follow changes",
         "not a commit and saves no past versions",
     ] {
-        assert!(text.contains(expected), "missing {expected:?} in {help}");
+        assert!(
+            details.contains(expected),
+            "missing {expected:?} in {details}"
+        );
     }
 
     let supported = [
@@ -129,6 +154,11 @@ fn invalid_input_cannot_trigger_success_or_leak_into_diagnostics() {
     assert_rejected(&["--not-for-display"], "Unknown");
     assert_rejected(&["not-for-display", "--help"], "Unknown");
     assert_rejected(&["--help", "not-for-display"], "additional arguments");
+    assert_rejected(
+        &["--help", "--verbose", "not-for-display"],
+        "additional arguments",
+    );
+    assert_rejected(&["--verbose", "help", "--verbose"], "only once");
     assert_rejected(&["--version", "--tor-only"], "additional arguments");
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     for command in ["host", "status", "stop", "unserve"] {
@@ -181,15 +211,20 @@ fn unavailable_commands_never_report_a_session_or_print_a_link() {
 #[test]
 fn unsafe_control_overrides_fail_instead_of_reporting_account_status() {
     for invalid in ["", "relative", BIN] {
-        let output = run_command(
-            profile::command(BIN)
-                .env("COLLECTIVE_CONTROL_DIR", invalid)
-                .arg("status"),
-        )
-        .unwrap();
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        assert!(output.stdout.is_empty());
-        assert_eq!(output.stderr, b"UNKNOWN: check the owning terminal\n");
+        for args in [&["status"][..], &["status", "--verbose"]] {
+            let output = run_command(
+                profile::command(BIN)
+                    .env("COLLECTIVE_CONTROL_DIR", invalid)
+                    .args(args),
+            )
+            .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty());
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(error.starts_with("UNKNOWN: check the owning terminal"));
+            assert!(!error.contains("Stopped") && !error.contains("Sharing nothing"));
+            assert_eq!(error.contains("No automatic retry"), args.len() == 2);
+        }
     }
 }
 
@@ -233,6 +268,8 @@ fn reader_commands_reject_unsafe_links_without_echoing_input() {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     assert_rejected(&["join", &public], "Not available in draft preview");
     assert_rejected(&["join"], "No connection attempted");
+    assert_rejected(&["open", &public, "--verbose"], "No connection attempted");
+    assert_rejected(&["open", "--verbose", &public, "--verbose"], "only once");
     assert_rejected(
         &["join", &public, "not-for-display"],
         "No connection attempted",
@@ -266,6 +303,7 @@ fn reader_commands_reject_unsafe_links_without_echoing_input() {
         format!("collective://public/{root}:not-for-display"),
     ] {
         assert_rejected(&["join", &invalid], "Invalid link");
+        assert_rejected(&["join", "--verbose", &invalid], "Invalid link");
         assert_rejected(&["open", &invalid, "page"], "Invalid link");
     }
     assert_rejected(

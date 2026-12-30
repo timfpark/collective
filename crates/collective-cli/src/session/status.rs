@@ -2,10 +2,24 @@
 //! byte count. Only a confirmed share carries a public link. Never report
 //! reader endpoints or provisional names.
 
+use std::io::{self, Write};
+
 use collective_object::Cid;
 
 use super::{Error, Owner, Reply, Role, STORE_BYTES, Sessions, readers::SLOTS};
 use crate::link::{PublicLink, is_preview_cid, safe_alias};
+
+pub(super) const DIRECT: &str = "DRAFT PUBLIC | Network: Direct (loopback only; not anonymous)";
+pub(super) const STOPPED: &str =
+    "Stopped. No host, readers, shares or peer listener. No automatic start.";
+
+pub(super) fn source(network: bool) -> &'static str {
+    if network {
+        DIRECT
+    } else {
+        "DRAFT PUBLIC | Local cache; 0 peer requests"
+    }
+}
 
 impl<F> Sessions<F> {
     pub(super) async fn status(&self) -> Reply {
@@ -56,6 +70,18 @@ pub(super) struct ReaderStatus {
 impl ReaderStatus {
     pub(super) fn occupied(&self) -> bool {
         !self.joined.is_empty() || self.joining || self.leaving != 0
+    }
+
+    fn summary(&self) -> String {
+        let mut counts = format!("Readers: {} joined", self.joined.len());
+        if self.joining || self.leaving != 0 {
+            counts.push_str(&format!(
+                ", {} joining, {} leaving",
+                u8::from(self.joining),
+                self.leaving
+            ));
+        }
+        counts
     }
 }
 
@@ -164,7 +190,7 @@ impl Status {
         Ok(())
     }
 
-    pub(super) fn display(&self) -> String {
+    fn summary(&self) -> String {
         let readers = &self.readers;
         let owner = match (self.host, readers.occupied(), self.share != 0) {
             (true, false, false) => "Foreground host (idle)",
@@ -172,56 +198,113 @@ impl Status {
             (false, true, true) => "Standalone reader and serve (separate terminals)",
             (false, true, false) => "Standalone reader (join terminal)",
             (false, false, true) => "Standalone serve",
-            (false, false, false) => "none",
+            (false, false, false) => {
+                return format!(
+                    "{STOPPED}\nDRAFT PUBLIC | Offline copies: none | Donated: 0 B | Announcing: no\n"
+                );
+            }
         };
-        let network = if readers.occupied() || self.share == 1 {
-            "Direct (loopback only; not anonymous)"
-        } else {
-            "inactive"
-        };
-        let mut status = String::new();
-        if !self.host && !readers.occupied() && self.share == 0 {
-            status.push_str("Stopped. No automatic start.\n");
-        }
-        status.push_str(&format!(
-            "DRAFT PUBLIC | Owner: {owner} | Control: this account only\n\
-             Readers: {} joined, {} joining, {} leaving | {SLOTS} slots\n",
-            readers.joined.len(),
-            u8::from(readers.joining),
-            readers.leaving
-        ));
+        let mut status = format!("Owner: {owner} | {}\n", readers.summary());
         for joined in &readers.joined {
             status.push_str(&format!(
-                "Joined {} at {} | root verified | {} B cached\n",
-                joined.alias, joined.root, joined.used
+                "Joined {} at {} (root verified).\n",
+                joined.alias, joined.root
             ));
         }
-        status.push_str(&format!(
-            "Cache: evictable RAM only | {} B used / {STORE_BYTES} B limit (16 MiB shared, never served)\n\
-             Offline copies: none | Donated: 0 B | Announcing: no\n\
-             Network: {network}\n\
-             {}\n",
-            readers.total,
-            sharing(self.share)
-        ));
         if let Some(link) = &self.link {
+            let owner = if self.host { "host" } else { "serve terminal" };
             status.push_str(&format!(
-                "Snapshot: {} at {}\nPeer listener: {} (anyone on this machine)\n\
-                 Until 'collective unserve' or the owning terminal exits.\n",
+                "Serving: 1 snapshot until 'collective unserve' or the {owner} exits.\n\
+                 Snapshot: {} at {}\nPeer listener: {} (anyone on this machine)\n",
                 link.available_alias(&[]),
                 link.root(),
                 link.peer()
             ));
+        } else {
+            status.push_str(sharing(self.share));
+            status.push('\n');
         }
+        let network = if readers.occupied() || self.share == 1 {
+            DIRECT
+        } else {
+            "DRAFT PUBLIC | Network: inactive"
+        };
+        status.push_str(&format!(
+            "{network} | Donated: 0 B\n\
+             Evictable RAM cache, never served | Offline copies: none | Announcing: no\n"
+        ));
+        if !readers.joined.is_empty() {
+            let alias = match readers.joined.as_slice() {
+                [one] => one.alias.as_str(),
+                _ => "<alias>",
+            };
+            status.push_str(&format!("Close one reader: collective leave {alias} | "));
+        }
+        status.push_str("End all: collective stop\n");
         status
+    }
+
+    pub(super) fn output(&self, verbose: bool) -> Result<(), Error> {
+        crate::write_stdout(self.summary().as_bytes()).map_err(|_| Error::Output)?;
+        if verbose {
+            let readers = &self.readers;
+            let mut err = io::stderr().lock();
+            writeln!(
+                err,
+                "Control: this account only | Reader slots: {}/{SLOTS} occupied\n\
+                 Cache: {} B used / {STORE_BYTES} B limit (16 MiB shared; counts can overlap)",
+                readers.joined.len() + usize::from(readers.joining) + usize::from(readers.leaving),
+                readers.total
+            )?;
+            for joined in &readers.joined {
+                writeln!(err, "  {}: {} B cached", joined.alias, joined.used)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A result for the caller, not a second listing of names or endpoints.
+    pub(super) fn remaining(&self) -> String {
+        if self.share == 0 && !self.readers.occupied() {
+            return if self.host {
+                "Foreground host still running (idle). To end it: collective stop.".into()
+            } else {
+                "No sessions running.".into()
+            };
+        }
+        let mut remaining = String::new();
+        if self.host {
+            remaining.push_str("Foreground host still running. ");
+        } else if self.readers.occupied() {
+            remaining.push_str("Standalone reader still running. ");
+        }
+        if self.readers.occupied() {
+            remaining.push_str(&format!("{}. ", self.readers.summary()));
+        }
+        match self.share {
+            0 => remaining.push_str("Sharing nothing."),
+            1 => {
+                remaining.push_str("Still serving 1 snapshot");
+                if !self.host {
+                    remaining.push_str(" in the serve terminal");
+                }
+                remaining.push_str(". To withdraw: collective unserve.");
+            }
+            state => remaining.push_str(sharing(state)),
+        }
+        remaining
+    }
+
+    pub(super) fn left(&self, alias: &str) -> String {
+        format!("Left {alias}. Reader closed. {}", self.remaining())
     }
 }
 
 pub(super) fn sharing(state: u8) -> &'static str {
     match state {
         0 => "Peer listener: none | Serving: nothing",
-        1 => "Serving: 1 snapshot (separately confirmed on this account)",
-        2 => "Peer listener: none | Serving: pending (separate 'serve' request on this account)",
+        1 => "Serving: 1 snapshot (separately confirmed)",
+        2 => "Peer listener: none | Serving: pending (separate 'serve' request)",
         _ => Error::Unknown.diagnostic().1,
     }
 }

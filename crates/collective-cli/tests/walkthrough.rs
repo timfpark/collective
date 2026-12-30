@@ -83,12 +83,13 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
     let (root, address) = published_link(&link);
     let mut join = visitor.run(&["join", &link]);
     let (out, joined) = join.prompt();
+    assert!(joined.starts_with(&format!("Joined town at {root} (root verified).\n")));
     for field in [
-        "DRAFT PUBLIC | Standalone reader | Network: Direct (loopback only",
-        &format!("\nJoined town at {root} (root verified).\n"),
-        "Reader only: never serves its temporary RAM cache",
-        "Donated: 0 B | Announcing: no",
-        "Peer listener: none | Serving: nothing",
+        "Standalone reader",
+        "To close it: 'leave town'",
+        "DRAFT PUBLIC | Network: Direct (loopback only; not anonymous)",
+        "Donated: 0 B",
+        "No listener. Sharing nothing.",
     ] {
         assert!(joined.contains(field), "{joined}");
     }
@@ -107,7 +108,7 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
         "{receipt}"
     );
     assert!(
-        receipt.contains(&format!("\nVERIFIED {path} against {root} (5 B)\n")),
+        receipt.starts_with(&format!("VERIFIED {path} against {root} (5 B)\n")),
         "{receipt}"
     );
     assert_eq!(out, PAGE);
@@ -116,15 +117,43 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
         visitor.actions,
         ["install", "copy link", "join", "open town/page-07.txt"]
     );
+    assert_eq!(librarian.actions, ["install", "serve", "y"]);
+    println!(
+        "Public preview v1: {} visitor actions to first page; {} separate publisher actions",
+        visitor.actions.len(),
+        librarian.actions.len()
+    );
 
-    // Control checks and teardown are not visitor inputs to the first read.
+    // Optional inspections and teardown are not inputs to the first read.
+    let (help, _) = visitor.run(&["--help"]).finish();
+    visitor.enter(&mut join, "help");
+    let (out, prompt_help) = join.prompt();
+    assert!(out.is_empty());
+    let (reading, _) = visitor.run(&["status"]).finish();
     visitor.stop("reader", join);
+    let (stopped, _) = visitor.run(&["status"]).finish();
     let (status, _) = librarian.run(&["status"]).finish();
     assert!(status.contains("Owner: Standalone serve"), "{status}");
     assert!(
         status.contains(&format!("Peer listener: {address}")),
         "{status}"
     );
+    for (action, text) in [
+        ("join", joined),
+        ("open", receipt),
+        ("reader help", prompt_help),
+        ("shell help", help),
+        ("status: reading", reading),
+        ("status: sharing", status),
+        ("status: stopped", stopped),
+    ] {
+        println!(
+            "{action}: {} lines, {} bytes",
+            text.lines().count(),
+            text.len()
+        );
+    }
+    serve.expect_reads(0);
     librarian.stop("share", serve);
     peer::assert_closed(address);
     visitor.uninstall("reader");
@@ -153,7 +182,10 @@ fn a_crashed_share_needs_explicit_recovery_and_fresh_consent() {
     }
     for _ in 0..2 {
         let (out, err) = publisher.run(&["stop", "--recover-stale"]).finish();
-        assert_eq!(out, "Stopped. No peer listener. No automatic start.\n");
+        assert_eq!(
+            out,
+            "Stopped. No host, readers, shares or peer listener. No automatic start.\n"
+        );
         assert!(err.is_empty());
         publisher.released("share");
     }
@@ -211,7 +243,8 @@ fn joining_a_different_snapshot_with_the_same_name_keeps_only_the_confirmed_shar
             assert_eq!(peer::network_sockets(join.child.id()), 0);
             (notice, Some(join))
         };
-        assert!(notice.contains("already serving a separately confirmed snapshot"));
+        assert!(notice.contains("Separate confirmed share for anyone on this machine"));
+        assert!(notice.contains("Leaving does not withdraw it"));
         for hidden in [
             "local.txt",
             "unrelated",
@@ -270,8 +303,16 @@ fn browsing_stays_reader_only_and_publisher_loss_does_not_delete_a_name() {
         "{notice}"
     );
     visitor.private_socket("reader");
-    let (cold, _) = visitor.run(&["status"]).finish();
-    check_reader(&cold, &root, top.len(), &join);
+    let (cold, details) = visitor.run(&["status", "--verbose"]).finish();
+    check_reader(&cold, &details, &root, top.len(), &join);
+    assert_eq!(visitor.run(&["status"]).finish(), (cold, String::new()));
+    for args in [&["help"][..], &["help", "--verbose"]] {
+        visitor.run(args).finish();
+        visitor.enter(&mut join, &args.join(" "));
+        let (out, help) = join.prompt();
+        assert!(out.is_empty() && help.contains("open town/page-07.txt"));
+    }
+    observer.expect_no_dials();
 
     visitor.enter(&mut join, "ls town");
     assert_eq!(join.prompt().0, b"archive/\npage-07.txt\n");
@@ -288,8 +329,14 @@ fn browsing_stays_reader_only_and_publisher_loss_does_not_delete_a_name() {
         6,
         "Integrity failure: peer bytes did not match the CID; discarded.",
     );
-    let (after_failure, _) = visitor.run(&["status"]).finish();
-    check_reader(&after_failure, &root, top.len() + listing.len(), &join);
+    let (after_failure, details) = visitor.run(&["status", "--verbose"]).finish();
+    check_reader(
+        &after_failure,
+        &details,
+        &root,
+        top.len() + listing.len(),
+        &join,
+    );
 
     visitor.enter(&mut join, "open town/page-07.txt");
     let file = observer.forward(address, &page);
@@ -297,9 +344,21 @@ fn browsing_stays_reader_only_and_publisher_loss_does_not_delete_a_name() {
     let verified = format!("VERIFIED town/page-07.txt against {root} (5 B)");
     assert_eq!(out, PAGE);
     assert!(receipt.contains(&verified), "{receipt}");
-    visitor.enter(&mut join, "status");
-    let warm = String::from_utf8(join.prompt().0).unwrap();
-    check_reader(&warm, &root, top.len() + listing.len() + file.len(), &join);
+    visitor.enter(&mut join, "status --verbose");
+    let (output, log) = join.prompt();
+    let warm = String::from_utf8(output).unwrap();
+    let details = log.strip_suffix("reader> ").unwrap();
+    check_reader(
+        &warm,
+        details,
+        &root,
+        top.len() + listing.len() + file.len(),
+        &join,
+    );
+    assert_eq!(
+        visitor.run(&["status", "--verbose"]).finish(),
+        (warm.clone(), details.to_owned())
+    );
     observer.expect_no_dials();
 
     serve.expect_reads(3);
@@ -382,8 +441,8 @@ fn a_full_cache_still_needs_the_peer_and_never_answers_a_reverse_read() {
         observer.supply(part.cid(), part.raw_bytes());
     }
     join.expect_book(&contents);
-    let (full, _) = visitor.run(&["status"]).finish();
-    check_reader(&full, root.cid(), used, &join);
+    let (full, details) = visitor.run(&["status", "--verbose"]).finish();
+    check_reader(&full, &details, root.cid(), used, &join);
 
     visitor.enter(&mut join, "open town/book");
     let mut connection = observer.reply(overflow.cid(), overflow.raw_bytes(), "keep-alive");
@@ -393,8 +452,10 @@ fn a_full_cache_still_needs_the_peer_and_never_answers_a_reverse_read() {
     connection
         .write_all(&peer::get(retained[0].cid(), "close"))
         .unwrap();
-    visitor.enter(&mut join, "status");
-    assert_eq!(join.prompt().0, full.as_bytes());
+    visitor.enter(&mut join, "status --verbose");
+    let (out, log) = join.prompt();
+    assert_eq!(out, full.as_bytes());
+    assert_eq!(log, format!("{details}reader> "));
     assert_eq!(rustix::io::ioctl_fionread(&connection).unwrap(), 0);
     visitor.stop("reader", join);
     peer::expect_no_reply(connection);
@@ -435,20 +496,23 @@ fn child(parent: &Cid, bytes: &[u8], name: &str) -> Cid {
     directory.lookup(name).unwrap().unwrap().child.cid().clone()
 }
 
-fn check_reader(status: &str, root: &Cid, used: usize, join: &Running) {
+fn check_reader(status: &str, details: &str, root: &Cid, used: usize, join: &Running) {
     assert!((1..=CACHE_LIMIT).contains(&used));
     for field in [
         "Owner: Standalone reader",
-        "Readers: 1 joined, 0 joining, 0 leaving | 8 slots",
+        "Readers: 1 joined",
         "Peer listener: none | Serving: nothing",
         &format!("Joined town at {root}"),
-        &format!(
-            "Cache: evictable RAM only | {used} B used / {CACHE_LIMIT} B limit (16 MiB shared, never served)"
-        ),
-        "Offline copies: none | Donated: 0 B | Announcing: no",
+        "Evictable RAM cache, never served",
+        "Donated: 0 B",
+        "Offline copies: none | Announcing: no",
     ] {
         assert!(status.contains(field), "{status}");
     }
+    assert!(!status.contains(" B used") && !status.contains("slots"));
+    assert!(details.contains("Reader slots: 1/8 occupied"));
+    assert!(details.contains(&format!("Cache: {used} B used / {CACHE_LIMIT} B limit")));
+    assert!(details.contains(&format!("town: {used} B cached")));
     assert_eq!(peer::network_sockets(join.child.id()), 0);
 }
 
@@ -559,10 +623,10 @@ impl Account {
         self.released(role);
         self.stop_command();
         self.stop_command();
-        let (status, _) = self.run(&["status"]).finish();
+        let (status, details) = self.run(&["status", "--verbose"]).finish();
         assert!(
-            status.starts_with("Stopped.") && status.contains("| 0 B used /"),
-            "{status}"
+            status.starts_with("Stopped.") && details.contains("Cache: 0 B used /"),
+            "{status} {details}"
         );
         fs::remove_file(self.home.join("collective")).unwrap();
         self.released(role);

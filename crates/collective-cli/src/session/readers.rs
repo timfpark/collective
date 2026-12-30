@@ -252,12 +252,17 @@ impl<F: Handlers> Sessions<F> {
         self.accept_join(proposal).await
     }
 
-    pub(super) async fn prompt_join(&self, root: &Path, input: &str) -> Result<String, Error> {
+    pub(super) async fn prompt_join(
+        &self,
+        root: &Path,
+        input: &str,
+        verbose: bool,
+    ) -> Result<String, Error> {
         let link = reader::parse_link(input.as_bytes())?;
         let proposal = self.readers.prepare(&link, None, &self.handlers).await?;
         let status = Status::for_reader(root, self).await?;
         let receipt = self.accept_join(proposal).await??;
-        let (alias, _) = reader::report(&link, &receipt, Some(status.share))?;
+        let (alias, _) = reader::report(&link, &receipt, Some(status.share), verbose)?;
         Ok(alias.to_owned())
     }
 
@@ -265,10 +270,10 @@ impl<F: Handlers> Sessions<F> {
         match self.readers.commit(proposal.change).await {
             Err(reason) => return Ok(Err(reason)),
             Ok(Some(bytes)) if self.owner == Owner::Host => {
-                writeln!(
-                    io::stderr(),
-                    "Reader joined: root verified | Transferred: {bytes} B"
-                )?;
+                writeln!(io::stderr(), "Reader joined: root verified")?;
+                if self.verbose {
+                    writeln!(io::stderr(), "Transferred: {bytes} B")?;
+                }
             }
             Ok(_) => {}
         }

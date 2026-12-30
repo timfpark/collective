@@ -132,11 +132,11 @@ fn only_the_confirmed_capture_is_readable_until_withdrawal_in_either_mode() {
         fs::write(town.join(".notes/.hidden"), b"secret-text").unwrap();
         fs::write(town.join("map.bin"), vec![0xff; 65_536]).unwrap();
         let original = import_directory(&town).unwrap();
-        let host = attached.then(|| dir.spawn("host"));
+        let host = attached.then(|| dir.spawn("host --verbose"));
         if attached {
             dir.wait_status("Foreground host");
         }
-        let mut client = dir.spawn_in("serve ./town", &caller, false);
+        let mut client = dir.spawn_in("serve --verbose ./town", &caller, false);
         let notice = client.notice(b"[y/N] ");
         for field in [
             "DRAFT PUBLIC",
@@ -146,7 +146,11 @@ fn only_the_confirmed_capture_is_readable_until_withdrawal_in_either_mode() {
             ".notes/.hidden",
             "map.bin",
             "65547 B",
+            "Donated: 0 B",
             "Anyone on this machine could read it",
+            "keep copies",
+            "Prepared",
+            &original.root().cid().to_text(),
             "collective unserve",
         ] {
             assert!(notice.contains(field), "{notice}");
@@ -157,9 +161,15 @@ fn only_the_confirmed_capture_is_readable_until_withdrawal_in_either_mode() {
             attached
         );
         assert_eq!(notice.contains("foreground host exits"), attached);
+        assert_eq!(notice.contains("Confirm within 5 minutes"), attached);
         assert_eq!(notice.contains("this terminal closes"), !attached);
         assert!(dir.ok("status").contains("Serving: pending"));
-        dir.conflict("serve town");
+        let (out, conflict) = dir.spawn("serve --verbose town").finish(1);
+        assert!(out.is_empty() && !conflict.contains("[y/N]"));
+        assert!(
+            conflict.contains("Only one share per account")
+                && conflict.contains("collective unserve")
+        );
 
         fs::write(town.join("map.bin"), b"changed during confirmation").unwrap();
         let link = client.approve();
@@ -213,6 +223,13 @@ fn only_the_confirmed_capture_is_readable_until_withdrawal_in_either_mode() {
         let withdrawn = dir.ok("unserve");
         stalled.assert_closed(&link);
         assert!(withdrawn.contains("Others may still have copies"));
+        assert!(withdrawn.contains("collective leave <alias>"));
+        assert!(withdrawn.contains(ONE_READER));
+        assert!(withdrawn.contains(if attached {
+            "Foreground host still running"
+        } else {
+            "Standalone reader still running"
+        }));
         if let Some(owner) = standalone {
             owner.after_link(0);
         }
@@ -297,7 +314,7 @@ fn leaving_the_same_snapshot_keeps_the_confirmed_share_fetchable() {
         assert!(serving.contains(NO_READERS) && serving.contains("Serving: 1 snapshot"));
         assert!(serving.contains(&format!("Snapshot: town at {}", link.root())));
         assert!(serving.contains(&link.peer().to_string()));
-        assert!(serving.contains("0 B used /"));
+        assert!(dir.cache_report().contains("0 B used /"));
 
         let mut client = dir.spawn(&format!("join {link}"));
         let reader = if attached {
@@ -310,6 +327,7 @@ fn leaving_the_same_snapshot_keeps_the_confirmed_share_fetchable() {
             Some(client)
         };
         let cold = dir.ok("status");
+        let initial_cache = dir.cache_report();
         assert!(cold.contains(&format!("Joined town at {}", link.root())));
         assert!(cold.contains(&format!("Snapshot: town at {}", link.root())));
         assert!(cold.contains(if attached {
@@ -319,9 +337,13 @@ fn leaving_the_same_snapshot_keeps_the_confirmed_share_fetchable() {
         }));
         assert_eq!(dir.spawn("open town/page").finish(0).0, "1890\n");
         let warm = dir.ok("status");
-        assert_ne!(cold, warm);
-        assert!(warm.contains(&format!("{total} B used / {STORE_BYTES} B limit")));
-        assert!(warm.contains("Offline copies: none | Donated: 0 B | Announcing: no"));
+        assert_eq!(cold, warm);
+        let cache = dir.cache_report();
+        assert_ne!(initial_cache, cache);
+        assert!(cache.contains(&format!("{total} B used / {STORE_BYTES} B limit")));
+        assert!(
+            warm.contains("Donated: 0 B") && warm.contains("Offline copies: none | Announcing: no")
+        );
         if attached {
             assert!(
                 dir.spawn(&format!("join {link}"))
@@ -334,19 +356,24 @@ fn leaving_the_same_snapshot_keeps_the_confirmed_share_fetchable() {
         }
         assert!(dir.spawn("leave other").finish(1).1.contains("Not joined"));
         assert_eq!(dir.ok("status"), warm);
+        assert_eq!(dir.cache_report(), cache);
 
         let (left, err) = dir.spawn_with_policy("leave town", true).finish(0);
         assert!(
-            err.is_empty() && left.contains("Left town.") && left.contains("Serving: 1 snapshot")
+            err.is_empty()
+                && left.contains("Left town.")
+                && left.contains("Still serving 1 snapshot")
         );
+        assert!(left.contains("collective unserve"));
+        assert_eq!(left.contains("Foreground host still running"), attached);
         if let Some(reader) = reader {
             assert!(reader.finish(0).0.is_empty());
             let mut prompt = dir.spawn(&format!("join {link}"));
             prompt.prompt();
-            prompt.answer(b"status\nleave town\n");
+            prompt.answer(b"status\nleave --verbose town\n");
             let (output, notice) = prompt.finish(0);
             assert_eq!(output, cold);
-            assert!(notice.contains("Left town."));
+            assert!(notice.contains(left.trim()) && notice.contains("Released the name"));
         }
         assert_eq!(dir.ok("status"), serving);
         for command in ["leave town", "open town/page"] {
@@ -355,7 +382,13 @@ fn leaving_the_same_snapshot_keeps_the_confirmed_share_fetchable() {
         }
         assert_eq!(dir.ok("status"), serving);
         let peer = Peer::check_and_stall(&link, &snapshot);
-        dir.ok("unserve");
+        let (withdrawn, details) = dir.spawn("unserve --verbose").finish(0);
+        assert!(details.contains("reader caches"));
+        assert!(withdrawn.contains(if attached {
+            "Foreground host still running"
+        } else {
+            "No sessions running"
+        }));
         peer.assert_closed(&link);
         if let Some(owner) = standalone {
             owner.after_link(0);
@@ -365,7 +398,8 @@ fn leaving_the_same_snapshot_keeps_the_confirmed_share_fetchable() {
         if let Some(host) = host {
             dir.ok("stop");
             let (_, log) = host.finish(0);
-            assert!(log.contains("Reader left") && log.contains("Sessions discarded: 0"));
+            assert!(log.contains("Reader left") && log.contains("Foreground host ended"));
+            assert!(!log.contains("Sessions discarded:") && !log.contains("Transferred:"));
             assert!(!log.contains("town") && !log.contains(&link.root().to_text()));
         }
     }
@@ -401,17 +435,32 @@ fn decline_unsafe_input_and_tor_only_never_activate_a_share() {
         let dir = PrivateDir::new();
         let town = dir.0.join("town");
         fs::create_dir(&town).unwrap();
+        fs::write(town.join(".hidden"), b"not printed").unwrap();
         let host = attached.then(|| dir.spawn("host"));
         if attached {
             dir.wait_status("Foreground host");
         }
         let idle = dir.ok("status");
         for response in [b"\n".as_slice(), b"n\n", b"", b"y no\n"] {
-            let mut client = dir.spawn("serve town");
-            client.notice(b"[y/N] ");
+            let verbose = response == b"n\n";
+            let mut client = dir.spawn(if verbose {
+                "serve --verbose town"
+            } else {
+                "serve town"
+            });
+            let notice = client.notice(b"[y/N] ");
+            assert!(notice.contains("Anyone on this machine") && notice.contains("keep copies"));
+            assert!(notice.contains(".hidden (11 B)") && !notice.contains("not printed"));
+            assert_eq!(notice.contains("Prepared"), verbose);
+            assert_eq!(
+                notice.contains("Closing this tab will NOT stop sharing"),
+                attached
+            );
             client.answer(response);
             let (out, err) = client.finish(1);
             assert!(out.is_empty() && err.contains("Nothing shared"));
+            assert_eq!(err.contains("Foreground host still running"), attached);
+            assert!(!err.contains("Serving ") && !err.contains("Stopped"));
             assert_eq!(dir.ok("status"), idle);
         }
         let rejected = || {
@@ -494,4 +543,60 @@ async fn mismatched_disconnected_or_withdrawn_offers_do_not_commit() {
     assert_eq!(dir.ok("status"), idle);
     dir.ok("stop");
     assert!(!host.finish(0).1.contains("Sharing confirmed"));
+}
+
+#[test]
+fn interrupting_or_stopping_pending_standalone_serve_reports_nothing_shared() {
+    let dir = PrivateDir::new();
+    let town = dir.0.join("town");
+    fs::create_dir(&town).unwrap();
+    fs::write(town.join("page"), b"1890\n").unwrap();
+
+    for verbose in [false, true] {
+        let mut client = dir.spawn(if verbose {
+            "serve --verbose town"
+        } else {
+            "serve town"
+        });
+        client.notice(b"[y/N] ");
+        assert!(dir.ok("status").contains("Serving: pending"));
+        client.signal(Signal::INT);
+        let (out, err) = client.finish(130);
+        assert!(out.is_empty(), "{out}");
+        assert!(
+            err.contains("Standalone serve ended. Nothing shared.")
+                && err.contains("No sessions running."),
+            "{err}"
+        );
+        assert!(!err.contains("Others may still have copies"), "{err}");
+        assert!(!err.contains("Serving "), "{err}");
+        assert_eq!(err.contains("Sessions discarded: 0."), verbose, "{err}");
+        assert!(dir.ok("status").starts_with("Stopped."));
+    }
+
+    let mut pending = dir.spawn("serve town");
+    pending.notice(b"[y/N] ");
+    assert!(dir.ok("stop").starts_with("Stopped."));
+    let (out, err) = pending.finish(0);
+    assert!(out.is_empty(), "{out}");
+    assert!(
+        err.contains("Standalone serve ended. Nothing shared."),
+        "{err}"
+    );
+    assert!(!err.contains("Others may still have copies"), "{err}");
+    assert!(!err.contains("Serving "), "{err}");
+    assert!(dir.ok("status").starts_with("Stopped."));
+
+    let mut active = dir.spawn("serve town");
+    active.notice(b"[y/N] ");
+    active.approve();
+    active.signal(Signal::INT);
+    let (out, err) = active.collect(130);
+    assert!(out.is_empty(), "{out}");
+    assert!(
+        err.contains("Standalone serve ended. Others may still have copies."),
+        "{err}"
+    );
+    assert!(!err.contains("Nothing shared"), "{err}");
+    assert!(dir.ok("status").starts_with("Stopped."));
 }

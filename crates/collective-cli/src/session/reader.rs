@@ -162,7 +162,7 @@ impl Joined {
 
 impl Listing {
     /// Check the complete control reply before sending any names to a terminal.
-    pub(super) fn output(self) -> Result<Vec<u8>, Error> {
+    pub(super) fn output(self, verbose: bool) -> Result<Vec<u8>, Error> {
         let text = str::from_utf8(&self.lines).map_err(|_| Error::Unknown)?;
         if (!text.is_empty() && !text.ends_with('\n'))
             || text.split_terminator('\n').enumerate().any(|(i, line)| {
@@ -171,14 +171,16 @@ impl Listing {
         {
             return Err(Error::Unknown);
         }
-        let source = if self.from_peer {
-            "Network: Direct (loopback only; not anonymous)"
-        } else {
-            "Local cache; 0 peer requests"
-        };
-        writeln!(io::stderr(), "DRAFT PUBLIC | {source}")?;
         if text.is_empty() {
             writeln!(io::stderr(), "Verified empty directory.")?;
+        }
+        writeln!(io::stderr(), "{}", status::source(self.from_peer))?;
+        if verbose {
+            writeln!(
+                io::stderr(),
+                "Checked directory CIDs and required links without opening children. Entries: {}.",
+                text.lines().count()
+            )?;
         }
         Ok(self.lines)
     }
@@ -214,28 +216,39 @@ pub(super) fn report<'a>(
     link: &PublicLink,
     receipt: &'a [u8],
     standalone_share: Option<u8>,
+    verbose: bool,
 ) -> Result<(&'a str, Option<&'a str>), Error> {
     let [share @ 0..=2, body @ ..] = receipt else {
         return Err(Error::Unknown);
     };
     let (alias, first_file, existing) = check(link, body)?;
-    let (mode, prefix, sharing) = match standalone_share {
-        Some(state @ 0..=2) => ("Standalone reader", "", state),
+    let (prefix, sharing) = match standalone_share {
+        Some(state @ 0..=2) => ("", state),
         Some(_) => return Err(Error::Unknown),
-        None => ("Attached to host", "collective ", *share),
+        None => ("collective ", *share),
     };
     let mut err = io::stderr().lock();
     let joined = if existing { "Already joined" } else { "Joined" };
-    writeln!(
-        err,
-        "DRAFT PUBLIC | {mode} | Network: Direct (loopback only; not anonymous)\n\
-        {joined} {alias} at {} (root verified).\n\
-        Reader only: never serves its temporary RAM cache | Donated: 0 B | Announcing: no",
-        link.root()
-    )?;
+    writeln!(err, "{joined} {alias} at {} (root verified).", link.root())?;
     if existing {
         writeln!(err, "Peer hint unchanged. Leave and rejoin to change it.")?;
+    } else if let Some(name) = first_file {
+        writeln!(err, "Try: {prefix}open {alias}/{name}")?;
+    } else {
+        writeln!(err, "List: {prefix}ls {alias}")?;
     }
+    if standalone_share.is_some() {
+        writeln!(
+            err,
+            "Standalone reader. To close it: 'leave {alias}'. More: 'help'."
+        )?;
+    } else {
+        writeln!(
+            err,
+            "Foreground host keeps this reader until 'collective leave {alias}' or host exit."
+        )?;
+    }
+    writeln!(err, "{} | Donated: 0 B", status::DIRECT)?;
     if sharing == 1 {
         let owner = if standalone_share.is_some() {
             "'collective serve' in another terminal"
@@ -244,23 +257,37 @@ pub(super) fn report<'a>(
         };
         writeln!(
             err,
-            "This account is already serving a separately confirmed snapshot.\n\
-             It may not be the one you joined.\n\
-             Share owner: {owner}. Check with '{prefix}status'.\n\
-             '{prefix}leave {alias}' closes the reader, not the share.\n\
-             To withdraw the share, run 'collective unserve' in a shell."
+            "Separate confirmed share for anyone on this machine. It may differ; check '{prefix}status'.\n\
+             Share owner: {owner}. Leaving does not withdraw it.\n\
+             Ends on owner exit or 'collective unserve' in a shell."
         )?;
+    } else if sharing == 0 {
+        writeln!(err, "No listener. Sharing nothing.")?;
     } else {
         writeln!(err, "{}", status::sharing(sharing))?;
     }
-    if let Some(name) = first_file {
-        writeln!(err, "Try: {prefix}open {alias}/{name}")?;
+    if verbose {
+        if existing {
+            writeln!(err, "Reused the verified binding. No new peer requests.")?;
+        } else {
+            writeln!(
+                err,
+                "Checked the root CID, directory and required links. No file contents fetched."
+            )?;
+        }
+        writeln!(
+            err,
+            "Reader cache: evictable RAM only, never served | Announcing: no"
+        )?;
     }
     Ok((alias, first_file))
 }
 
-pub(super) fn left(alias: &str) -> String {
-    format!("Left {alias}. Reader closed; name, hints and cache claims discarded.")
+pub(super) fn leave_details() -> io::Result<()> {
+    writeln!(
+        io::stderr(),
+        "Released the name, peer hint and cache entries unused by other readers."
+    )
 }
 
 /// The prompt expands shorthand before using the same grammar as shell and IPC.
@@ -370,42 +397,69 @@ pub(super) fn diagnostic(reason: Rejection) -> (u8, &'static str) {
         Rejection::Conflict => (1, "Ownership conflict. Check 'collective status'."),
         Rejection::Busy => (1, "Busy. Try again after another operation finishes."),
         Rejection::ReaderLimit => (1, "Reader limit reached. Leave a collection first."),
-        Rejection::Failed => (1, "Cannot start this session."),
+        Rejection::Failed => (1, "Cannot start this session. Check 'collective status'."),
         Rejection::NotJoined => (
             1,
-            "Not joined. Try 'collective join <public-link>' or 'collective open <public-link> <path>'.",
+            "Not joined. Check 'collective status', use 'collective join <public-link>' or read once with 'collective open <public-link> <path>'.",
         ),
-        Rejection::InvalidLink => (2, "Invalid link. No connection attempted."),
-        Rejection::InvalidPath => (2, "Invalid or unsafe path. No connection attempted."),
-        Rejection::IsDirectory => (2, "Cannot open a directory as a file."),
-        Rejection::TorOnly => (2, "Tor-only policy unsupported. No connection attempted."),
+        Rejection::InvalidLink => (
+            2,
+            "Invalid link. No connection attempted. Copy the whole public link or use a compatible client.",
+        ),
+        Rejection::InvalidPath => (
+            2,
+            "Invalid or unsafe path. Check names with 'status' and list the directory. No connection attempted.",
+        ),
+        Rejection::IsDirectory => (2, "Cannot open a directory as a file. List it with 'ls'."),
+        Rejection::TorOnly => (
+            2,
+            "Tor-only policy unsupported. No connection attempted. Use a compatible client.",
+        ),
         Rejection::Unavailable => (
             2,
             "Not available in draft preview. No connection attempted.",
         ),
         Rejection::NameAbsent => (
             3,
-            "No such name in the verified directory. Check spelling and case.",
+            "No such name in the verified directory. List it with 'ls' and check spelling and case.",
         ),
-        Rejection::NotDirectory => (3, "Not a directory. A path component names a file."),
-        Rejection::Unreachable => (4, "Unavailable from peers: unreachable."),
-        Rejection::NotHeld => (4, "Unavailable from peers: not held."),
-        Rejection::TimedOut => (4, "Unavailable from peers: timed out."),
-        Rejection::PeerFailure => (4, "Unavailable from peers: request failed."),
+        Rejection::NotDirectory => (
+            3,
+            "Not a directory. A path component names a file. Check the parent with 'ls'.",
+        ),
+        Rejection::Unreachable => (
+            4,
+            "Unavailable from peers: unreachable. Ask for a fresh link to the same snapshot.",
+        ),
+        Rejection::NotHeld => (
+            4,
+            "Unavailable from peers: not held. Ask for another source of the same snapshot.",
+        ),
+        Rejection::TimedOut => (4, "Unavailable from peers: timed out. Reconnect and retry."),
+        Rejection::PeerFailure => (
+            4,
+            "Unavailable from peers: request failed. Check the source and retry.",
+        ),
         Rejection::UnsupportedCid => (5, "Unsupported CID format; update required."),
         Rejection::UnsupportedFormat => {
             (5, "Bytes intact; cannot read this format. Update required.")
         }
         Rejection::Integrity => (
             6,
-            "Integrity failure: peer bytes did not match the CID; discarded.",
+            "Integrity failure: peer bytes did not match the CID; discarded. Check the source.",
         ),
-        Rejection::InvalidDirectory => (7, "Bytes intact; expected a valid public directory."),
+        Rejection::InvalidDirectory => (
+            7,
+            "Bytes intact; expected a valid public directory. Request a corrected snapshot.",
+        ),
         Rejection::InvalidObject => (
             7,
-            "Bytes intact; malformed or inconsistent filesystem data.",
+            "Bytes intact; malformed or inconsistent filesystem data. Request a corrected snapshot.",
         ),
-        Rejection::LinkMismatch => (7, "Bytes intact; object references disagree with links."),
+        Rejection::LinkMismatch => (
+            7,
+            "Bytes intact; object references disagree with links. Request a corrected snapshot.",
+        ),
         Rejection::Malformed | Rejection::Unsupported | Rejection::TooLarge => {
             Error::Unknown.diagnostic()
         }
