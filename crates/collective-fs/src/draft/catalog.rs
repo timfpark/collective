@@ -13,7 +13,7 @@ use collective_object::{
 };
 
 use super::directory::{Directory, DirectoryEntry, EntryKind, check_collision, validate_name};
-use super::reader::ReadError;
+use super::reader::{PageSource, ReadError};
 use super::{encode_entity, path_components, require_draft};
 use page::{Page, Span};
 
@@ -125,6 +125,22 @@ where
         policy: FormatPolicy,
         fetch: F,
     ) -> Result<Self, ObjectError> {
+        Self::from_page_source(layout, root, policy, fetch)
+    }
+}
+
+impl<F, B, E> Reader<F>
+where
+    F: PageSource<Bytes = B, Error = E>,
+    B: AsRef<[u8]>,
+{
+    /// Opt in to independent page requests for ordered proofs and full listings.
+    pub fn from_page_source(
+        layout: Layout,
+        root: ObjectRef,
+        policy: FormatPolicy,
+        fetch: F,
+    ) -> Result<Self, ObjectError> {
         require_draft(policy)?;
         if !root.is_public() {
             return Err(ObjectError::MalformedEncoding {
@@ -168,7 +184,7 @@ where
         name: &str,
     ) -> Result<Option<DirectoryEntry>, ReadError<E>> {
         let mut cursor = Cursor::new(self, directory.clone());
-        while let Some(leaf) = cursor.leaf(Some(name)).await? {
+        while let Some(leaf) = cursor.leaf(Some(name), true).await? {
             if let Some(entry) = leaf.lookup(name).map_err(ReadError::InvalidPath)? {
                 return Ok(Some(entry.clone()));
             }
@@ -329,7 +345,7 @@ pub struct Cursor<'a, F> {
 
 impl<'a, F, B, E> Cursor<'a, F>
 where
-    F: AsyncFnMut(&Cid) -> Result<B, E>,
+    F: PageSource<Bytes = B, Error = E>,
     B: AsRef<[u8]>,
 {
     fn new(reader: &'a mut Reader<F>, root: ObjectRef) -> Self {
@@ -350,6 +366,18 @@ where
     /// Return at most `PAGE_SIZE` entries. An error invalidates the listing;
     /// earlier windows alone never certify a complete result.
     pub async fn next(&mut self) -> Result<Option<&[DirectoryEntry]>, ReadError<E>> {
+        self.window(false).await
+    }
+
+    /// As [`Self::next`], but commit to consuming the entire directory.
+    /// Only then can a page source issue reads beyond this window.
+    pub async fn next_for_full_listing(
+        &mut self,
+    ) -> Result<Option<&[DirectoryEntry]>, ReadError<E>> {
+        self.window(true).await
+    }
+
+    async fn window(&mut self, full: bool) -> Result<Option<&[DirectoryEntry]>, ReadError<E>> {
         if self.reader.layout == Layout::Prefix {
             if !self.pending.is_empty() {
                 self.read_all().await?;
@@ -357,7 +385,7 @@ where
         } else if self.offset == self.current.len() {
             self.current = Vec::new();
             self.offset = 0;
-            if let Some(dir) = self.leaf(None).await? {
+            if let Some(dir) = self.leaf(None, full).await? {
                 self.current = dir.into_entries();
             }
         }
@@ -367,7 +395,7 @@ where
     }
 
     async fn read_all(&mut self) -> Result<(), ReadError<E>> {
-        while let Some(dir) = self.leaf(None).await? {
+        while let Some(dir) = self.leaf(None, false).await? {
             self.current.extend(dir.into_entries());
         }
         if self.reader.layout == Layout::Prefix && self.current.len() > PAGE_SIZE {
@@ -382,15 +410,24 @@ where
         Ok(())
     }
 
-    async fn leaf(&mut self, key: Option<&str>) -> Result<Option<Directory>, ReadError<E>> {
+    async fn leaf(
+        &mut self,
+        key: Option<&str>,
+        offer_pending: bool,
+    ) -> Result<Option<Directory>, ReadError<E>> {
         while let Some((reference, expected)) = self.pending.last() {
             let cid = reference.cid();
-            let raw = (self.reader.fetch)(cid)
-                .await
-                .map_err(|source| ReadError::Fetch {
-                    cid: cid.clone(),
-                    source,
-                })?;
+            let mut ready = Vec::new();
+            if F::OFFER_SIBLINGS && offer_pending && matches!(expected, Proof::Range(_)) {
+                ready.extend(
+                    self.pending
+                        .iter()
+                        .rev()
+                        .skip(1)
+                        .map(|(child, _)| child.cid().clone()),
+                );
+            }
+            let raw = self.reader.fetch.fetch_page(cid, &ready).await?;
             let invalid = |source| ReadError::Entity {
                 cid: cid.clone(),
                 source,

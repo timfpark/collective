@@ -15,6 +15,7 @@ mod hybrid;
 mod identity;
 mod logical;
 mod manifests;
+mod parallel;
 pub(crate) mod reads;
 pub(crate) mod shards;
 mod sizes;
@@ -75,6 +76,7 @@ pub(crate) enum Case {
     Combined,
     Catalogs,
     Manifests,
+    Parallel,
 }
 
 impl Case {
@@ -93,6 +95,7 @@ impl Case {
             Self::Combined => "combined",
             Self::Catalogs => "catalogs",
             Self::Manifests => "manifests",
+            Self::Parallel => "parallel",
         }
     }
 }
@@ -135,6 +138,7 @@ enum Fault {
     Missing,
     Corrupt,
     DropOnce,
+    Interrupt,
 }
 
 #[derive(Default)]
@@ -263,6 +267,7 @@ impl Workload {
             Case::Combined => combined::populate(&mut w)?,
             Case::Catalogs => catalogs::populate(&mut w)?,
             Case::Manifests => manifests::populate(&mut w)?,
+            Case::Parallel => parallel::populate(&mut w)?,
         }
         w.schedule(case)?;
         Ok(w)
@@ -278,6 +283,9 @@ impl Workload {
         }
         if case == Case::Manifests {
             return manifests::schedule(self, &mut rng);
+        }
+        if case == Case::Parallel {
+            return parallel::schedule(self);
         }
         for (target, checkpoint) in self.checkpoints.iter().enumerate() {
             let mut ask = |path: &str, op: Op| -> Result<(), Error> {
@@ -407,11 +415,12 @@ impl Workload {
                 Fault::Missing => "not_found",
                 Fault::Corrupt => "corrupt_bytes",
                 Fault::DropOnce => "drop_first_attempt",
+                Fault::Interrupt => "cancel_after_1ms",
             };
             Some(object([
                 ("target_index", Json::uint(i as u64)),
                 ("phase", Json::string("one_shot")),
-                ("object", Json::string("last_required")),
+                ("object", Json::string(r.fault_point(case).name())),
                 ("fault", Json::string(fault)),
             ]))
         });
@@ -499,6 +508,11 @@ impl Corpus {
             Case::Combined => ready(combined::check(&workload))?,
             Case::Catalogs => ready(catalogs::check(&workload))?,
             Case::Manifests => ready(manifests::check(&workload))?,
+            Case::Parallel => vec![ready(combined::replayed(
+                case,
+                graph::Profile::Ordered(manifests::Manifest::Indexed),
+                &workload,
+            ))?],
             Case::Trees => ready(trees::check(&workload))?,
             Case::Sizes => ready(sizes::check(&workload))?,
             _ => vec![ready(flat::check(case, &workload))?],

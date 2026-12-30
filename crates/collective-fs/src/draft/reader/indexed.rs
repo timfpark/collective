@@ -1,12 +1,12 @@
 //! Separate opt-in traversal. Finish the intersecting metadata at each
 //! height before requesting data. No sibling lookup is needed for an offset.
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use collective_object::{Cid, ObjectError, ObjectRef};
 
-use super::{EntryKind, FilePart, ReadError, Reader};
+use super::{EntryKind, FilePart, PageSource, ReadError, Reader};
 use crate::EntityError;
 use crate::draft::file_index::{Grouping, IndexNode, SCHEMA};
 
@@ -41,7 +41,7 @@ fn check_kind<E>(error: ReadError<E>) -> ReadError<E> {
 
 impl<F, B, E> Reader<F>
 where
-    F: AsyncFnMut(&Cid) -> Result<B, E>,
+    F: PageSource<Bytes = B, Error = E>,
     B: AsRef<[u8]>,
 {
     /// Read a public experimental file index, not a `file` v1 object.
@@ -118,18 +118,33 @@ where
                             child: entry.child.clone(),
                         });
                     } else {
-                        let raw = match cached.entry(cid.clone()) {
-                            Entry::Occupied(hit) => hit.into_mut(),
-                            Entry::Vacant(slot) => slot.insert(self.fetch_bytes(cid).await?),
-                        };
+                        if !cached.contains_key(cid) {
+                            // The current child intersects the range. Subsequent
+                            // siblings are needed only until its exclusive end.
+                            let mut ready = Vec::new();
+                            if F::OFFER_SIBLINGS {
+                                let mut pos = offset;
+                                for sibling in &node.entries()[i + 1..] {
+                                    if pos >= range.end {
+                                        break;
+                                    }
+                                    if !cached.contains_key(sibling.child.cid()) {
+                                        ready.push(sibling.child.cid().clone());
+                                    }
+                                    pos += sibling.length;
+                                }
+                            }
+                            let raw = self.fetch.fetch_page(cid, &ready).await?;
+                            cached.insert(cid.clone(), raw);
+                        }
                         // Recheck each occurrence, even on a cache hit: the
                         // same bytes may also occur off the right edge.
-                        let child =
-                            node.decode_child(i, raw.as_ref(), self.policy)
-                                .map_err(|source| ReadError::Entity {
-                                    cid: cid.clone(),
-                                    source,
-                                })?;
+                        let child = node
+                            .decode_child(i, cached[cid].as_ref(), self.policy)
+                            .map_err(|source| ReadError::Entity {
+                                cid: cid.clone(),
+                                source,
+                            })?;
                         next.push((cid.clone(), start, child));
                     }
                 }

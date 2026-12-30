@@ -88,6 +88,8 @@ These commands produce separate reports, never inputs to `compare`:
   Use [`--case manifests`](./filesystem-manifests.md) here or in
   `filesystem-corpus` to switch between inline bytes, a flat list and
   an index on the same ordered data leaves.
+  Use [`--case parallel`](./filesystem-parallel.md) in `filesystem-experiment`
+  to overlap independent index requests without changing the layout.
   The separate [Full and protected runs](./filesystem-experiment.md#full-and-protected-runs)
   cover both sweeps, the composition, directories and all five filesystem
   shard factors.
