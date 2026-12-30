@@ -118,7 +118,9 @@ impl Trial {
             cancel: &cancel,
             staged: BTreeMap::new(),
         };
-        let mut read = pin!(combined::answer_with_pages(profile, root, path, op, source));
+        let mut read = pin!(combined::answer_with_pages(
+            profile, root, path, op, source, None
+        ));
         if interrupt {
             let deadline = pin!(async {
                 self.interrupt.cancelled().await;

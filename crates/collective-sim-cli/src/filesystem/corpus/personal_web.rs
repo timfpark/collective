@@ -1,10 +1,10 @@
 //! Ordinary file operations, not a population model or a layout trial. All
 //! offsets, including the fixed MiB crossings, precede the first writer.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
-use collective_fs::draft::reader::{Reader, Resolved};
-use collective_object::Cid;
+use collective_fs::draft::file::File;
+use collective_fs::draft::reader::{PageSource, Reader};
 use collective_runtime::{ChaCha20Rng, DeterministicRng, DeterministicRngExt};
 
 use super::Edit::{Create, Rename};
@@ -24,7 +24,7 @@ const VIDEO: &str = "videos/coast.mp4";
 static PHOTOS: LazyLock<[String; 257]> =
     LazyLock::new(|| std::array::from_fn(|i| format!("{ALBUM}/photo-{i:03}.jpg")));
 
-const READ_WINDOW: usize = MIB;
+pub(super) const READ_WINDOW: usize = MIB;
 
 fn photo_sizes(tiny: bool) -> [usize; 4] {
     let unit = if tiny { 256 } else { 16 * 1024 };
@@ -243,20 +243,18 @@ pub(super) fn generate(mut w: Workload, tiny: bool) -> Result<Workload, Error> {
 /// The verified file, not the oracle or a nominal part count, supplies EOF.
 pub(super) async fn read<F, E>(
     reader: &mut Reader<F>,
+    file: &File,
     path: &str,
     mut first_window: impl FnMut(),
 ) -> Result<Answer, Error>
 where
-    F: AsyncFnMut(&Cid) -> Result<Arc<[u8]>, E>,
+    F: PageSource<Error = E>,
     E: std::error::Error + Send + Sync + 'static,
 {
-    let Resolved::File(file) = reader.resolve(path).await? else {
-        return Err(format!("expected a file at {path}").into());
-    };
     let mut bytes = Vec::new();
     for start in (0..file.byte_len()).step_by(READ_WINDOW) {
         let end = (start + READ_WINDOW as u64).min(file.byte_len());
-        let window = reader.read_file_root(&file, Some(start..end)).await?;
+        let window = reader.read_file_root(file, Some(start..end)).await?;
         if window.len() as u64 != end - start {
             return Err(format!("incomplete read at {path}:{start}..{end}").into());
         }

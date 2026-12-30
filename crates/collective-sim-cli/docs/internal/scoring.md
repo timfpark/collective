@@ -65,6 +65,16 @@ extra round trips against flat by matched target, not by comparing
 averages or tree heights. Keep repair deadline misses separate from
 successful reads after late work.
 
+The [FSX-18 renderer](../../src/filesystem/corpus/gate/adaptive/verdict.rs)
+reads sealed [observations](../../src/filesystem/corpus/gate/adaptive/observe.rs)
+without starting a simulator. Recompute sizing p95 from cold completions,
+take cutter TX from edit three and use the fault case's full 257-name
+listing for retrieval. Keep integer pairs in seed order. The shared
+classifier applies the 10% relative threshold on Full. Require negative
+paired medians on both held batches. First apply capacity and per-depth
+serial request limits to each combined layout. Never credit a parallel
+wave as a single serial call or a capacity gain as a speedup.
+
 ## Follow a metric across milestones
 
 [`milestone`](../../src/milestone/mod.rs) defines series identity.

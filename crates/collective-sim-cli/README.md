@@ -54,6 +54,8 @@ The [page read trial](./docs/external/filesystem-parallel.md) compares
 one and four concurrent requests for the same objects. The
 [batch trial](./docs/external/filesystem-batch.md) sends several missing
 page identifiers in one simulated request on that same archive. The
+[adaptive evaluation](./docs/external/filesystem-adaptive.md) checks
+both layout changes together before judging retrieval on a fixed graph. The
 [filesystem shard experiment](./docs/external/filesystem-shards.md) measures
 how many bytes and how much time it takes to preserve those edits. A
 separate [local benchmark](./docs/external/filesystem-benchmark.md) checks

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use collective_fs::EntityError;
-use collective_fs::draft::catalog::Reader;
+use collective_fs::draft::catalog::{Layout, Reader};
 use collective_fs::draft::directory::{DirectoryEntry, EntryKind};
 use collective_fs::draft::file_index::{FANOUT, Grouping, IndexNode, SCHEMA};
 use collective_fs::draft::reader::{PageSource, ReadError, Reader as FileReader};
@@ -13,7 +13,7 @@ use collective_storage::LocalStoreError;
 
 use super::{CUTOFF, Error, FileRoot, FileSchema, Graph, Manifest, Op, Profile};
 use crate::filesystem::DRAFT;
-use crate::filesystem::corpus::{Answer, ready};
+use crate::filesystem::corpus::{Answer, personal_web, ready};
 
 impl FileRoot {
     pub fn decode_ordered(
@@ -65,7 +65,7 @@ where
     F: AsyncFnMut(&Cid) -> Result<Arc<[u8]>, E> + Clone,
     E: std::error::Error + Send + Sync + 'static,
 {
-    answer_with_pages(profile, root, path, op, fetch).await
+    answer_with_pages(profile, root, path, op, fetch, None).await
 }
 
 pub(in crate::filesystem::corpus) async fn answer_with_pages<E>(
@@ -74,11 +74,15 @@ pub(in crate::filesystem::corpus) async fn answer_with_pages<E>(
     path: &str,
     op: &Op,
     mut fetch: impl PageSource<Bytes = Arc<[u8]>, Error = E> + Clone,
+    first_window: Option<&mut (dyn FnMut() + Send)>,
 ) -> Result<Answer, Error>
 where
     E: std::error::Error + Send + Sync + 'static,
 {
-    let layout = profile.catalog_layout().ok_or("missing catalog layout")?;
+    let layout = match profile {
+        Profile::Flat => Layout::Flat,
+        _ => profile.catalog_layout().ok_or("missing catalog layout")?,
+    };
     let mut reader = Reader::from_page_source(layout, root.clone(), DRAFT, fetch.clone())?;
     if let Op::List(limit) = op {
         let mut cursor = reader.list(path).await?;
@@ -121,7 +125,7 @@ where
     let cid = entry.child.cid();
     let raw = fetch.fetch_page(cid, &[]).await?;
     let file = match profile {
-        Profile::Ordered(policy) => FileRoot::decode_ordered(policy, &entry.child, &raw),
+        Profile::Combined(_, policy) => FileRoot::decode_ordered(policy, &entry.child, &raw),
         _ => profile
             .file_schema()
             .decode(&entry.child, &raw, DRAFT)
@@ -142,6 +146,12 @@ where
         Op::List(_) => unreachable!(),
     };
     let mut files = FileReader::from_page_source(root, DRAFT, fetch)?;
+    if let Some(first_window) = first_window {
+        let FileRoot::File(file) = file else {
+            return Err("personal-web playback requires a flat file manifest".into());
+        };
+        return personal_web::read(&mut files, &file, path, first_window).await;
+    }
     Ok(Answer::Bytes(match file {
         FileRoot::File(file) => files.read_file_root(&file, Some(range)).await?,
         FileRoot::Index(index) => {

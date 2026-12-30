@@ -1,5 +1,5 @@
-//! FSX-13b: one composition check, not a sweep or a causal comparison.
-//! Freeze paths, splices, answers and failing requests before either writer.
+//! The FSX-13b control and FSX-18 factorial share one set of paths, splices,
+//! answers and failing requests frozen before any writer.
 
 mod measure;
 mod reader;
@@ -17,23 +17,32 @@ use collective_runtime::{ChaCha20Rng, DeterministicRng};
 use super::chunks::{Algorithm, Policy};
 use super::flat::{self, Control};
 use super::graph::{FileRoot, Graph, Profile};
-use super::identity::Gate;
+use super::identity::{Gate, Nodes};
 use super::manifests::{self, Manifest};
 use super::{
     Case, Edit, Error, Fault, Image, Json, MIB, Node, Op, Origin, PATCH, Report, Request, Source,
     WINDOW, Workload, directories, object, splice,
 };
 pub(super) use reader::{Directory, answer, answer_with_pages};
-use writer::Edition;
+pub(super) use writer::Edition;
 
 pub(super) const SCAN: &str = "shelf/scan.bin";
 const MOVED: &str = "shelf/moved.bin";
 const PAGE: &str = "shelf/page.txt";
 const EMPTY: &str = "shelf/empty.txt";
-const REEL: &str = "shelf/reel.bin";
+pub(super) const REEL: &str = "shelf/reel.bin";
 pub(super) const GAP: &str = "item-000031a";
 pub(super) const CUTOFF: usize = FileSchema::Inline16KiB.inline_limit();
-pub(super) const ARMS: [Profile; 2] = [Profile::Flat, Profile::Ordered(Manifest::Indexed)];
+pub(super) const REFERENCE: Profile = Profile::Combined(Layout::Ordered, Manifest::Indexed);
+pub(super) const ADAPTIVE: Profile = Profile::Combined(Layout::Adaptive, Manifest::Adaptive);
+pub(super) const ARMS: [Profile; 2] = [Profile::Flat, REFERENCE];
+pub(super) const MATRIX: [Profile; 5] = [
+    Profile::Flat,
+    REFERENCE,
+    Profile::Combined(Layout::Adaptive, Manifest::Indexed),
+    Profile::Combined(Layout::Ordered, Manifest::Adaptive),
+    ADAPTIVE,
+];
 pub(super) const GEAR: Policy = Policy {
     algorithm: Algorithm::Gear,
     min: WINDOW,
@@ -229,7 +238,7 @@ pub(super) async fn evaluate(case: Case, profile: Profile, w: &Workload) -> Resu
             Profile::Flat | Profile::Catalog(Layout::Flat) => {
                 flat::unsupported(profile, &c.inventory)
             }
-            Profile::Ordered(Manifest::Flat) => manifests::flat_limit(&c.image)?,
+            Profile::Combined(_, Manifest::Flat) => manifests::flat_limit(&c.image)?,
             _ => None,
         };
         if let Some(limit) = limit {
@@ -372,6 +381,47 @@ pub(super) async fn check(workload: &Workload) -> Result<Vec<Control>, Error> {
                     format!("combined seed {} {}: {e}", workload.draw.data, profile.id())
                 })?,
         );
+    }
+    Ok(controls)
+}
+
+/// FSX-18 shares the ordered Gear occurrences, not roots, between layouts.
+/// A retrieval schedule never gets a writer or a copy of the logical image.
+pub(super) async fn matrix(case: Case, w: &Workload) -> Result<Vec<Control>, Error> {
+    let profiles: &[Profile] = match case {
+        Case::Combined => &MATRIX,
+        Case::Batch => &[REFERENCE, ADAPTIVE],
+        Case::PersonalWeb { .. } => &[Profile::Flat, ADAPTIVE],
+        _ => return Err("not a combined archive trial".into()),
+    };
+    let mut controls = Vec::new();
+    for &profile in profiles {
+        controls.push(replayed(case, profile, w).await?);
+    }
+    for (i, checkpoint) in w.checkpoints.iter().enumerate() {
+        let mut shared = None;
+        for (profile, control) in profiles.iter().zip(&controls) {
+            if *profile == Profile::Flat || !control.report.passed {
+                continue;
+            }
+            let graph = control.graphs[i].as_ref().ok_or("missing Gear edition")?;
+            let nodes = Nodes::read(graph)?;
+            if case == Case::Batch && checkpoint.id == "anchored" {
+                let parts = &nodes.parts[super::SCAN];
+                if parts.len() != 257
+                    || parts[0].length != WINDOW as u64
+                    || parts[..256].iter().any(|p| *p != parts[0])
+                    || parts[256].length != PATCH.len() as u64
+                    || nodes.indexes[super::SCAN].is_empty()
+                {
+                    return Err("missing 257-occurrence file-index fault witness".into());
+                }
+            }
+            if shared.as_ref().is_some_and(|parts| parts != &nodes.parts) {
+                return Err(format!("{}: unmatched Gear leaves", checkpoint.id).into());
+            }
+            shared = Some(nodes.parts);
+        }
     }
     Ok(controls)
 }

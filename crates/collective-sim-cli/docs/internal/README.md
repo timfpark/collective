@@ -144,11 +144,13 @@ parts, file and directory nodes, roots and the exact reachable bytes.
 The [personal web generator](../../src/filesystem/corpus/personal_web.rs)
 freezes the operations and cache schedule before building any objects.
 Use the [recursive editor](../../src/filesystem/corpus/combined/writer.rs)
-in flat mode against the ordinary snapshot builder. Withhold all graphs
+in flat mode against the ordinary snapshot builder. FSX-18 also exercises
+both adaptive layouts. Withhold all graphs
 on a single identity mismatch. During [playback](../external/filesystem-experiment.md#personal-web)
 take the first timestamp only after the application reader returns a
 verified window. Check the whole result against the oracle before giving
-credit. Local hits need no simulated time estimate.
+credit. A Gear part straddling two playback windows should produce a
+local hit, not a second transfer. Local hits need no simulated time estimate.
 
 The [publication trial](../../src/filesystem/corpus/publication/mod.rs)
 uses just the generated blog and one photo. [Freeze](../../src/filesystem/corpus/publication/fixture.rs)
@@ -219,23 +221,22 @@ even when the flat control cannot build it. See the
 [Smoke case and expected failures](../external/filesystem-experiment.md#combined-public-tree).
 
 The [adaptive directory case](../../src/filesystem/corpus/catalogs.rs)
-uses the same recursive editor with fixed v1 files. For FSX-18 use
+uses the same recursive editor with fixed v1 files. For that diagnostic use
 `catalogs::evaluate(Layout::Adaptive, ...)` and only its gated graphs.
 Compare with the [fixed trial's clean import](../../src/filesystem/corpus/directories/history.rs)
 within each policy. Across policies compare only the file references.
-Keep the [directory trial](../external/filesystem-catalogs.md) out of
-the protected runs. `ColdChecks` pairs actual serial calls per directory
+In the [directory trial](../external/filesystem-catalogs.md),
+`ColdChecks` pairs actual serial calls per directory
 using the page boundaries from the full traversal, not the test oracle.
 
 The [manifest trial](../../src/filesystem/corpus/manifests.rs) reuses that
-writer and reader with ordered directories in all three arms. For FSX-18
+writer and reader with ordered directories in all three arms. For that case
 use `manifests::evaluate(Manifest::Adaptive, ...)` and only its gated
 graphs. Choose from the final length and occurrence count **before**
 consulting the index cache. Audit the complete ordered leaves across
 arms, not root identity across policies. `ColdChecks` pairs actual
 cold file metadata calls with flat by network, seed and target. See the
-[development run](../external/filesystem-manifests.md). Do not add it to
-the protected trials here.
+[development run](../external/filesystem-manifests.md).
 
 The [archive runner](../../src/filesystem/corpus/reads.rs) seeds the
 publisher from those checked graphs only. Keep the [expected paths](../../src/filesystem/corpus/reads/audit.rs)
@@ -301,6 +302,25 @@ The [paired summaries](./scoring.md#compare-paired-seeds) consume the same
 reports that are hashed and optionally saved. See the [commands](../external/filesystem-experiment.md#full-and-protected-runs)
 and [miniature tests](../../src/filesystem/corpus/gate/tests.rs); do not
 run the protected gate in everyday CI.
+
+For [FSX-18](../external/filesystem-adaptive.md) start at the
+[adaptive plan](../../src/filesystem/corpus/gate/adaptive.rs).
+`combined::matrix` checks ordered data occurrences across the four Gear
+policies. Only the last policy shares its `Plan` across serial, parallel
+and batched reads. `Case::Batch` uses 256 repeated parts before the tail
+only in this tier. Keep the 32-part FSX-16/17 controls intact.
+
+The [archive](../../src/filesystem/corpus/gate/adaptive/archive.rs)
+publishes complete case/profile/seed files without clobbering them.
+Separate replay receipts bind fresh byte comparisons to the Full seal.
+The [reader](../../src/filesystem/corpus/gate/adaptive/observe/files.rs)
+validates every cache phase and derives the endpoints before
+[scoring](./scoring.md#compare-paired-seeds). Run the opt-in Smoke test:
+
+```sh
+cargo test --locked --release -p collective-sim-cli --test sim_cli_e2e \
+  filesystem_adaptive_smoke -- --ignored
+```
 
 ## Check costs outside the virtual clock
 

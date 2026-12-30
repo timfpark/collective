@@ -77,6 +77,53 @@ fn benchmark(case: &str, layout: &str) -> TestJson {
 }
 
 #[test]
+#[ignore = "opt-in FSX-18 local benchmark, no hardware thresholds"]
+fn filesystem_benchmark_adaptive_measures_real_edits_and_unsupported_controls() {
+    let directory = benchmark("quick", "adaptive");
+    let catalogs = directory.obj()["results"].obj()["catalogs"].arr();
+    assert!(
+        catalogs
+            .iter()
+            .any(|c| c.obj()["id"].as_str() == "names-257"
+                && c.obj()["history_independent"].as_bool())
+    );
+    let mut fixture = None;
+    let mut policies = BTreeSet::new();
+    for layout in ["flat", "ordered", "adaptive"] {
+        let report = benchmark("combined", layout);
+        let root = report.obj();
+        assert!(policies.insert(root["policy"].as_str().to_owned()));
+        let hash = root["fixture_sha256"].as_str();
+        assert_eq!(fixture.get_or_insert_with(|| hash.to_owned()), hash);
+        let results = root["results"].obj();
+        assert!(results["history_independent"].as_bool());
+        let rows: BTreeMap<_, _> = results["checkpoints"]
+            .arr()
+            .iter()
+            .map(TestJson::obj)
+            .map(|row| (row["id"].as_str(), row))
+            .collect();
+        for name in ["names-257", "parts-257"] {
+            assert_eq!(
+                rows[name]["status"].as_str() == "unsupported",
+                layout == "flat"
+            );
+        }
+        for key in ["root_cid", "reachable_sha256"] {
+            assert_eq!(rows["original"][key], rows["undo-name"][key]);
+            assert_eq!(rows["parts-256"][key], rows["undo-part"][key]);
+        }
+        let edit = rows["insert"]["incremental_edit"].obj();
+        assert_eq!(edit["measurement"].obj()["samples"].arr().len(), 3);
+        let proxy = edit["new_objects_proxy"].as_u64() as usize;
+        assert_eq!(
+            root["disk_proxies"].arr()[proxy].obj()["bytes"],
+            edit["measurement"].obj()["units_per_operation"]
+        );
+    }
+}
+
+#[test]
 #[ignore = "opt-in FSX-12 real CPU and temporary I/O; no timing thresholds"]
 fn filesystem_benchmark_replays_the_file_controls_and_verified_access_sizes() {
     for (case, layout) in [("sizes", "fixed-64"), ("trees", "anchored")] {

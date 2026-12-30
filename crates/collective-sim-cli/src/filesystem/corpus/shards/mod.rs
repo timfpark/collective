@@ -13,7 +13,7 @@ use collective_sim::HostConfig;
 
 use super::{Error, Json, Report, hash, object, ready};
 use crate::experiment::copies::{self, Cluster};
-use crate::filesystem::{COHORT, Links, PROFILES};
+use crate::filesystem::{COHORT, Links};
 use crate::scorecard::{SIMULATOR_VERSION, nearest_rank_u64};
 use inputs::{Publication, Step};
 
@@ -204,7 +204,7 @@ pub(super) fn measure(
         factor.name()
     );
     let mut pairs = Vec::new();
-    for (name, _) in PROFILES {
+    for (name, _) in links.profiles() {
         let (_, config) = links.broadband(name, copies::BUDGET)?;
         for &seed in seeds {
             let mut replay = |label, publication: &Publication| -> Result<Run, Error> {

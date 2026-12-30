@@ -45,6 +45,20 @@ pub(crate) fn host_with_transport(
 pub(crate) struct Links(BTreeMap<&'static str, LoadedLinkProfile>);
 
 impl Links {
+    pub(crate) fn only(&self, name: &'static str) -> Result<Self, Error> {
+        let profile = self
+            .0
+            .get(name)
+            .ok_or("unknown read fixture link profile")?;
+        Ok(Self(BTreeMap::from([(name, profile.clone())])))
+    }
+
+    pub(crate) fn profiles(&self) -> impl Iterator<Item = (&'static str, TransportKind)> {
+        PROFILES
+            .into_iter()
+            .filter(|(name, _)| self.0.contains_key(name))
+    }
+
     pub(crate) fn load() -> Result<Self, Error> {
         Self::from_dir(Path::new("scenarios/profiles"))
     }
