@@ -34,8 +34,9 @@ module links to Rust `//!` and `///` comments for exact contracts and errors.
   a miss. Check the opened name, then verify object bytes against the CID.
   Neither a sealed record nor a blinded lookup token belongs in `LocalStore`.
 - The [I/O adapter](../../../collective-storage-fs/docs/external/README.md)
-  implements `StoreProtection` with libsodium. Keep its key handling and
-  filesystem access outside this deterministic contract.
+  implements `LocalStore` with SQLite WAL and `StoreProtection` with
+  libsodium. Keep its key handling, recovery and filesystem access outside
+  this deterministic contract.
 - [`LocalStoreError`](../../src/error.rs): `Busy` means another owner.
   `Protection` distinguishes lock, denial, cancellation, service loss,
   unsupported setups, missing keys and a store that cannot be authenticated.

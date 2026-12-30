@@ -2,16 +2,30 @@
 
 ## Account store
 
-- [Owner](../../src/objects/mod.rs): Lock the trusted account
-  directory. Only confirmed creation provisions a key. Reopen the empty
-  database with the persisted item before installing `head`. Authenticate
-  its version and selectors before opening `data`. Failed access or
-  integrity checks close the session.
+- [Owner](../../src/objects/mod.rs): Lock the stable account directory
+  before inspecting or creating the store. Verify the persisted key on
+  first use. The [adapter](../../src/objects/adapter.rs) serializes calls
+  without yielding mid-write. Cancellation or an uncertain decision
+  fences the handle. Access loss closes the session.
 - [SQLite](../../src/objects/database.rs): Open the checked file without
   following links or creating a missing database. Verify the
   [WAL settings](../../../../docs/adrs/0031-select-sqlite-wal-for-local-storage.md)
   on each connection. Keep temporary storage and the WAL index in memory.
-  Refuse leftover sidecars pending interrupted-write recovery.
+  Disable checkpointing on close. Sync the WAL, checkpoint and sync
+  `data` before truncating the log. Require Linux `fsync` or macOS
+  `F_FULLFSYNC`, including for directory changes.
+- [Decision](../../src/objects/decision.rs): Before commit, replace `head`
+  with a sealed record of the old and proposed revisions, image lengths
+  and inventory digests. After the barrier select only the committed one.
+  Each same-directory rename follows a file sync and requires a directory
+  sync. The former internal selector-only header is not recovery input.
+- [Recovery](../../src/objects/recovery.rs): Replay protected `replay` and
+  `replay-wal` copies first. Check SQLite's result against `head` and the
+  complete inventory. Only then reopen the original, compare it, repeat
+  the barriers and finish any pending switch. Scratch names never vote.
+  Rolling back the whole account including `head` requires independent
+  [freshness evidence](../../../../docs/adrs/0026-local-store-protection.md#losing-a-machine-or-changing-a-key)
+  to detect.
 - [Checkpoint](../../src/objects/index.rs): The sealed directory binds
   both limits, logical totals and each blinded row's purpose, revision and
   proof. Reopen authenticates every row and recomputes usage. Check exact
@@ -22,14 +36,22 @@
   placements and other metadata are opaque. Flush rows, deletions and
   the next checkpoint in one transaction. Dropping the owner never
   publishes pending changes.
+- [Reclamation](../../src/objects/gc.rs): Walk verified visible links
+  with the contract planner. Include both live and durable claims, ask
+  the owner to classify opaque metadata, and recheck before deletion.
+  Drain incremental vacuum in the removal transaction.
 - [Capacity](../../src/objects/capacity.rs): Charge net logical growth.
   Before staging and again at flush, count existing blocks, including
   leftovers, and reserve for all pending rows, the tree, WAL and a
   recovery copy. Check free space and probe quotas with an unlinked
   allocation. A later full disk can still abort the transaction.
-- [Disk tests](../../src/objects/tests.rs) use generated public objects,
-  disposable private directories and provider doubles. Interrupted-write
-  recovery, public `LocalStore` integration and CLI use remain separate.
+- [Disk](../../src/objects/tests.rs), [GC](../../src/objects/gc/tests.rs)
+  and [fault tests](../../src/objects/fault.rs) use synthetic objects,
+  disposable accounts and provider doubles. Child exits leave SQLite
+  open and exercise repeated recovery, not a loss of power. Kernel and
+  device caches can still finish writes. [Physical power cuts and
+  independent scanner review](../../../../docs/adrs/0031-select-sqlite-wal-for-local-storage.md)
+  remain release gates.
 
 ## Protection primitives
 

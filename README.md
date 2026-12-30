@@ -119,9 +119,10 @@ The [account storage library](./crates/collective-storage-fs/README.md)
 encrypts local records, checks private file access and can keep storage
 keys in the [macOS Data Protection Keychain](./platform/macos/README.md)
 or an [enrolled KeePassXC vault on Linux](./crates/collective-storage-fs/docs/external/linux.md).
-Its internal SQLite adapter can reopen verified objects, metadata and
-pins. It checks both a logical byte budget and a disk limit. It does
-not yet recover interrupted saves or keep edition history for the CLI.
+Its SQLite adapter flushes verified objects, metadata, pins and deletions
+together. After an interruption it checks a protected copy before
+recovering the account. It enforces both a logical byte budget and a
+disk limit. The CLI does not yet use it for edition history.
 The [storage trial](./crates/collective-storage-trial/README.md) uses
 the record protection with disposable keys and synthetic data. The preview
 still keeps objects in memory.

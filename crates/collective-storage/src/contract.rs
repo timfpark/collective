@@ -23,8 +23,8 @@ use crate::error::LocalStoreError;
 use crate::metadata::MetadataNamespace;
 
 /// Object-safe local storage contract for [`crate::MemoryLocalStore`], the
-/// simulator's crash-consistent store (`collective-sim`), and future on-disk
-/// adapters (`collective-storage-fs`).
+/// simulator's crash-consistent store (`collective-sim`), and the protected
+/// on-disk adapter (`collective-storage-fs`).
 ///
 /// Stores are `Send + Sync`. Methods return boxed `Send` futures
 /// ([`BoxFuture`]) so callers can use `dyn LocalStore` without depending on
