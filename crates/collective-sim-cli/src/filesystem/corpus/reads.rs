@@ -27,6 +27,8 @@ use super::{Answer, Case, Error, Fault, Op, READER_BUDGET, Request, WINDOW};
 use crate::filesystem::{ReadLog, Session, host};
 use audit::Access;
 use pages::{Schedule, Trial, wire};
+#[cfg(feature = "compression-trial")]
+pub(super) use report::compression;
 pub(crate) use report::execute;
 pub(super) use report::{adaptive, measure, retrieval_policy};
 
@@ -134,6 +136,8 @@ impl Plan {
 #[derive(Debug, PartialEq, Eq)]
 struct Sample {
     case: Case,
+    #[cfg(feature = "compression-trial")]
+    compression: bool,
     start_ns: u64,
     elapsed_ns: u64,
     first_window_ns: Option<u64>,

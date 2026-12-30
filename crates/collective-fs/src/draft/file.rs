@@ -67,6 +67,11 @@ impl FilePart {
             wrong_kind(directory::SCHEMA),
         ];
         let data = decode_entity(&self.child, raw, &decoders, policy)?;
+        self.check_length(data)
+    }
+
+    /// Apply the parent length constraint to an independently verified leaf.
+    pub fn check_length(&self, data: Data) -> Result<Data, EntityError> {
         if data.as_bytes().len() as u64 != self.length {
             return Err(ObjectError::MalformedEncoding {
                 detail: "data length does not match file part length",

@@ -42,12 +42,16 @@ Status: Accepted; amends
 amends [ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
 amends [ADR 0023](./0023-working-folders-and-local-editions.md);
 amends [ADR 0028](./0028-browsing-joined-collections.md);
-amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md)
+amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md);
+amended 2026-12-30 by [ADR 0038](./0038-link-targets.md)
 
 *ADR 0037 saves the reader's choice for a living link. A follower uses
 the next verified, readable publication without another prompt. A
 separately confirmed rolling pin moves with that reader. `unfollow`
 freezes both; `leave` forgets the reader, not the retained copy.*
+
+*ADR 0038 distinguishes a share's existing link from a reader's
+snapshot or collection link. Require a flag when the names coincide.*
 
 ## What can someone else read?
 
@@ -172,7 +176,7 @@ without a peer address. It never follows B or guarantees availability.
 ```text
 Maya  collective join --follow '<U>'               -> blog, following B at P1
 Jo    collective join --fixed '<U>'                -> blog, fixed at P1
-Jo    collective link --files blog                 -> <F>
+Jo    collective link --snapshot blog              -> <F>
 Jo    collective pin add blog                      -> review space, confirm P1
 Maya  collective ls blog                           -> index.html, posts/
 Maya  collective open blog/posts/hello-world.html  -> Hello
@@ -183,7 +187,7 @@ Both verify publisher authority, the target and its readable root
 before binding a name. Jo resolves U once, with no update checks.
 Jo's separate **pin** protects P1 locally after verification and a
 durable save. Joining alone promises neither offline access nor future
-updates. Maya explicitly asks to follow B. An immutable files link
+updates. Maya explicitly asks to follow B. A snapshot citation
 cannot be followed. Neither reader serves or donates.
 
 ### Four saves, two public releases
@@ -350,10 +354,14 @@ or failing leaves existing offers alone.
 Keep `serve <directory>` and `serve --edition <n>` as synonyms for the
 two snapshot forms. Keep `unserve` for `unshare`. Same review, permissions,
 output and exit codes, not a second way to grant access.
-Suggest a safe share name; `--as` sets it explicitly. Refuse collisions.
-`shares` lists active offers in name order. `link <name>` prints just that
-offer's existing link; `link --files <alias>` cites the reader's verified
-files instead. Neither starts sharing or polls peers.
+Suggest a safe share name; `--as` sets it explicitly. Refuse a name
+already used by another share.
+`shares` lists active offers in name order. `link --share <name>` prints
+just that offer's existing link. Shorten it to `link <name>` only if no
+reader has that name. For a reader, `link --snapshot <alias>` cites the
+selected content and `link --collection <alias>` repeats the living link
+if joined by one. No sharing or polling. See
+[link choices and errors](./0038-link-targets.md#which-name-does-the-command-use).
 
 - `leave <alias>` ends just that reader. Bare `leave` works only inside
   a collection at the prompt. At `/` require the name. Leaving the

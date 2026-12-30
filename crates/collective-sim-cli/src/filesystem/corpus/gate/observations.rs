@@ -12,26 +12,35 @@ use crate::compare::{
 use crate::filesystem::corpus::{Case, MIB, chunks, combined, graph::Profile, sizes};
 use crate::scorecard::LatencyMetricSummary;
 
-pub(super) fn field<'a>(value: &'a Json, key: &str) -> Result<&'a Json, Error> {
+pub(in crate::filesystem::corpus) fn field<'a>(
+    value: &'a Json,
+    key: &str,
+) -> Result<&'a Json, Error> {
     value
         .as_object()
         .and_then(|o| o.get(key))
         .ok_or_else(|| format!("missing filesystem evidence field '{key}'").into())
 }
 
-pub(super) fn text<'a>(value: &'a Json, key: &str) -> Result<&'a str, Error> {
+pub(in crate::filesystem::corpus) fn text<'a>(
+    value: &'a Json,
+    key: &str,
+) -> Result<&'a str, Error> {
     field(value, key)?
         .as_str()
         .ok_or_else(|| format!("expected string '{key}'").into())
 }
 
-pub(super) fn list<'a>(value: &'a Json, key: &str) -> Result<&'a [Json], Error> {
+pub(in crate::filesystem::corpus) fn list<'a>(
+    value: &'a Json,
+    key: &str,
+) -> Result<&'a [Json], Error> {
     field(value, key)?
         .as_array()
         .ok_or_else(|| format!("expected array '{key}'").into())
 }
 
-pub(super) fn number(value: &Json, key: &str) -> Result<u64, Error> {
+pub(in crate::filesystem::corpus) fn number(value: &Json, key: &str) -> Result<u64, Error> {
     field(value, key)?
         .as_u64()
         .ok_or_else(|| format!("expected integer '{key}'").into())

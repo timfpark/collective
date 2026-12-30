@@ -52,6 +52,12 @@ Only `ReadError::NameAbsent` proves a miss. `Fetch` preserves the source's
 error, including local unavailability or unreachable peers. `Entity` keeps
 the failing CID and the original integrity, schema, permission or link error.
 
+For the [compression trial](../../../collective-sim-cli/docs/external/compression-experiment.md),
+`File::read_verified_range` shares the same range checks and slicing after
+the application verifies the file. Its `DataReader` must verify each whole
+leaf before returning `Data`. Only a bare CID goes to the byte source.
+This does not register additional codecs with the ordinary reader.
+
 ## A public snapshot
 
 Pass relative paths and file bytes to [`build_snapshot`](../../src/draft/snapshot.rs)

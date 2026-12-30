@@ -131,6 +131,17 @@ fn costs(samples: &[&Sample]) -> Json {
             }
         }
         if matches!(samples[0].case, Case::PersonalWeb { .. }) {
+            #[cfg(feature = "compression-trial")]
+            if samples[0].compression {
+                let decoded = leaves + sum(|s| s.inline_payload_bytes);
+                fields.extend([
+                    ("decoded_content_bytes".into(), Json::uint(decoded)),
+                    (
+                        "read_amplification".into(),
+                        Json::opt_float(RatioPair::new(decoded, useful).as_f64()),
+                    ),
+                ]);
+            }
             // A corrupt payload completed a round trip, not a successful fetch.
             fields.extend([
                 (
@@ -366,6 +377,14 @@ fn observation(sample: &Sample) -> Json {
             "first_window_ns".into(),
             Json::opt_uint(sample.first_window_ns.and_then(latency)),
         );
+        #[cfg(feature = "compression-trial")]
+        if sample.compression {
+            let first = sample.first_window_ns.unwrap_or(sample.elapsed_ns);
+            fields.insert(
+                "first_verified_bytes_ns".into(),
+                Json::opt_uint(latency(first).filter(|_| sample.useful_bytes != 0)),
+            );
+        }
     }
     if !sample.directory_calls.is_empty()
         && let Json::Object(fields) = &mut result
@@ -614,6 +633,18 @@ fn paired(
 pub(crate) fn execute(case: Case, seeds: &[u64], output: Option<&Path>) -> Result<(), Error> {
     let corpus = Corpus::checked(case, Workload::generate(case)?)?;
     measure(case, seeds, corpus, &Links::load()?)?.finish(output)
+}
+
+#[cfg(feature = "compression-trial")]
+pub(in crate::filesystem::corpus) fn compression(
+    case: Case,
+    seeds: &[u64],
+    links: &Links,
+    workload: &Workload,
+    graphs: Vec<Option<super::Graph>>,
+) -> Result<Json, Error> {
+    let plan = Arc::new(Plan::new(case, workload.requests.clone(), graphs)?);
+    paired(&plan, seeds, links, &mut String::new(), None, None)
 }
 
 pub(in crate::filesystem::corpus) fn measure(

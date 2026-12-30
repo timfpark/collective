@@ -3,7 +3,7 @@
 //! new oracle per pair, never per policy, transport, operation or replay.
 
 pub(crate) mod adaptive;
-mod observations;
+pub(super) mod observations;
 #[cfg(test)]
 mod tests;
 

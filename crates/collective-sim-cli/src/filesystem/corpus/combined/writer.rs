@@ -13,6 +13,8 @@ use collective_object::{Cid, EncodedObject, ObjectRef};
 use collective_storage::LocalStoreError;
 
 use super::super::Answer;
+#[cfg(feature = "compression-trial")]
+use super::super::compression::Leaf;
 use super::super::directories::history::{build_with, store_batch};
 use super::super::fill::layout::{Work, incremental_window, resume_cuts};
 use super::super::graph::{Objects, part};
@@ -77,6 +79,8 @@ impl Writer {
         let fixed = || Policy::new(Algorithm::Fixed, WINDOW, MIB, MIB);
         let (layout, cuts) = match profile {
             Profile::Flat => (Layout::Flat, fixed()?),
+            #[cfg(feature = "compression-trial")]
+            Profile::Compression(_) => (Layout::Flat, fixed()?),
             Profile::Catalog(layout) => (layout, fixed()?),
             Profile::Combined(layout @ (Layout::Ordered | Layout::Adaptive), _) => (layout, GEAR),
             _ => return Err("unexpected composition policy".into()),
@@ -111,7 +115,14 @@ impl Writer {
     }
 
     fn leaf(&mut self, store: &mut Objects, bytes: &[u8]) -> Result<FilePart, Error> {
-        let leaf = part(store, bytes)?;
+        let leaf = match self.profile {
+            #[cfg(feature = "compression-trial")]
+            Profile::Compression(codec) => FilePart {
+                length: bytes.len() as u64,
+                child: codec.write(store, Leaf::Data(bytes))?,
+            },
+            _ => part(store, bytes)?,
+        };
         self.peak_buffer_bytes = self.peak_buffer_bytes.max(bytes.len());
         self.work.parts_encoded += 1;
         self.work.bytes_scanned += leaf.length;
@@ -161,7 +172,15 @@ impl Writer {
         let schema = self.profile.file_schema();
         if content.len() <= schema.inline_limit() {
             self.peak_buffer_bytes = self.peak_buffer_bytes.max(content.len());
-            let file = schema.inline(&content.range(0..content.len()))?;
+            let bytes = content.range(0..content.len());
+            #[cfg(feature = "compression-trial")]
+            if let Profile::Compression(codec) = self.profile {
+                let reference = codec.write(store, Leaf::Inline(&bytes))?;
+                self.work.ancestors_touched += 1;
+                self.work.metadata_bytes_encoded += store[reference.cid()].len() as u64;
+                return Ok(reference);
+            }
+            let file = schema.inline(&bytes)?;
             return self.work.ancestor(store, &file);
         }
         let mut parts = Vec::new();

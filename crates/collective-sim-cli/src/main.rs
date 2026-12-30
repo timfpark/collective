@@ -11,7 +11,7 @@
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
 //!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `filesystem-experiment`, `directory-experiment`,
-//!   `filesystem-benchmark`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
+//!   `filesystem-benchmark`, `compression-experiment`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
 //!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`,
 //!   `publication-experiment`, `content-encryption-experiment`, `calendar-experiment`,
 //!   `compare`, `record`, and `history`.
@@ -143,6 +143,16 @@ fn main() -> ExitCode {
             finish_experiment(filesystem::corpus::execute(case, output.as_deref()))
         }
         Ok(CliCommand::FilesystemBenchmark(args)) => finish_experiment(args.execute()),
+        #[cfg(feature = "compression-trial")]
+        Ok(CliCommand::CompressionExperiment {
+            case,
+            seeds,
+            output,
+        }) => finish_experiment(filesystem::corpus::compression::execute(
+            case,
+            &seeds,
+            output.as_deref(),
+        )),
         Ok(CliCommand::FilesystemExperiment {
             case,
             seeds,

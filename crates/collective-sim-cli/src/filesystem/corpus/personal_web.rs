@@ -4,7 +4,7 @@
 use std::sync::LazyLock;
 
 use collective_fs::draft::file::File;
-use collective_fs::draft::reader::{PageSource, Reader};
+use collective_fs::draft::reader::DataReader;
 use collective_runtime::{ChaCha20Rng, DeterministicRng, DeterministicRngExt};
 
 use super::Edit::{Create, Rename};
@@ -42,6 +42,10 @@ pub(super) fn operation(request: &Request) -> &'static str {
         (Op::Read, TRACK) => "music_playback",
         (Op::Read, path) if path.starts_with("photos/") => "photo_read",
         (Op::List(None), ALBUM) => "album_listing",
+        #[cfg(feature = "compression-trial")]
+        (Op::Read, path) => {
+            super::compression::media::operation(path).unwrap_or_else(|| request.kind())
+        }
         _ => request.kind(),
     }
 }
@@ -241,20 +245,19 @@ pub(super) fn generate(mut w: Workload, tiny: bool) -> Result<Workload, Error> {
 
 /// Open once, then play contiguous windows through EOF on the same reader.
 /// The verified file, not the oracle or a nominal part count, supplies EOF.
-pub(super) async fn read<F, E>(
-    reader: &mut Reader<F>,
+pub(super) async fn read<E>(
+    reader: &mut impl DataReader<Error = E>,
     file: &File,
     path: &str,
     mut first_window: impl FnMut(),
 ) -> Result<Answer, Error>
 where
-    F: PageSource<Error = E>,
     E: std::error::Error + Send + Sync + 'static,
 {
     let mut bytes = Vec::new();
     for start in (0..file.byte_len()).step_by(READ_WINDOW) {
         let end = (start + READ_WINDOW as u64).min(file.byte_len());
-        let window = reader.read_file_root(file, Some(start..end)).await?;
+        let window = file.read_verified_range(Some(start..end), reader).await?;
         if window.len() as u64 != end - start {
             return Err(format!("incomplete read at {path}:{start}..{end}").into());
         }

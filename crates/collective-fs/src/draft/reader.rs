@@ -11,7 +11,7 @@ use collective_object::{Cid, FormatPolicy, ObjectError, ObjectRef};
 use zeroize::Zeroizing;
 
 use super::directory::{Directory, EntryKind};
-use super::file::{File, FilePart, FileSchema};
+use super::file::{Data, File, FilePart, FileSchema};
 use super::{path_components, require_draft};
 use crate::EntityError;
 
@@ -296,21 +296,62 @@ where
         file: &File,
         range: Option<Range<u64>>,
     ) -> Result<Vec<u8>, ReadError<E>> {
-        let length = file.byte_len();
-        let range = range.unwrap_or(0..length);
-        if range.start > range.end || range.end > length {
-            return Err(ReadError::InvalidRange { range, length });
-        }
-        if let Some(bytes) = file.inline_bytes() {
-            return Ok(bytes[range.start as usize..range.end as usize].to_vec());
-        }
-        self.read_parts(file.parts(), range).await
+        file.read_verified_range(range, self).await
     }
 
     async fn read_parts(
         &mut self,
         parts: &[FilePart],
         range: Range<u64>,
+    ) -> Result<Vec<u8>, ReadError<E>> {
+        File::read_parts(parts, range, self).await
+    }
+}
+
+/// Application-side verification of one whole data leaf. Unlike [`PageSource`],
+/// this reader has the parent reference. Pass only its bare CID to the source
+/// and verify raw bytes, codec, schema and links before returning data.
+pub trait DataReader {
+    type Error;
+
+    fn read_data(
+        &mut self,
+        part: &FilePart,
+    ) -> impl Future<Output = Result<Data, ReadError<Self::Error>>>;
+}
+
+impl<F: PageSource> DataReader for Reader<F> {
+    type Error = F::Error;
+
+    async fn read_data(&mut self, part: &FilePart) -> Result<Data, ReadError<Self::Error>> {
+        self.load(&part.child, |_, raw, policy| part.decode_data(raw, policy))
+            .await
+    }
+}
+
+impl File {
+    /// Assemble a range from an already verified file. Use a [`DataReader`]
+    /// for an experimental encoding or [`Reader::read_file_root`] for drafts.
+    pub async fn read_verified_range<E>(
+        &self,
+        range: Option<Range<u64>>,
+        reader: &mut impl DataReader<Error = E>,
+    ) -> Result<Vec<u8>, ReadError<E>> {
+        let length = self.byte_len();
+        let range = range.unwrap_or(0..length);
+        if range.start > range.end || range.end > length {
+            return Err(ReadError::InvalidRange { range, length });
+        }
+        if let Some(bytes) = self.inline_bytes() {
+            return Ok(bytes[range.start as usize..range.end as usize].to_vec());
+        }
+        Self::read_parts(self.parts(), range, reader).await
+    }
+
+    async fn read_parts<E>(
+        parts: &[FilePart],
+        range: Range<u64>,
+        reader: &mut impl DataReader<Error = E>,
     ) -> Result<Vec<u8>, ReadError<E>> {
         // Plan slices from the checked lengths, never allocate the declared
         // file size. Only repetitions inside this range need a cached copy.
@@ -337,10 +378,12 @@ where
             let cid = part.child.cid();
             let data = match repeated.remove(cid) {
                 Some(data) => data,
-                None => {
-                    self.load(&part.child, |_, raw, policy| part.decode_data(raw, policy))
-                        .await?
-                }
+                None => part
+                    .check_length(reader.read_data(part).await?)
+                    .map_err(|source| ReadError::Entity {
+                        cid: cid.clone(),
+                        source,
+                    })?,
             };
             bytes.extend_from_slice(&data.as_bytes()[slice]);
             if index < last_use[cid] {

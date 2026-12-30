@@ -47,6 +47,12 @@ pub enum CliCommand {
         output: Option<PathBuf>,
     },
     FilesystemBenchmark(Benchmark),
+    #[cfg(feature = "compression-trial")]
+    CompressionExperiment {
+        case: Case,
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
     FilesystemExperiment {
         case: Case,
         seeds: Vec<u64>,
@@ -236,7 +242,8 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli library-replay [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-corpus [--case <quick|personal-web-tiny|personal-web|edits|parts|million|history|fill|chunks|hybrid|sizes|trees|combined|catalogs|manifests>] [--output <json>]\n  \
-     collective-sim-cli filesystem-benchmark --case <sizes|trees|combined|quick|million> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--output <json>]\n  \
+     collective-sim-cli filesystem-benchmark --case <sizes|trees|combined|quick|million|personal-web-tiny|personal-web> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--output <json>]\n  \
+     collective-sim-cli compression-experiment [--case <personal-web-tiny|personal-web>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-experiment [--case <quick|personal-web-tiny|personal-web|edits|parts|million|sizes|trees|combined|catalogs|manifests|parallel|batch>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-experiment full --output <json> [--raw-dir <dir>]\n  \
      collective-sim-cli filesystem-experiment holdout --frozen-full <json> --extra-seeds <list> --output <json> [--raw-dir <dir>] [--jobs <n>]\n  \
@@ -280,6 +287,8 @@ pub fn usage_text() -> &'static str {
      Public archive inputs (outside the scorecard):\n  \
        filesystem-corpus          Generate logical editions and check public snapshot identity locally\n  \
        filesystem-benchmark       Local CPU, peak RSS and temporary I/O only; 3..=9 repeats (default 5)\n  \
+       compression-experiment     With --features compression-trial: adaptive content encodings (default personal-web-tiny).\n  \
+                                   Use the same cases with filesystem-benchmark --layout none|zstd|lz4|brotli for local costs.\n  \
        --layout <name>            Benchmark: trees flat/fixed/anchored; quick/million flat/ordered/prefix/adaptive\n  \
                                   combined flat/ordered/adaptive (flat, ordered/indexed, both adaptive)\n  \
                                   sizes <fixed|fastcdc-gear|rabin64>-<64|256|512|1024>, inline-1 or inline-16\n  \
@@ -380,6 +389,12 @@ where
         "holdout" => parse_holdout_args(&items[1..]),
         "calendar-experiment" => calendar::Args::parse(&items[1..]),
         "filesystem-benchmark" => Benchmark::parse(&items[1..]),
+        #[cfg(feature = "compression-trial")]
+        "compression-experiment" => parse_fixture_args("compression-experiment", &items[1..]),
+        #[cfg(not(feature = "compression-trial"))]
+        "compression-experiment" => Err(CliError::new(
+            "build collective-sim-cli with --features compression-trial",
+        )),
         "filesystem-experiment" if items.get(1).is_some_and(|s| s == "adaptive") => {
             gate::adaptive::Args::parse(&items[2..])
         }
@@ -418,7 +433,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'publication-experiment', 'content-encryption-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'compression-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'publication-experiment', 'content-encryption-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -454,7 +469,10 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             "--case"
                 if matches!(
                     command,
-                    "filesystem-corpus" | "filesystem-experiment" | "directory-experiment"
+                    "filesystem-corpus"
+                        | "filesystem-experiment"
+                        | "directory-experiment"
+                        | "compression-experiment"
                 ) =>
             {
                 if case.is_some() {
@@ -596,6 +614,18 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
         },
         "library-replay" => CliCommand::LibraryReplay { seeds, output },
         "filesystem-read" => CliCommand::FilesystemRead { seeds, output },
+        #[cfg(feature = "compression-trial")]
+        "compression-experiment" => {
+            let case = case.unwrap_or(Case::PersonalWeb { tiny: true });
+            if !matches!(case, Case::PersonalWeb { .. }) {
+                return Err(CliError::new("expected personal-web-tiny or personal-web"));
+            }
+            CliCommand::CompressionExperiment {
+                case,
+                seeds,
+                output,
+            }
+        }
         "filesystem-experiment" => CliCommand::FilesystemExperiment {
             case: case.unwrap_or(Case::Quick),
             seeds,

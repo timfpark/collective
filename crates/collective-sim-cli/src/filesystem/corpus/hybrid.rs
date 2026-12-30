@@ -129,7 +129,7 @@ fn run(policy: Policy, workload: &Workload) -> Result<Vec<Edition>, Error> {
                     published: apply(&old.published.graph, Pass::Incremental(*edit))?,
                 }
             }
-            Origin::Catalog(_) => return Err("expected a scan, not a catalog".into()),
+            _ => return Err("expected a scan".into()),
         };
         trial.push(edition);
     }
