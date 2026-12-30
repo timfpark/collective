@@ -2,7 +2,7 @@
 title: Commit history, edition chaining, and mutable collection heads
 description: How Collective chains immutable schema-agnostic editions into commit history and advances living collection heads without a central server or unbounded history retention.
 author: Collective contributors
-ms.date: 2026-12-28
+ms.date: 2026-12-29
 ms.topic: reference
 keywords:
   - adr
@@ -286,7 +286,13 @@ changes are added by this record.
 
 Status: Accepted; amends
 [ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
-amended 2026-12-26 by [ADR 0016](./0016-application-entity-schemas.md)
+amended 2026-12-26 by [ADR 0016](./0016-application-entity-schemas.md);
+amended 2026-12-29 by [ADR 0033](./0033-public-releases-and-local-history.md)
+
+*For selected public releases from a working folder, ADR 0033 applies
+the pending-tip and ancestry checks to a separate public commit chain.
+The future signed head binds the publication number separately from its
+sequence. Do not publish the folder's local commit directly.*
 
 *(Amendment note:
 [ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md) — as amended
