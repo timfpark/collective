@@ -9,7 +9,7 @@ use collective_fs::EntityError;
 use collective_fs::draft::directory::{Directory, DirectoryEntry, EntryKind as Kind};
 use collective_fs::draft::file::{Data, File, FilePart, FileSchema};
 use collective_fs::draft::file_index::{FileIndex, Grouping, IndexNode};
-use collective_fs::draft::reader::{ReadError, Reader, Resolved};
+use collective_fs::draft::reader::{PageSource, ReadError, Reader, Resolved};
 use collective_fs::draft::{EncodeEntity, FS_NAMESPACE_UUID, encode_entity};
 use collective_object::{
     Cid, CompressionCodec, EncodedObject, FormatPolicy, ObjectBounds, ObjectEnvelope, ObjectError,
@@ -299,6 +299,69 @@ fn indexed_seeks_fetch_only_intersecting_nodes_and_data_and_preserve_the_old_roo
     ));
     source.objects.insert(branch(0).cid().clone(), missing);
     assert_eq!(read(&mut source, 1..2), Ok(vec![0]));
+}
+
+#[test]
+fn page_offers_stop_at_the_range_end_and_at_an_unverified_parent() {
+    struct Pages<'a> {
+        source: &'a mut Source,
+        offered: &'a mut Vec<Cid>,
+    }
+    impl PageSource for Pages<'_> {
+        type Bytes = Arc<[u8]>;
+        type Error = FetchError;
+
+        async fn fetch_page(
+            &mut self,
+            cid: &Cid,
+            ready: &[Cid],
+        ) -> Result<Self::Bytes, ReadError<FetchError>> {
+            self.source.requests.push(cid.clone());
+            self.offered.extend_from_slice(ready);
+            self.source.objects[cid]
+                .clone()
+                .map_err(|source| ReadError::Fetch {
+                    cid: cid.clone(),
+                    source,
+                })
+        }
+    }
+
+    let mut source = Source::default();
+    let parts: Vec<_> = (0..49)
+        .map(|n| part(&source.add(&Data::new(&[n]).unwrap()), 1))
+        .collect();
+    let tree = FileIndex::build(Grouping::Fixed, &parts, DRAFT).unwrap();
+    let root = indexed(&mut source, &tree);
+    let file = tree.root();
+    let node = IndexNode::decode_root(
+        file,
+        source.objects[file.cid()].as_ref().unwrap(),
+        Grouping::Fixed,
+        DRAFT,
+    )
+    .unwrap();
+    let mut offered = Vec::new();
+    let read = |root, source: &mut Source, offered: &mut Vec<Cid>| {
+        let mut reader = Reader::from_page_source(root, DRAFT, Pages { source, offered }).unwrap();
+        ready(reader.read_indexed("scan", Grouping::Fixed, Some(15..17)))
+    };
+    assert_eq!(read(root, &mut source, &mut offered), Ok(vec![15, 16]));
+    assert_eq!(offered, [node.entries()[1].child.cid().clone()]);
+
+    let broken = bad_links(&mut source, &node);
+    let root = source.add(&directory(&[("scan", Kind::File, &broken)]));
+    source.requests.clear();
+    offered.clear();
+    assert!(matches!(
+        read(root.clone(), &mut source, &mut offered),
+        Err(ReadError::Entity {
+            source: EntityError::Object(ObjectError::LinkMismatch { .. }),
+            ..
+        })
+    ));
+    source.fetched(&[&root, &broken]);
+    assert!(offered.is_empty());
 }
 
 #[test]

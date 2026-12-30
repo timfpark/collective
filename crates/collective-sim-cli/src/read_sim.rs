@@ -5,7 +5,7 @@ use std::path::Path;
 
 use collective_host::{CachePolicy, Host, HostCapabilities, HostConfig};
 use collective_sim::{HostConfig as SimHostConfig, HostContext};
-use collective_transport::TransportKind;
+use collective_transport::{PeerTransport, TransportKind};
 
 use crate::config::LoadedLinkProfile;
 use crate::json::JsonValue as Json;
@@ -17,11 +17,20 @@ pub(crate) const PROFILES: [(&str, TransportKind); 2] =
     [("direct", TransportKind::Sim), ("tor", TransportKind::Tor)];
 
 pub(crate) fn host(ctx: &HostContext, retries: u32, cache: CachePolicy) -> Result<Host, Error> {
+    host_with_transport(ctx, retries, cache, ctx.transport_arc())
+}
+
+pub(crate) fn host_with_transport(
+    ctx: &HostContext,
+    retries: u32,
+    cache: CachePolicy,
+    transport: std::sync::Arc<dyn PeerTransport>,
+) -> Result<Host, Error> {
     let capabilities = HostCapabilities::new(
         ctx.clock_arc(),
         ctx.rng_source_arc(),
         ctx.tasks().child_group(),
-        ctx.transport_arc(),
+        transport,
         ctx.store_arc(),
     );
     let config = HostConfig::new(ctx.peer_id().clone())

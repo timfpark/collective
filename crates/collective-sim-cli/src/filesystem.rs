@@ -156,6 +156,18 @@ impl ReadLog {
         reader: &HostContext,
         transport: TransportKind,
     ) -> Result<Vec<Cid>, Error> {
+        Ok(self
+            .take_calls(reader, transport)?
+            .into_iter()
+            .map(|(_, cid)| cid)
+            .collect())
+    }
+
+    fn take_calls(
+        &self,
+        reader: &HostContext,
+        transport: TransportKind,
+    ) -> Result<Vec<(FaultCallContext, Cid)>, Error> {
         let calls = std::mem::take(&mut *self.calls.lock().expect("call log poisoned"));
         let mut requests = Vec::new();
         for call in calls {
@@ -167,7 +179,8 @@ impl ReadLog {
             {
                 return Err(format!("unexpected call: {} over {}", call.op, call.transport).into());
             }
-            requests.push(GetObjectRequest::decode(&call.payload)?.cid().clone());
+            let cid = GetObjectRequest::decode(&call.payload)?.into_cid();
+            requests.push((call, cid));
         }
         Ok(requests)
     }
@@ -190,14 +203,24 @@ impl Session {
         retries: u32,
         cache: CachePolicy,
     ) -> Result<Self, Error> {
-        let reader = Arc::new(host(&ctx, retries, cache)?);
+        let reader = host(&ctx, retries, cache)?;
+        Ok(Self::with_host(ctx, source, log, transport, reader))
+    }
+
+    fn with_host(
+        ctx: HostContext,
+        source: &HostContext,
+        log: &Arc<ReadLog>,
+        transport: TransportKind,
+        reader: Host,
+    ) -> Self {
         reader.set_known_peers([source.peer_id().clone()]);
-        Ok(Self {
+        Self {
             ctx,
-            reader,
+            reader: Arc::new(reader),
             log: Arc::clone(log),
             transport,
-        })
+        }
     }
 
     async fn fetch(&self, cid: &Cid) -> Result<Arc<[u8]>, ReadError> {

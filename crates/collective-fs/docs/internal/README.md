@@ -24,6 +24,12 @@
   Both visit intersecting metadata by height before using the shared data
   reader. Keep the [index vectors](../../tests/draft_file_index_v0_vectors.rs)
   separate from the preview decoders.
+- Only offer `PageSource` siblings from verified parents. For a seek,
+  stop at the range end. For an ordered lookup, offer only the pending
+  proof, never other visible links. Keep `decode_child` and directory
+  span checks on **each occurrence**, even when the source staged the
+  bytes. The [scheduler](../../../collective-sim-cli/src/filesystem/corpus/reads/pages.rs)
+  owns concurrency, not the decoders or the host.
 - The [directory codec](../../src/draft/directory.rs) shares name and
   alias checks between construction and decoding. Only the writer sorts.
   Keep entries immutable after validation so a lookup cannot hide a bad
