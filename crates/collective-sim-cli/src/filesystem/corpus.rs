@@ -17,6 +17,7 @@ mod logical;
 mod manifests;
 mod parallel;
 mod personal_web;
+pub(crate) mod publication;
 pub(crate) mod reads;
 pub(crate) mod shards;
 mod sizes;
