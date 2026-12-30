@@ -131,8 +131,10 @@ fn open_requires_exclusive_private_ownership_and_discards_unpublished_work() {
             engine.reopen().unwrap();
             assert!(engine.get(&digest(b"staged")).unwrap().is_none());
             assert!(Directory::open(path, false).is_err());
+            let inherited = engine.session().unwrap().dir.duplicate_lock();
             drop(engine);
             assert!(Directory::open(path, false).is_ok());
+            drop(inherited);
         });
     }
 }
