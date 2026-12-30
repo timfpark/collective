@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use collective_fs::draft::directory::EntryKind;
+use collective_fs::draft::catalog::Layout;
+use collective_fs::draft::directory::{EntryKind, MAX_ENTRIES};
 use collective_fs::draft::file::FilePart;
 use collective_fs::draft::file_index::IndexEntry;
 use collective_object::Cid;
@@ -40,6 +41,11 @@ impl Nodes {
         while let Some((parent, reference)) = pending.pop() {
             let entries = if graph.profile.catalog_layout().is_some() {
                 let directory = combined::Directory::load(graph, &reference)?;
+                if graph.profile.catalog_layout() == Some(Layout::Adaptive)
+                    && (directory.pages.len() == 1) != (directory.entries.len() <= MAX_ENTRIES)
+                {
+                    return Err(format!("noncanonical adaptive directory at '{parent}'").into());
+                }
                 let start = nodes.pages.len();
                 nodes.pages.extend(directory.pages);
                 if matches!(graph.profile, Profile::Catalog(_)) {

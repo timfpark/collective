@@ -55,7 +55,7 @@ fn crossing_the_cutoff_changes_the_file_schema_and_undo_restores_the_exact_tree(
         (PAGE, Source::Fill(b'p', CUTOFF)),
     ])
     .unwrap();
-    let profile = Profile::Ordered(Manifest::Indexed);
+    let profile = REFERENCE;
     let base = Edition::import(profile, &image, false).unwrap();
     let append = splice(PAGE, CUTOFF, 0, "x");
     let grown = ready(base.edit(append, 205)).unwrap();
@@ -107,7 +107,7 @@ fn crossing_the_cutoff_changes_the_file_schema_and_undo_restores_the_exact_tree(
 
 #[test]
 fn adaptive_manifest_grows_on_occurrence_257_and_shrinks_to_the_exact_flat_edition() {
-    let profile = Profile::Ordered(Manifest::Adaptive);
+    let profile = Profile::Combined(Layout::Ordered, Manifest::Adaptive);
     let length = 256 * WINDOW;
     let image = Image::import(&[
         (
@@ -205,12 +205,7 @@ fn one_bad_history_pair_withholds_all_graphs_despite_correct_reads() {
     w.schedule(Case::Combined).unwrap();
     assert_eq!(w.checkpoints[undo].same_as, Some(base));
     w.checkpoints[undo].same_as = Some(inserted);
-    let control = ready(evaluate(
-        Case::Combined,
-        Profile::Ordered(Manifest::Indexed),
-        &w,
-    ))
-    .unwrap();
+    let control = ready(evaluate(Case::Combined, REFERENCE, &w)).unwrap();
     assert!(!control.report.passed);
     assert!(control.graphs.is_empty());
     assert!(

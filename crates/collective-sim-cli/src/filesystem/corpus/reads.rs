@@ -28,7 +28,7 @@ use crate::filesystem::{ReadLog, Session, host};
 use audit::Access;
 use pages::{Schedule, Trial, wire};
 pub(crate) use report::execute;
-pub(super) use report::measure;
+pub(super) use report::{adaptive, measure, retrieval_policy};
 
 pub(super) const RETRIES: u32 = 1;
 const CACHE: CachePolicy = CachePolicy::OpportunisticDurable;
@@ -101,9 +101,11 @@ impl Plan {
             let parent_listing = *listings
                 .get(&(request.target, parent.to_owned()))
                 .ok_or_else(|| format!("no parent listing for '{}'", request.path))?;
+            let playback =
+                matches!(case, Case::PersonalWeb { .. }) && matches!(request.op, Op::Read);
             let access = graphs[request.target]
                 .as_ref()
-                .map(|graph| Access::plan(graph, &request))
+                .map(|graph| Access::plan(graph, &request, playback))
                 .transpose()?;
             targets.push(Target {
                 case,

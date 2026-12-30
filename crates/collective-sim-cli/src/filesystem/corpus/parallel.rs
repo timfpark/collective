@@ -1,4 +1,4 @@
-//! FSX-16/17: freeze the questions before building the ordered/anchored graph.
+//! FSX-16/17/18: freeze the questions before building the retrieval graph.
 //! Only the fault injector and post-read audit may consult the complete proof.
 
 use collective_fs::draft::catalog::PAGE_SIZE;
@@ -10,22 +10,21 @@ use super::{
 };
 
 const LAST: &str = "item-000256";
-// This period cuts every 64 KiB. Identical parts anchor every 8 or 16
-// occurrences, so 32 ends a repeated group under either outcome.
-const CUT: usize = 32 * WINDOW;
-
-pub(super) fn populate(w: &mut Workload) -> Result<(), Error> {
+// Both lengths end a repeated group whether the anchor fires at 8 or 16.
+// FSX-18 needs occurrence 257 to leave the adaptive flat manifest.
+pub(super) fn populate(w: &mut Workload, adaptive: bool) -> Result<(), Error> {
+    let cut = if adaptive { 256 } else { 32 } * WINDOW;
     let base = w.add(
         "repeated",
-        Origin::Import(vec![(SCAN, Source::Text(PERIOD, CUT / PERIOD.len()))]),
+        Origin::Import(vec![(SCAN, Source::Text(PERIOD, cut / PERIOD.len()))]),
     )?;
     let file = w.add(
         "anchored",
-        Origin::Change(base, splice(SCAN, CUT, 0, PATCH)),
+        Origin::Change(base, splice(SCAN, cut, 0, PATCH)),
     )?;
     w.add(
         "undo-tail",
-        Origin::Change(file, splice(SCAN, CUT, PATCH.len(), "")),
+        Origin::Change(file, splice(SCAN, cut, PATCH.len(), "")),
     )?;
     let names = w.add("names-256", Origin::Catalog(256))?;
     let wide = w.add(
@@ -77,7 +76,8 @@ pub(super) fn schedule(w: &mut Workload) -> Result<(), Error> {
             "anchored" => {
                 historical = Some(target);
                 ask(SCAN, Op::Range(0..WINDOW, "file_prefix"), None)?;
-                let crossing = CUT - WINDOW / 2..CUT + PATCH.len();
+                let end = checkpoint.inventory.largest.1;
+                let crossing = end - PATCH.len() - WINDOW / 2..end;
                 for (label, fault) in [
                     ("sibling_seek", None),
                     ("missing_index", Some(Fault::Missing)),

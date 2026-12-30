@@ -16,7 +16,7 @@ use super::{
     DRAFT, Error, Json, PUBLISHER_BUDGET, Probe, Publication, READER_BUDGET, Work, object,
     work_json,
 };
-use crate::filesystem::{Links, PROFILES, ReadLog, Session, host};
+use crate::filesystem::{Links, ReadLog, Session, host};
 use crate::scorecard::{nanos_to_ms, nearest_rank_u64};
 
 const CACHE: CachePolicy = CachePolicy::Opportunistic;
@@ -205,7 +205,7 @@ pub(super) fn measure(
     text: &mut String,
 ) -> Result<Json, Error> {
     let mut profiles = BTreeMap::new();
-    for (name, transport) in PROFILES {
+    for (name, transport) in links.profiles() {
         let (hash, config) = links.broadband(name, PUBLISHER_BUDGET)?;
         let mut runs = Vec::new();
         let mut observations = Vec::new();

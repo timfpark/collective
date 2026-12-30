@@ -103,6 +103,9 @@ These commands produce separate reports, never inputs to `compare`:
   The separate [Full and protected runs](./filesystem-experiment.md#full-and-protected-runs)
   cover both sweeps, the composition, directories and all five filesystem
   shard factors.
+  Use [`filesystem-experiment adaptive`](./filesystem-adaptive.md) for
+  FSX-18. Collect resumable observations, then check and render the
+  combined layout and retrieval verdicts without rerunning simulations.
 - [`directory-experiment`](./directory-experiment.md) pairs directory
   proofs, listing windows and edits on flat and ordered public catalogs.
   Add `--layout all` to compare a hash-prefix index on the same inputs.

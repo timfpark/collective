@@ -176,6 +176,10 @@ pub(crate) fn save(path: &Path, contents: &str) -> Result<(), Error> {
 
 // A later evidence-only commit must not invalidate the frozen code revision.
 pub(crate) fn clean_revision() -> Result<String, Error> {
+    code_revision(true)
+}
+
+pub(crate) fn code_revision(require_clean: bool) -> Result<String, Error> {
     let git = |args: &[&str]| -> Result<String, Error> {
         let result = Command::new("git")
             .args(["--no-pager", "--no-optional-locks"])
@@ -200,14 +204,19 @@ pub(crate) fn clean_revision() -> Result<String, Error> {
         }
         Ok(String::from_utf8(result.stdout)?.trim().to_owned())
     };
-    if !git(&["status", "--porcelain"])?.is_empty() {
+    let dirty = !git(&["status", "--porcelain"])?.is_empty();
+    if dirty && require_clean {
         return Err("evidence requires committed code and scorecard inputs".into());
     }
     let revision = git(&["log", "-1", "--format=%H"])?;
     if revision.is_empty() {
         return Err("cannot identify the code revision".into());
     }
-    Ok(revision)
+    Ok(if dirty {
+        format!("{revision}-dirty")
+    } else {
+        revision
+    })
 }
 
 pub(crate) fn verify_freeze(previous: &[u8], replay: &str) -> Result<(), Error> {

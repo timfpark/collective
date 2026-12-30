@@ -28,6 +28,10 @@ These and [`combined`](#combined-public-tree) report `control` and
 `control` between two request schedules in `arms[]`. [`batch`](./filesystem-batch.md)
 adds a third schedule on the same pages.
 
+For FSX-18 use [the adaptive tier driver](./filesystem-adaptive.md).
+It keeps these development cases and the FSX-13 commands below separate
+from the new five-layout comparison and its protected evidence.
+
 ## Pairing the observations
 
 `filesystem_experiment` JSON (schema 1) includes the unchanged `workload`,

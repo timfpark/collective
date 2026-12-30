@@ -19,19 +19,19 @@ pub(super) fn field<'a>(value: &'a Json, key: &str) -> Result<&'a Json, Error> {
         .ok_or_else(|| format!("missing filesystem evidence field '{key}'").into())
 }
 
-fn text<'a>(value: &'a Json, key: &str) -> Result<&'a str, Error> {
+pub(super) fn text<'a>(value: &'a Json, key: &str) -> Result<&'a str, Error> {
     field(value, key)?
         .as_str()
         .ok_or_else(|| format!("expected string '{key}'").into())
 }
 
-fn list<'a>(value: &'a Json, key: &str) -> Result<&'a [Json], Error> {
+pub(super) fn list<'a>(value: &'a Json, key: &str) -> Result<&'a [Json], Error> {
     field(value, key)?
         .as_array()
         .ok_or_else(|| format!("expected array '{key}'").into())
 }
 
-fn number(value: &Json, key: &str) -> Result<u64, Error> {
+pub(super) fn number(value: &Json, key: &str) -> Result<u64, Error> {
     field(value, key)?
         .as_u64()
         .ok_or_else(|| format!("expected integer '{key}'").into())
