@@ -4,8 +4,8 @@
 - **Runtime:** `io`
 - **Workspace dependencies:** `collective-host`, `collective-http`,
   `collective-object`, `collective-runtime`, `collective-storage`,
-  `collective-tokio`, `collective-transport`; tests also use `collective-fs`
-  and `collective-sim`
+  `collective-tokio`, `collective-transport`; tests and examples also use
+  `collective-fs`, `collective-sim` and `collective-storage-fs`
 
 ## Responsibility
 
@@ -22,6 +22,11 @@ on one computer. Separate lab commands require a one-use authorization
 and both operators to release a Linux-to-Mac connection. The trial remains
 blocked. Neither the default harness nor the shipped CLI includes the test
 binding or LAN adapter.
+
+The separate [storage check](./docs/external/storage-parity.md) runs one
+seeded public workload against protected memory, simulation and disposable
+SQLite stores. It checks recovery, protection and space limits without
+opening a user account.
 
 - [Running the checks](./docs/external/README.md)
 - [Wiring and cleanup](./docs/internal/README.md)

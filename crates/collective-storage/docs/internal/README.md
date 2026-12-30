@@ -57,7 +57,9 @@ deterministic enumeration.
   takes the oldest failure before mutating the store.
 
 The [protected test owner](../../src/memory/protected.rs) uses the same mutex
-and logical accounting. It checks the sealed inventory against `durable`
+and logical accounting. Use the owner's fixed CID policy for puts, reads,
+durability checks and verification on recovery or rotation. It checks
+the sealed inventory against `durable`
 before each operation and checks for name collisions in both snapshots.
 Only this opt-in path scans the full inventory. The
 [scripted provider](../../src/protection/scripted.rs) matches opaque tickets

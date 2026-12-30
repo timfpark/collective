@@ -45,8 +45,11 @@ module links to Rust `//!` and `///` comments for exact contracts and errors.
   On `OutcomeUnknown`, stop writes, flushes and garbage collection until
   recovery verifies the decision. Do not retry the batch on a guess.
 - [Testing](../../tests/protection.rs): Give `ProtectedMemoryStore` a
-  [scripted provider](../../src/protection/scripted.rs). Explicitly `create`
-  once, use `store()` for ordinary calls and `recover` after interruption
+  [scripted provider](../../src/protection/scripted.rs). `new` uses draft
+  CIDs. Choose `with_policy` and `FormatPolicy::DurableOnly` to replay
+  [public v1 fixtures](../../../collective-parity/docs/external/storage-parity.md).
+  Explicitly `create` once, use `store()` for ordinary calls and
+  `recover` after interruption
   or a fresh unlock. The doubles test [ADR 0025](../../../../docs/adrs/0025-local-storage-and-crash-consistency.md)
   and [ADR 0026](../../../../docs/adrs/0026-local-store-protection.md)
   behavior, not real disk durability or confidentiality.

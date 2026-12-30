@@ -5,6 +5,7 @@ use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 
+use collective_object::FormatPolicy;
 use collective_runtime::{
     CancellationToken, ChaCha20RngSource, Clock, CryptoRngStream, InstantNs, RngSource, RngStream,
     SpawnError, TaskGroupHandle, TaskHandle, WallClockEpoch,
@@ -130,6 +131,8 @@ pub struct HostConfig {
     /// Storage capacity budget in bytes enforced by the host's
     /// [`SimLocalStore`] across objects, namespaced metadata, and pin records.
     pub storage_budget_bytes: u64,
+    /// CID profile fixed for this simulated store, including across reboots.
+    pub storage_policy: FormatPolicy,
     /// Coarse network reachability mode (ADR 0005, ADR 0006).
     pub reachability: ReachabilityMode,
     /// Optional explicit simulated network profile (access-link bitrates, RTT,
@@ -162,12 +165,20 @@ impl HostConfig {
             name: None,
             peer_id: None,
             storage_budget_bytes,
+            storage_policy: FormatPolicy::AllowDraft,
             reachability: ReachabilityMode::PublicDirect,
             network_profile: None,
             max_request_bytes: DEFAULT_MAX_REQUEST_BYTES,
             max_concurrent_outbound: None,
             max_concurrent_inbound: None,
         }
+    }
+
+    /// Select the store's verification profile before registering this host.
+    #[must_use]
+    pub const fn with_storage_policy(mut self, policy: FormatPolicy) -> Self {
+        self.storage_policy = policy;
+        self
     }
 
     /// Attach a human-readable diagnostic name to this host.

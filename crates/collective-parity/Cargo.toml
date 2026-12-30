@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Non-shipping harness for verified object exchange and filesystem read parity."
+description = "Non-shipping harness for verified exchange, filesystem reads and storage parity."
 publish = false
 
 [package.metadata.collective]
@@ -36,11 +36,13 @@ tokio-util = { workspace = true, features = ["compat"] }
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 collective-fs = { path = "../collective-fs" }
 collective-sim = { path = "../collective-sim" }
+collective-storage-fs = { path = "../collective-storage-fs", features = ["parity-harness"] }
 futures-io = { workspace = true }
-nix = { workspace = true, features = ["net", "poll"] }
+nix = { workspace = true, features = ["fs", "net", "poll"] }
 rustix.workspace = true
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
+signal-hook.workspace = true
 socket2 = { workspace = true, features = ["all"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["process", "signal"] }

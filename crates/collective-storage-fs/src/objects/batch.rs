@@ -265,6 +265,8 @@ impl Session {
         for (token, row) in &self.staged {
             let page = self.live.pages.get(token).ok_or_else(corrupt)?;
             page.verify(self.lease.as_ref(), *token, row.clone())?;
+            #[cfg(feature = "parity-harness")]
+            super::cuts::sealed(row);
             let sql = if self.flushed.pages.contains_key(token) {
                 "UPDATE kv SET v=?2 WHERE k=?1"
             } else {

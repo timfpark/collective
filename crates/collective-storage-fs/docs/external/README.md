@@ -6,6 +6,11 @@ The [public API](../../src/lib.rs) implements
 It does not save a working folder, certify a complete edition or start
 a share. The CLI still uses the in-memory preview.
 
+The non-default `parity-harness` feature is only for the
+[non-shipping storage checks](../../../collective-parity/docs/external/storage-parity.md).
+It provides disposable key custody and deliberate interruptions. Never
+enable it in an application or use it on an account store.
+
 ## Use the account store
 
 - Give [FsLocalStore](../../src/objects/adapter.rs) a trusted
