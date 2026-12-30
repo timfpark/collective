@@ -6,6 +6,12 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - crates/collective-parity/Cargo.toml
+      - crates/collective-parity/examples/storage_parity.rs
+      - crates/collective-parity/tests/storage_parity/**
+      - crates/collective-sim/src/host.rs
+      - crates/collective-sim/src/simulator.rs
+      - crates/collective-sim/src/store.rs
       - crates/collective-storage-fs/**
       - crates/collective-storage-trial/**
       - crates/collective-storage/**
@@ -47,6 +53,9 @@ jobs:
 
       - name: Test the storage adapter and Swift bridge
         run: cargo test --locked -p collective-storage-fs
+
+      - name: Check the storage parity regression on APFS
+        run: cargo test --locked -p collective-parity --test storage_parity
 
       - name: Lint the storage trial harness
         env:

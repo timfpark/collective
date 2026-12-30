@@ -1,5 +1,25 @@
 # Wiring and cleanup
 
+## Protected storage
+
+- [Trace](../../tests/storage_parity/trace.rs): Specify expected snapshots
+  independently of each adapter. Use only public v1 bytes and bare links.
+  The [doubles](../../tests/storage_parity/doubles.rs) model host crashes,
+  not process survival.
+- [Disk](../../tests/storage_parity/disk.rs): Capture the ordered barriers
+  and both pending decisions. Replay each selected interruption in its own
+  [private directory](../../tests/storage_parity/account.rs). Check the
+  expected revision and full inventory twice, never just the marker.
+- [Supervisor](../../tests/storage_parity/process.rs): Verify the directory
+  device and inode. Use an unnamed socket pair for the disposable item and
+  barrier handshake. Bound waits, reap workers, require empty output and
+  let only the parent clean up.
+- [Scanner](../../tests/storage_parity/scan.rs): Match fingerprints against
+  whole files and filenames before cleanup. Keep observations in memory.
+  [Access](../../tests/storage_parity/access.rs) and [damage](../../tests/storage_parity/tamper.rs)
+  use the [dev-only seam](../../../collective-storage-fs/docs/internal/README.md#parity-instrumentation).
+  Never enroll a real provider. See the [runbook](../external/storage-parity.md).
+
 ## Isolated TLS binding
 
 - [TLS edge](../../tests/scoped_tls/tls.rs): The isolated target supplies

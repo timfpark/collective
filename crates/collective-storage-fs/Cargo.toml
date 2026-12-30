@@ -11,6 +11,9 @@ description = "Private account storage, record protection and OS key custody for
 kind = "implementation"
 runtime = "io"
 
+[features]
+parity-harness = []
+
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 collective-object = { path = "../collective-object" }
 collective-runtime = { path = "../collective-runtime" }

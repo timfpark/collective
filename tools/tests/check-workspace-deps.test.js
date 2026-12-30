@@ -1506,6 +1506,43 @@ describe("tools/check-workspace-deps", () => {
     });
   });
 
+  it("restricts storage parity hooks to the non-shipping parity dev-dependency", () => {
+    withTempWorkspace(({ addCrate, writeRootCargo, generateLockfile, runChecker }) => {
+      const storage = "collective-storage-fs";
+      const feature = '[features]\nparity-harness = []';
+      const binary = { kind: "binary", runtime: "io", publish: false };
+      const disk = 'package = "collective-storage-fs", path = "../collective-storage-fs"';
+      const dependency = `disk = { ${disk}, features = ["parity-harness"] }`;
+      const configure = (name, extraToml, features = feature) => {
+        const members = [
+          addCrate(storage, { runtime: "io", extraToml: features }).relDir,
+          addCrate(name, { ...binary, extraToml }).relDir,
+        ];
+        writeRootCargo({ members, defaultMembers: members });
+        generateLockfile();
+        return runChecker();
+      };
+      const dev = `[target.'cfg(unix)'.dev-dependencies]\n${dependency}`;
+      assertPasses(configure("collective-parity", dev));
+      assertFailsWith(configure("collective-cli", dev), /collective-cli.*parity-harness/);
+      for (const table of ["dependencies", "build-dependencies"]) {
+        assertFailsWith(
+          configure("collective-parity", `[${table}]\n${dependency}`),
+          /collective-parity.*parity-harness/
+        );
+      }
+      const forwarded = [
+        "[dependencies]",
+        `disk = { ${disk}, optional = true }`,
+        "[features]",
+        'forward = ["disk?/parity-harness"]',
+      ].join("\n");
+      assertFailsWith(configure("collective-cli", forwarded), /collective-cli.*parity-harness/);
+      const indirect = `${feature}\ndefault = ["indirect"]\nindirect = ["parity-harness"]`;
+      assertFailsWith(configure("collective-parity", dev, indirect), /parity-harness.*default/);
+    });
+  });
+
   it("rejects forbidden sim/tokio/tor/http features on no_std and deterministic crates", () => {
     withTempWorkspace(({ addCrate, writeRootCargo, runChecker }) => {
       addCrate("det-feat", {

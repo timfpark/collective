@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use collective_object::Cid;
+use collective_object::{Cid, FormatPolicy};
 use collective_runtime::BoxFuture;
 use collective_storage::{
     CapacityBudget, EvictionCandidate, EvictionPlan, LocalStore, LocalStoreError,
@@ -168,11 +168,15 @@ impl SimStoreState {
     }
 }
 
-fn flip_bytes_for_corruption(cid: &Cid, existing: &Arc<[u8]>) -> Option<Arc<[u8]>> {
+fn flip_bytes_for_corruption(
+    cid: &Cid,
+    existing: &Arc<[u8]>,
+    policy: FormatPolicy,
+) -> Option<Arc<[u8]>> {
     if existing.is_empty() {
         return None;
     }
-    if cid.verify_raw_bytes(existing).is_err() {
+    if cid.verify_raw_bytes_with_policy(existing, policy).is_err() {
         return Some(Arc::clone(existing));
     }
     let mut corrupted = existing.to_vec();
@@ -211,6 +215,7 @@ pub(crate) struct CrashRecoverySummary {
 #[derive(Clone)]
 pub struct SimLocalStore {
     host_id: HostId,
+    policy: FormatPolicy,
     core: Arc<SimCore>,
     state: Arc<Mutex<SimStoreState>>,
 }
@@ -240,9 +245,15 @@ impl fmt::Debug for SimLocalStore {
 }
 
 impl SimLocalStore {
-    pub(crate) fn new(host_id: HostId, budget_bytes: u64, core: Arc<SimCore>) -> Self {
+    pub(crate) fn new(
+        host_id: HostId,
+        budget_bytes: u64,
+        policy: FormatPolicy,
+        core: Arc<SimCore>,
+    ) -> Self {
         Self {
             host_id,
+            policy,
             core,
             state: Arc::new(Mutex::new(SimStoreState {
                 host_id,
@@ -428,7 +439,7 @@ impl SimLocalStore {
 
         if let Some(live_bytes) = state.live.objects.get(cid).cloned() {
             found = true;
-            if let Some(flipped) = flip_bytes_for_corruption(cid, &live_bytes) {
+            if let Some(flipped) = flip_bytes_for_corruption(cid, &live_bytes, self.policy) {
                 state.live.objects.insert(cid.clone(), flipped);
             } else {
                 state.live.corrupt_objects.insert(cid.clone());
@@ -437,7 +448,7 @@ impl SimLocalStore {
 
         if let Some(durable_bytes) = state.durable.objects.get(cid).cloned() {
             found = true;
-            if let Some(flipped) = flip_bytes_for_corruption(cid, &durable_bytes) {
+            if let Some(flipped) = flip_bytes_for_corruption(cid, &durable_bytes, self.policy) {
                 state.durable.objects.insert(cid.clone(), flipped);
             } else {
                 state.durable.corrupt_objects.insert(cid.clone());
@@ -544,11 +555,12 @@ impl LocalStore for SimLocalStore {
                     "stored object {cid} is marked corrupt"
                 )));
             }
-            cid.verify_raw_bytes(bytes).map_err(|err| {
-                LocalStoreError::CorruptLocalData(format!(
-                    "stored object {cid} failed CID verification: {err}"
-                ))
-            })?;
+            cid.verify_raw_bytes_with_policy(bytes, self.policy)
+                .map_err(|err| {
+                    LocalStoreError::CorruptLocalData(format!(
+                        "stored object {cid} failed CID verification: {err}"
+                    ))
+                })?;
             Ok(Arc::clone(bytes))
         })
     }
@@ -582,7 +594,9 @@ impl LocalStore for SimLocalStore {
             if live_bytes.as_ref() != durable_bytes.as_ref() {
                 return Ok(false);
             }
-            Ok(cid.verify_raw_bytes(durable_bytes).is_ok())
+            Ok(cid
+                .verify_raw_bytes_with_policy(durable_bytes, self.policy)
+                .is_ok())
         })
     }
 
@@ -596,11 +610,12 @@ impl LocalStore for SimLocalStore {
                 let mut state = self.state.lock().expect("sim local store lock poisoned");
                 state.take_injected_io_error()?;
 
-                cid.verify_raw_bytes(&bytes).map_err(|err| {
-                    LocalStoreError::CorruptLocalData(format!(
-                        "refusing to store unverified or mismatched bytes for {cid}: {err}"
-                    ))
-                })?;
+                cid.verify_raw_bytes_with_policy(&bytes, self.policy)
+                    .map_err(|err| {
+                        LocalStoreError::CorruptLocalData(format!(
+                            "refusing to store unverified or mismatched bytes for {cid}: {err}"
+                        ))
+                    })?;
 
                 let new_len = len_to_u64(bytes.len())?;
                 let existing = state.live.objects.get(cid);

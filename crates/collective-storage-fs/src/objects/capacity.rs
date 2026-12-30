@@ -206,7 +206,18 @@ fn check_quota(dir: &PrivateDirectory, bytes: u64, budget: CapacityBudget) -> Re
             }
             _ => io_error(error),
         }
-    })
+    })?;
+    #[cfg(feature = "parity-harness")]
+    {
+        // The unlinked extent is invisible to a directory walk.
+        let allocated = mul(probe.metadata().map_err(io_error)?.blocks(), 512)?;
+        super::cuts::report(|| super::cuts::Event::Reservation {
+            requested: bytes,
+            allocated,
+            limit: budget.budget_bytes(),
+        });
+    }
+    Ok(())
 }
 
 pub(super) fn reserve(

@@ -348,8 +348,12 @@ impl Simulator {
             Arc::new(SimTaskSpawner::new(Arc::clone(&self.core), owner));
         let task_group = TaskGroup::new(spawner);
         let host_cancel = task_group.cancellation_token();
-        let store =
-            SimLocalStore::new(host_id, config.storage_budget_bytes, Arc::clone(&self.core));
+        let store = SimLocalStore::new(
+            host_id,
+            config.storage_budget_bytes,
+            config.storage_policy,
+            Arc::clone(&self.core),
+        );
 
         let (profile, reachability) = match (config.network_profile, self.default_network_profile) {
             (Some(explicit), _) => (explicit, config.reachability),

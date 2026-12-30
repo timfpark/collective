@@ -125,6 +125,10 @@ Its SQLite adapter flushes verified objects, metadata, pins and deletions
 together. After an interruption it checks a protected copy before
 recovering the account. It enforces both a logical byte budget and a
 disk limit. The CLI does not yet use it for edition history.
+The [storage parity check](./crates/collective-parity/docs/external/storage-parity.md)
+compares the same public test objects in memory, in simulation and on
+disk. It interrupts real SQLite writes using disposable keys, not a
+user's account or key service.
 The [storage trial](./crates/collective-storage-trial/README.md) uses
 the record protection with disposable keys and synthetic data. The preview
 still keeps objects in memory.
@@ -195,8 +199,8 @@ bridge. Ordinary builds and tests need no signing identity.
 [GitHub Actions](./.github/workflows/ci.yml) runs the same command in the
 dev container on pushes and pull requests.
 The separate [unsigned macOS checks](./.github/workflows/macos.yml) test
-the Swift Keychain bridge and bundle packaging on pushes to `main`, on
-relevant pull requests and on demand. They fetch crates through the
+the Swift Keychain bridge, storage parity and bundle packaging on pushes
+to `main`, on relevant pull requests and on demand. They fetch crates through the
 [Microsoft proxy](./.github/cargo-proxy.toml) in a temporary Cargo home.
 They do not replace verification with a [signed bundle](./platform/macos/README.md).
 

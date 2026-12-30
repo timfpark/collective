@@ -1821,7 +1821,35 @@ function main() {
       );
     }
 
-    // 9. collective-cli must not enable `tor` feature by default
+    // 9. Keep disposable custody and process-exit hooks off every shipping
+    // path. Check declarations, not the unified --all-features resolution.
+    const featureItems = Object.values(pkg.features || {}).flat();
+    if (normName === "collective-storage-fs" && featureItems.includes("parity-harness")) {
+      errors.push(
+        `crate "${name}" (${relDir}): "parity-harness" must not be enabled by default or another feature`
+      );
+    }
+    for (const dep of pkg.dependencies || []) {
+      if (normalizeName(dep.name) !== "collective-storage-fs") {
+        continue;
+      }
+      const key = dep.rename || dep.name;
+      const forwarded = featureItems.some(
+        (item) => item === `${key}/parity-harness` || item === `${key}?/parity-harness`
+      );
+      const allowed =
+        name === "collective-parity" &&
+        member.kind === "binary" &&
+        pkg.publish?.length === 0 &&
+        dep.kind === "dev";
+      if (forwarded || (!allowed && dep.features.includes("parity-harness"))) {
+        errors.push(
+          `crate "${name}" in ${formatDepTable(dep)}: "parity-harness" is restricted to a direct collective-parity dev-dependency`
+        );
+      }
+    }
+
+    // 10. collective-cli must not enable `tor` feature by default
     if (normName === "collective-cli") {
       const { enabledFeatures } = computeDefaultActivatedDepsAndFeatures(pkg);
       if (enabledFeatures.has("tor")) {
