@@ -27,6 +27,9 @@ object keys on output.
    [storage](../external/storage-experiment.md) experiments use the same
    path and check the result against an unmetered replay.
 
+The [90-day calendar](./stage2.md#replay-a-synthetic-calendar) uses the
+same simulator and lifecycle actions outside the scorecard suites.
+
 ## Read a library citation
 
 Stage 1 and bootstrap use the [library fixture](../../src/fixture.rs)

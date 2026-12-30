@@ -17,6 +17,7 @@ use crate::filesystem::corpus::benchmark::Benchmark;
 use crate::filesystem::corpus::shards::Factor;
 use crate::filesystem::corpus::{Case, directories, gate};
 use crate::milestone::{MetricSelector, normalize_suite_name, validate_milestone_id};
+use crate::runner::calendar;
 use crate::suite::DEFAULT_PR_SMOKE_SEEDS;
 
 /// Maximum seeds expanded by a single `--seeds start..=end` range token to
@@ -91,6 +92,7 @@ pub enum CliCommand {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
     },
+    CalendarExperiment(calendar::Args),
     ShardExperiment(Box<ExperimentArgs>),
     Compare(CompareArgs),
     Record(RecordArgs),
@@ -240,6 +242,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli replica-experiment [--diagnostics] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli storage-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli traffic-experiment [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli calendar-experiment --run-dir <dir> [--seeds <list>] [--partition <I/N> | --check]\n  \
      collective-sim-cli shard-experiment <smoke|full|holdout> --vary <factor> --output <json> [--jobs <n>] [--target-bytes <n>] [--scenario <name>]... [--seeds <list>] [--shape <deep|wide>]\n  \
      collective-sim-cli recovery-experiment <smoke|full|holdout> --output <json> [--k <sources>] [--m <parity>] [--hot-replicas <n>] [--boundary-tier <off|coded|full>] [--jobs <n>] [--scenario <name>]... [--seeds <list>]\n  \
      collective-sim-cli compare --baseline <path> --candidate <path> --thresholds <path> [--markdown-out <path>] [--json-out <path>] [--allow-rebaseline-audit]\n  \
@@ -288,6 +291,11 @@ pub fn usage_text() -> &'static str {
        traffic-experiment         Attribute Stage 2 smoke traffic by initiating work and charged interface\n  \
        --seeds <list>             Subset of 1000..=1004 (default: all five)\n  \
        --output <json>            Save the fixture and replay-checked observations\n\n\
+     Calendar experiment (90 virtual days, outside the scorecard):\n  \
+       --run-dir <dir>            Dedicated evidence directory; resume completed direct and Tor pairs\n  \
+       --seeds <list>             Subset of 10000..=10019 (default: 10000)\n  \
+       --partition <I/N>          Run part I of N, numbered from 1; default: all remaining pairs\n  \
+       --check                    Require complete evidence for this build and seed list without running\n\n\
      Bootstrap and filesystem evidence (fixed policies, no seed subsets):\n  \
        filesystem-experiment      Sizes, trees, combined, all directories and shard factors; million diagnostic on lowest seed only\n  \
        full                       Freeze 20 paired seeds in a compact --output record\n  \
@@ -352,6 +360,7 @@ where
         "smoke" => parse_smoke_args(&items[1..]),
         "full" => parse_full_args(&items[1..]),
         "holdout" => parse_holdout_args(&items[1..]),
+        "calendar-experiment" => calendar::Args::parse(&items[1..]),
         "filesystem-benchmark" => Benchmark::parse(&items[1..]),
         cmd @ ("bootstrap-experiment" | "filesystem-experiment")
             if matches!(items.get(1).map(String::as_str), Some("full" | "holdout")) =>
@@ -386,7 +395,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }

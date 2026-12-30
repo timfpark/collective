@@ -18,6 +18,7 @@
 //! - `filesystem_read`: independent snapshot reconstruction and paired replay.
 //! - `filesystem_corpus`: frozen logical histories, reads and public identity controls.
 //! - `bootstrap`: first-peer reachability, path verification and wire audit.
+//! - `calendar`: opt-in 90-day replay, partitions and evidence validation.
 //! - `reconnect`: scoped identity, return deadlines and update accounting.
 //! - `transfer`: public shard reconstruction and paired source-loss accounting.
 
@@ -35,6 +36,7 @@ mod fixture;
 mod json;
 
 mod bootstrap;
+mod calendar;
 mod committed_scenarios;
 mod filesystem_corpus;
 mod filesystem_read;

@@ -6,6 +6,28 @@ registers temporary outages, permanent departures, edits, and retirements.
 The [runner](../../src/runner/mod.rs) snapshots before events at `t_warm`
 and drains events **through** each repair deadline before scoring that wave.
 
+## Replay a synthetic calendar
+
+The [calendar generator](../../src/runner/lifecycle/calendar/schedule.rs)
+expands half-open windows on isolated `calendar-v1` streams. At a tie,
+disk loss wins over everything, crash over reboot, and absence over an
+awake window. Restart into the current power state. Merge network cuts
+per link independently of sleep. Register actions in `Action` order, then
+by host slot, before sampling at the same instant.
+
+Only the [driver](../../src/runner/lifecycle/calendar/mod.rs) knows the
+schedule. Rebind the read-only handler after boot. Pass only `Observation`
+to the sampler, never a cause or next return. Snapshot traffic before
+each period boundary. The [evidence writer](../../src/runner/lifecycle/calendar/evidence.rs)
+publishes a pair only after fresh runs agree. See the [reproduction
+steps](../external/calendar-experiment.md) and run the separate process
+test explicitly:
+
+```sh
+cargo test --locked -p collective-sim-cli --test sim_cli_e2e calendar \
+  -- --ignored
+```
+
 ## Count storage and surviving data
 
 - [`SamplingLocalStore`](../../src/stage2/observer.rs) wraps `SimLocalStore`

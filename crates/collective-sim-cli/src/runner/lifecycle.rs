@@ -1,6 +1,8 @@
 //! Stage 2 lifecycle event scheduling and helpers: sleep/wake outages,
 //! permanent departures and repair horizons, quiet-background DAG edits, and
-//! edition retirements.
+//! edition retirements. The opt-in synthetic calendar has its own driver.
+
+pub(crate) mod calendar;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::pin::pin;
@@ -892,19 +894,8 @@ pub(super) fn materialize_sleep_events(
     // back-to-back outages never wake a host prematurely under any tie-breaking
     // mode.
     let mut events = Vec::new();
-    for (host_index, mut intervals) in per_host_intervals {
-        intervals.sort_unstable();
-        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(intervals.len());
-        for (start, end) in intervals {
-            if let Some(last) = merged.last_mut()
-                && start <= last.1
-            {
-                last.1 = last.1.max(end);
-            } else {
-                merged.push((start, end));
-            }
-        }
-        for (start, end) in merged {
+    for (host_index, intervals) in per_host_intervals {
+        for (start, end) in merge_intervals(intervals) {
             events.push(ScheduledSleepEvent {
                 at_ns: start,
                 host_index,
@@ -922,6 +913,21 @@ pub(super) fn materialize_sleep_events(
 
     events.sort_by_key(|e| (e.at_ns, e.host_index, e.is_sleep));
     Ok(events)
+}
+
+fn merge_intervals(mut intervals: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    intervals.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(intervals.len());
+    for (start, end) in intervals {
+        if let Some(last) = merged.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+    merged
 }
 
 pub(super) fn materialize_edit_targets(

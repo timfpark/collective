@@ -13,7 +13,7 @@
 //!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `filesystem-experiment`, `directory-experiment`,
 //!   `filesystem-benchmark`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
 //!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`,
-//!   `compare`, `record`, and `history`.
+//!   `calendar-experiment`, `compare`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
 //! - `reconnect`: verified returns to a known service with and without scoped updates.
 //! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
@@ -58,7 +58,7 @@
 //!   instances into `collective-sim::Simulator` capabilities (`mod.rs`),
 //!   per-read wire attribution (`wire.rs`), initial dataset publishing and
 //!   reader workload scheduling (`workload.rs`), Stage 2 lifecycle scheduling
-//!   (`lifecycle.rs`, including runner-boundary no-op edit rejection), and
+//!   (`lifecycle.rs`, including no-op edit rejection and the opt-in calendar), and
 //!   separated runner unit tests (`tests/`).
 //! - `scorecard` (`src/scorecard/`): ADR 0008 Dimension 1 (`opening_speed`),
 //!   Dimension 2 (`durability`), Dimension 3 (`hosting_cost`, including
@@ -205,6 +205,7 @@ fn main() -> ExitCode {
         Ok(CliCommand::TrafficExperiment { seeds, output }) => {
             finish_experiment(traffic::execute(&seeds, output.as_deref()))
         }
+        Ok(CliCommand::CalendarExperiment(args)) => finish_experiment(args.execute()),
         Ok(CliCommand::ShardExperiment(args)) => finish_experiment(experiment::execute(&args)),
         Ok(CliCommand::Compare(args)) => execute_compare(&args),
         Ok(CliCommand::Record(args)) => execute_record(&args),
