@@ -9,12 +9,12 @@ use collective_object::Cid;
 use collective_storage::{
     LocalStoreError, LookupToken, RecordKey, StorageUsage, StoreRecord, len_to_u64,
 };
-use rusqlite::{ErrorCode, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 
 use super::capacity::{self, PendingPages};
 use super::database::{page_count, read, sql_error};
 use super::index::{self, Page, Value};
-use super::{Session, corrupt};
+use super::{Head, Session, corrupt};
 use crate::Result;
 
 struct Lookup {
@@ -49,6 +49,11 @@ impl Session {
         Ok(self.lookup(key)?.live)
     }
 
+    pub(super) fn versions(&self, key: &RecordKey) -> Result<(Option<Value>, Option<Value>)> {
+        let found = self.lookup(key)?;
+        Ok((found.flushed, found.live))
+    }
+
     pub(super) fn size(&self, key: &RecordKey) -> Result<Option<u64>> {
         let found = self.lookup(key)?;
         Ok(self.live.pages.get(&found.token).map(|page| page.bytes))
@@ -68,7 +73,7 @@ impl Session {
         Ok(self.live.pins())
     }
 
-    fn dirty(&self) -> bool {
+    pub(super) fn dirty(&self) -> bool {
         !self.staged.is_empty() || self.live.pages.len() != self.flushed.pages.len()
     }
 
@@ -173,6 +178,38 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn discard_batch(&mut self) {
+        self.live = self.flushed.clone();
+        self.staged.clear();
+        self.reserved = PendingPages::default();
+    }
+
+    /// A clean sweep only drops pages. Reserve the whole transaction once,
+    /// without probing the filesystem once per unreachable object.
+    pub(super) fn stage_sweep(&mut self, cids: Vec<Cid>) -> Result<()> {
+        let count = self
+            .live
+            .pages
+            .len()
+            .checked_sub(cids.len())
+            .ok_or_else(corrupt)?;
+        self.reserve(self.reserved, index::root_len(count)?)?;
+        self.live.revision = self.flushed.revision.checked_add(1).ok_or_else(corrupt)?;
+        for cid in cids {
+            let key = RecordKey::Object(cid);
+            let token = index::token(self.lease.as_ref(), &key)?;
+            let page = self.live.pages.remove(&token).ok_or_else(corrupt)?;
+            if page.key != key {
+                return Err(corrupt());
+            }
+            self.live.charges =
+                self.live
+                    .charges
+                    .replace(self.live.limits.logical, &key, page.bytes, 0)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn flush(&mut self) -> Result<()> {
         self.verify_rows()?;
         if !self.dirty() {
@@ -184,15 +221,14 @@ impl Session {
                 self.flushed = self.live.clone();
                 self.root = next;
             }
-            Err(error) if error.is_capacity_exceeded() => {
+            Err(_) if !self.db.conn.is_autocommit() => return Err(LocalStoreError::OutcomeUnknown),
+            Err(error) if error.is_capacity_exceeded() || error == LocalStoreError::Busy => {
                 // SQLITE_FULL may have rolled back the transaction itself.
                 // Never let a later flush publish the abandoned batch.
-                if !self.db.conn.is_autocommit() || self.check().is_err() {
+                if self.check().is_err() {
                     return Err(LocalStoreError::OutcomeUnknown);
                 }
-                self.live = self.flushed.clone();
-                self.staged.clear();
-                self.reserved = PendingPages::default();
+                self.discard_batch();
                 return Err(error);
             }
             Err(error) => return Err(error),
@@ -204,22 +240,27 @@ impl Session {
 
     fn commit(&mut self, next: &[u8]) -> Result<()> {
         let reserved = self.reserve(self.reserved, next.len())?;
-        self.check_head()?;
+        self.head.check(&self.db.files.dir)?;
         self.db.check()?;
         let tx = self
             .db
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql_error)?;
+        cut!(BeforeWrite);
+        let mut deleted = false;
         for token in self.flushed.pages.keys() {
-            if !self.live.pages.contains_key(token)
-                && tx
-                    .execute("DELETE FROM kv WHERE k=?1", [&token.0[..]])
-                    .map_err(sql_error)?
-                    != 1
+            if self.live.pages.contains_key(token) {
+                continue;
+            }
+            if tx
+                .execute("DELETE FROM kv WHERE k=?1", [&token.0[..]])
+                .map_err(sql_error)?
+                != 1
             {
                 return Err(corrupt());
             }
+            deleted = true;
         }
         for (token, row) in &self.staged {
             let page = self.live.pages.get(token).ok_or_else(corrupt)?;
@@ -237,6 +278,7 @@ impl Session {
                 return Err(corrupt());
             }
         }
+        cut!(AfterRows);
         if tx
             .execute(
                 "UPDATE kv SET v=?1 WHERE k=x'' AND v=?2",
@@ -247,6 +289,10 @@ impl Session {
         {
             return Err(corrupt());
         }
+        if deleted {
+            reclaim(&tx)?;
+        }
+        cut!(AfterWrite);
         // No dirty pages can spill before COMMIT. Recheck the actual tree
         // if SQLite needed more structural pages than the staging estimate.
         let pages = page_count(&tx)?;
@@ -254,11 +300,71 @@ impl Session {
             capacity::reserve(&self.db.files.dir, self.live.limits.disk, pages, false)?;
         }
         self.lease.recheck()?;
-        self.db.files.check(&tx)?;
-        tx.commit()
-            .map_err(|error| match error.sqlite_error_code() {
-                Some(ErrorCode::DiskFull) => sql_error(error),
-                _ => LocalStoreError::OutcomeUnknown,
-            })
+        self.db.files.check()?;
+        let pending = self
+            .head
+            .decision
+            .propose(self.live.revision, next, pages)?;
+        // From the first attempted switch through the last directory sync,
+        // even a lost reply must fence this owner. Never retry COMMIT.
+        let commit = || -> Result<()> {
+            self.head = Head::install(
+                &self.db.files.dir,
+                self.lease.as_ref(),
+                Some(&self.head),
+                pending,
+            )?;
+            self.db.files.check()?;
+            self.lease.recheck()?;
+            cut!(BeforeCommit);
+            tx.commit().map_err(sql_error)?;
+            cut!(AfterCommit);
+            Ok(())
+        };
+        commit().map_err(|_| LocalStoreError::OutcomeUnknown)?;
+        self.finish(pages)
+            .map_err(|_| LocalStoreError::OutcomeUnknown)
     }
+
+    fn finish(&mut self, pages: u64) -> Result<()> {
+        self.db.barrier(pages)?;
+        let root = read(&self.db.conn, &[])?.ok_or_else(corrupt)?;
+        let selected =
+            self.head
+                .decision
+                .select(self.live.revision, &root, page_count(&self.db.conn)?)?;
+        self.live.check_count(&self.db.conn)?;
+        self.live.verify_rows(&self.db.conn, self.lease.as_ref())?;
+        cut!(BeforeStableMarker);
+        self.head = Head::install(
+            &self.db.files.dir,
+            self.lease.as_ref(),
+            Some(&self.head),
+            selected,
+        )?;
+        self.live
+            .limits
+            .disk
+            .check_total(capacity::allocated(&self.db.files.dir)?)?;
+        cut!(AfterStableMarker);
+        Ok(())
+    }
+}
+
+// Drain every yielded page inside the same rollback boundary as the DELETEs.
+fn reclaim(tx: &Connection) -> Result<()> {
+    let mut statement = tx.prepare("PRAGMA incremental_vacuum").map_err(sql_error)?;
+    let mut rows = statement.query([]).map_err(sql_error)?;
+    while rows.next().map_err(sql_error)?.is_some() {
+        cut!(VacuumPage);
+    }
+    let remaining: u32 = tx
+        .pragma_query_value(None, "freelist_count", |row| row.get(0))
+        .map_err(sql_error)?;
+    if remaining != 0 {
+        return Err(LocalStoreError::Io(
+            "incomplete account space reclamation".into(),
+        ));
+    }
+    Ok(())
 }

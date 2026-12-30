@@ -1,39 +1,51 @@
-//! Private, single-owner account store. Stage changes in memory until one
-//! SQLite transaction selects the next inventory. This is not yet a public
-//! LocalStore or an interrupted-save recovery barrier.
+//! One account lock, one protected SQLite transaction per dirty flush.
+//! The header bounds recovery; only SQLite decides whether the batch won.
 
+macro_rules! cut {
+    ($point:ident) => {
+        #[cfg(test)]
+        crate::objects::fault::hit(crate::objects::fault::Point::$point)?;
+    };
+}
+
+mod adapter;
 mod batch;
 mod capacity;
 mod database;
+mod decision;
+#[cfg(test)]
+mod fault;
+mod gc;
 mod index;
+mod recovery;
 #[cfg(test)]
 pub(crate) mod tests;
 
 use std::collections::BTreeSet;
 use std::fs::{File, TryLockError};
-use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::FileExt;
+use std::io::{self, ErrorKind};
 use std::sync::Arc;
 
 use collective_object::{Cid, FormatPolicy, ObjectBounds, verify_and_decode_envelope};
 use collective_storage::{
-    CheckpointId, LocalStoreError, MetadataNamespace, ProtectionError, RecordKey, SealedInventory,
-    StorageUsage, StoreIdentity, StoreKeyProvider, StoreProtection, validate_delete_allowed,
+    LocalStoreError, MetadataNamespace, ProtectionError, RecordKey, SealedInventory, StorageUsage,
+    StoreKeyProvider, StoreProtection, validate_delete_allowed,
 };
+use rustix::fs::{AtFlags, unlinkat};
 use zeroize::Zeroize;
 
-use crate::keys::VERSION;
-use crate::protection::PROOF_LEN;
 use crate::{PrivateDirectory, Result};
-pub(crate) use capacity::Limits;
+pub use adapter::FsLocalStore;
+pub use capacity::Limits;
 use capacity::PendingPages;
 use database::{Database, read};
+use decision::{Decision, Head};
+pub use gc::RetentionSource;
 use index::{Index, Value};
 
 const STORE: &str = "store";
 const HEAD: &str = "head";
 const SELECTORS: usize = 4 + 16 + 16;
-type Header = [u8; SELECTORS + PROOF_LEN];
 
 // The contract's scripted protection is for memory stores only.
 pub(crate) trait Custody: StoreKeyProvider {}
@@ -61,6 +73,33 @@ fn sync(file: &File) -> Result<()> {
     result.map_err(|_| LocalStoreError::OutcomeUnknown)
 }
 
+fn sync_dir(dir: &PrivateDirectory) -> Result<()> {
+    let parent = dir.reopen().map_err(io_error)?;
+    cut!(BeforeDirectorySync);
+    sync(&parent)?;
+    cut!(AfterDirectorySync);
+    Ok(())
+}
+
+fn remove(dir: &PrivateDirectory, name: &str, file: &File) -> Result<()> {
+    let parent = dir.reopen().map_err(io_error)?;
+    dir.recheck_file(name, file).map_err(io_error)?;
+    cut!(BeforeUnlink);
+    unlinkat(&parent, name, AtFlags::empty())
+        .map_err(io::Error::from)
+        .map_err(io_error)?;
+    cut!(AfterUnlink);
+    sync(&parent)
+}
+
+fn optional(dir: &PrivateDirectory, name: &str) -> Result<Option<File>> {
+    match dir.open_file(name) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_error(e)),
+    }
+}
+
 fn verify_object(cid: &Cid, raw: &[u8]) -> Result<()> {
     let envelope = verify_and_decode_envelope(
         cid,
@@ -78,23 +117,29 @@ fn check_cid(cid: &Cid) -> Result<()> {
         .map_err(|_| LocalStoreError::CorruptLocalData("unsupported durable CID".into()))
 }
 
-fn lock(account: &PrivateDirectory) -> Result<File> {
-    let owner = account.reopen().map_err(io_error)?;
-    owner.try_lock().map_err(|e| match e {
+struct AccountLock(File);
+
+impl Drop for AccountLock {
+    fn drop(&mut self) {
+        // A concurrent fork may still hold a duplicate until exec. Close
+        // alone would leave an already closed account spuriously busy.
+        if let Err(error) = self.0.unlock() {
+            eprintln!("Cannot unlock local account directory ({})", error.kind());
+        }
+    }
+}
+
+fn lock(account: &PrivateDirectory) -> Result<AccountLock> {
+    let file = account.reopen().map_err(io_error)?;
+    file.try_lock().map_err(|e| match e {
         TryLockError::WouldBlock => LocalStoreError::Busy,
         TryLockError::Error(e) => io_error(e),
     })?;
+    let owner = AccountLock(file);
     account.recheck().map_err(io_error)?;
+    // Refuse a volume without a working directory barrier before provisioning.
+    sync(&owner.0)?;
     Ok(owner)
-}
-
-fn read_header(file: &File) -> Result<Header> {
-    let mut bytes = [0; SELECTORS + PROOF_LEN];
-    if file.metadata().map_err(io_error)?.len() != bytes.len() as u64 {
-        return Err(ProtectionError::CannotVerifyStore.into());
-    }
-    file.read_exact_at(&mut bytes, 0).map_err(io_error)?;
-    Ok(bytes)
 }
 
 fn take<const N: usize>(input: &mut &[u8]) -> Result<[u8; N]> {
@@ -103,36 +148,11 @@ fn take<const N: usize>(input: &mut &[u8]) -> Result<[u8; N]> {
     Ok(*field)
 }
 
-// The selection proof binds the version and both selectors as associated
-// data. Unlike the changing database root, its inventory is always empty.
-fn unlock(provider: &impl Custody, header: &Header) -> Result<Box<dyn StoreProtection>> {
-    let mut fields = header.as_slice();
-    let identity = StoreIdentity {
-        format_version: u32::from_be_bytes(take(&mut fields)?),
-        store: take(&mut fields)?,
-        generation: take(&mut fields)?,
-    };
-    if identity.format_version != VERSION {
-        return Err(ProtectionError::CannotVerifyStore.into());
-    }
-    let lease = provider.unlock(identity)?;
-    lease.verify_checkpoint(
-        CheckpointId {
-            identity,
-            revision: 0,
-        },
-        &SealedInventory::new(),
-        fields,
-    )?;
-    Ok(lease)
-}
-
 pub(crate) struct ObjectStore(Option<Session>);
 
 struct Session {
     db: Database,
-    head: File,
-    header: Header,
+    head: Head,
     lease: Box<dyn StoreProtection>,
     flushed: Index,
     root: Arc<[u8]>,
@@ -140,7 +160,7 @@ struct Session {
     staged: SealedInventory,
     reserved: PendingPages,
     // Release ownership after the connection and provider lease.
-    _owner: File,
+    _owner: AccountLock,
 }
 
 impl ObjectStore {
@@ -161,78 +181,55 @@ impl ObjectStore {
         capacity::reserve(account, limits.disk, 3, true)?;
         let lease = provider.provision(None)?;
         let identity = lease.identity();
-        let proof = lease.seal_checkpoint(
-            CheckpointId {
-                identity,
-                revision: 0,
-            },
-            &SealedInventory::new(),
-        )?;
-        let mut header = [0; SELECTORS + PROOF_LEN];
-        header[..4].copy_from_slice(&identity.format_version.to_be_bytes());
-        header[4..20].copy_from_slice(&identity.store);
-        header[20..SELECTORS].copy_from_slice(&identity.generation);
-        header[SELECTORS..].copy_from_slice(&proof);
         let root = Index::empty(limits).seal(lease.as_ref())?;
+        cut!(BeforeCreateDirectory);
         let dir = account.create_dir(STORE).map_err(io_error)?;
-        let db = Database::open(dir.clone(), Some(&root))?;
-        db.conn
-            .close()
-            .map_err(|_| LocalStoreError::OutcomeUnknown)?;
-        sync(&dir.reopen().map_err(io_error)?)?;
-        sync(&owner)?;
+        cut!(AfterCreateDirectory);
+        sync_dir(&dir)?;
+        sync(&owner.0)?;
+        let db = Database::create(dir.clone(), &root)?;
+        let pages = database::page_count(&db.conn)?;
+        db.barrier(pages)?;
+        db.close()?;
         drop(lease);
 
         // Reacquire the persisted key and reopen the actual empty generation
-        // before publishing its selector, not just the in-memory proof.
-        Self::load(owner, dir, provider, header, Selection::New(root))
+        // before publishing its selector.
+        let lease = provider.unlock(identity)?;
+        let db = Database::open(database::Files::existing(dir)?)?;
+        if read(&db.conn, &[])?.as_ref() != Some(&root) || lease.identity() != identity {
+            return Err(ProtectionError::CannotVerifyStore.into());
+        }
+        let index = Index::open(&db.conn, lease.as_ref(), &root)?;
+        let decision = Decision::initial(limits.disk, &root, pages);
+        db.check()?;
+        let head = Head::install(&db.files.dir, lease.as_ref(), None, decision)?;
+        Self::start(owner, db, head, lease, root, index)
     }
 
     pub(crate) fn open(account: &PrivateDirectory, provider: &impl Custody) -> Result<Self> {
         let owner = lock(account)?;
         let dir = account.open_dir(STORE).map_err(io_error)?;
-        let head = dir.open_file(HEAD).map_err(|e| match e.kind() {
-            ErrorKind::NotFound => ProtectionError::IncompleteCreation.into(),
-            _ => io_error(e),
-        })?;
-        let header = read_header(&head)?;
-        Self::load(owner, dir, provider, header, Selection::Existing(head))
+        let (head, lease) = Head::open(&dir, provider)?;
+        let (db, head, root, index) = recovery::recover(dir, head, lease.as_ref())?;
+        Self::start(owner, db, head, lease, root, index)
     }
 
-    fn load(
-        owner: File,
-        dir: PrivateDirectory,
-        provider: &impl Custody,
-        header: Header,
-        selection: Selection,
+    fn start(
+        owner: AccountLock,
+        db: Database,
+        head: Head,
+        lease: Box<dyn StoreProtection>,
+        root: Arc<[u8]>,
+        index: Index,
     ) -> Result<Self> {
-        let lease = unlock(provider, &header)?;
-        let db = Database::open(dir, None)?;
-        let root = read(&db.conn, &[])?.ok_or_else(corrupt)?;
-        let index = Index::open(&db.conn, lease.as_ref(), &root)?;
         index
             .limits
             .disk
             .check_total(capacity::allocated(&db.files.dir)?)?;
-        let head = match selection {
-            Selection::Existing(head) => head,
-            Selection::New(expected) => {
-                if expected != root {
-                    return Err(corrupt());
-                }
-                lease.recheck()?;
-                db.check()?;
-                let mut head = db.files.dir.create_file(HEAD).map_err(io_error)?;
-                head.write_all(&header).map_err(io_error)?;
-                sync(&head)?;
-                sync(&db.files.dir.reopen().map_err(io_error)?)?;
-                head
-            }
-        };
         let session = Session {
             db,
             head,
-            header,
             lease,
             live: index.clone(),
             staged: SealedInventory::new(),
@@ -250,14 +247,25 @@ impl ObjectStore {
     fn access<T>(&mut self, action: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
         let mut session = self.0.take().ok_or(ProtectionError::Locked)?;
         session.check()?;
+        let revision = session.flushed.revision;
         let result = action(&mut session);
         if let Err(error) = &result
             && !error.is_capacity_exceeded()
             && !error.is_pinned()
+            && !matches!(
+                error,
+                LocalStoreError::Busy | LocalStoreError::UnavailableLocally
+            )
         {
             return result;
         }
-        session.lease.recheck()?;
+        if let Err(error) = session.lease.recheck() {
+            return Err(if revision != session.flushed.revision {
+                LocalStoreError::OutcomeUnknown
+            } else {
+                error
+            });
+        }
         self.0 = Some(session);
         result
     }
@@ -401,31 +409,18 @@ impl ObjectStore {
     }
 }
 
-enum Selection {
-    Existing(File),
-    New(Arc<[u8]>),
-}
-
 impl Session {
     fn check(&self) -> Result<()> {
         self.lease.recheck()?;
         self.db.check()?;
-        self.check_head()?;
-        if read(&self.db.conn, &[])?.as_ref() != Some(&self.root) {
+        self.head.check(&self.db.files.dir)?;
+        if self.head.decision.pending()
+            || self.db.files.lengths()?
+                != (self.head.decision.base_pages() * capacity::PAGE_SIZE, 0)
+            || read(&self.db.conn, &[])?.as_ref() != Some(&self.root)
+        {
             return Err(corrupt());
         }
         self.flushed.check_count(&self.db.conn)
-    }
-
-    fn check_head(&self) -> Result<()> {
-        self.db
-            .files
-            .dir
-            .recheck_file(HEAD, &self.head)
-            .map_err(io_error)?;
-        if read_header(&self.head)? != self.header {
-            return Err(ProtectionError::CannotVerifyStore.into());
-        }
-        Ok(())
     }
 }

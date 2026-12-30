@@ -13,6 +13,7 @@ runtime = "io"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 collective-object = { path = "../collective-object" }
+collective-runtime = { path = "../collective-runtime" }
 collective-storage = { path = "../collective-storage" }
 alkali.workspace = true
 getrandom.workspace = true

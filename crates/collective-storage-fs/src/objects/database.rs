@@ -2,7 +2,6 @@
 //! sealed rows and the checkpoint (empty key) cross this boundary.
 
 use std::fs::File;
-use std::io::ErrorKind;
 use std::sync::Arc;
 
 use collective_object::ObjectBounds;
@@ -12,11 +11,13 @@ use rusqlite::limits::Limit;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use super::capacity::{PAGE_SIZE, full};
-use super::{corrupt, io_error};
+use super::{corrupt, io_error, optional, sync, sync_dir};
 use crate::{PrivateDirectory, Result};
 
 pub(super) const DATA: &str = "data";
 pub(super) const WAL: &str = "data-wal";
+pub(super) const COPY: &str = "replay";
+pub(super) const COPY_WAL: &str = "replay-wal";
 const SCHEMA: &str = "CREATE TABLE kv(k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID, STRICT";
 // Includes room for the encrypted name, locator, tags and SQLite row framing.
 const ROW_LIMIT: i32 = ObjectBounds::PUBLIC_V1.max_raw_object_bytes as i32 + 1024;
@@ -38,6 +39,10 @@ pub(super) fn sql_error(error: rusqlite::Error) -> LocalStoreError {
 }
 
 fn configure(conn: &Connection, create: bool) -> Result<()> {
+    // Never let close mutate a suspect image, remove a substituted WAL
+    // by name, or finish work whose barrier the caller never observed.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .map_err(sql_error)?;
     conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, ROW_LIMIT)
         .map_err(sql_error)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
@@ -69,6 +74,12 @@ fn configure(conn: &Connection, create: bool) -> Result<()> {
 
 fn verify_settings(conn: &Connection) -> Result<()> {
     let invalid = || LocalStoreError::Io("required SQLite settings unavailable".into());
+    if !conn
+        .db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE)
+        .map_err(sql_error)?
+    {
+        return Err(invalid());
+    }
     for (name, expected) in [("locking_mode", "exclusive"), ("journal_mode", "wal")] {
         let actual: String = conn
             .pragma_query_value(None, name, |row| row.get(0))
@@ -113,65 +124,116 @@ pub(super) struct Database {
 
 pub(super) struct Files {
     pub(super) dir: PrivateDirectory,
-    data: File,
-    wal: File,
-}
-
-fn require_absent(dir: &PrivateDirectory, name: &str) -> Result<()> {
-    match dir.open_file(name) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(io_error(e)),
-        Ok(_) => Err(LocalStoreError::OutcomeUnknown),
-    }
+    pub(super) data: File,
+    pub(super) wal: File,
+    copy: bool,
 }
 
 impl Files {
-    pub(super) fn check(&self, conn: &Connection) -> Result<()> {
-        if let Err(error) = self.check_paths() {
-            // Closing the last connection normally checkpoints and unlinks
-            // the WAL by name. Never do that through a substituted path.
-            conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
-                .map_err(sql_error)?;
-            return Err(error);
+    pub(super) fn existing(dir: PrivateDirectory) -> Result<Self> {
+        let data = optional(&dir, DATA)?.ok_or(LocalStoreError::OutcomeUnknown)?;
+        let wal = optional(&dir, WAL)?.ok_or(LocalStoreError::OutcomeUnknown)?;
+        let files = Self {
+            dir,
+            data,
+            wal,
+            copy: false,
+        };
+        files.check()?;
+        Ok(files)
+    }
+
+    pub(super) fn isolated(dir: PrivateDirectory, data: File, wal: File) -> Self {
+        Self {
+            dir,
+            data,
+            wal,
+            copy: true,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        if self.copy { COPY } else { DATA }
+    }
+
+    pub(super) fn check(&self) -> Result<()> {
+        self.dir
+            .recheck_file(self.name(), &self.data)
+            .map_err(io_error)?;
+        let name = if self.copy { COPY_WAL } else { WAL };
+        self.dir.recheck_file(name, &self.wal).map_err(io_error)?;
+        Self::check_sidecars(&self.dir, self.name())
+    }
+
+    fn check_sidecars(dir: &PrivateDirectory, name: &str) -> Result<()> {
+        // The only rollback journal is the initial WAL transition, before
+        // any head exists. EXCLUSIVE mode never uses a shared WAL index.
+        for suffix in ["-journal", "-shm"] {
+            if optional(dir, &format!("{name}{suffix}"))?.is_some() {
+                return Err(LocalStoreError::OutcomeUnknown);
+            }
         }
         Ok(())
     }
 
-    fn check_paths(&self) -> Result<()> {
-        self.dir.recheck_file(DATA, &self.data).map_err(io_error)?;
-        self.dir.recheck_file(WAL, &self.wal).map_err(io_error)?;
-        require_absent(&self.dir, "data-journal")?;
-        require_absent(&self.dir, "data-shm")
+    pub(super) fn lengths(&self) -> Result<(u64, u64)> {
+        Ok((
+            self.data.metadata().map_err(io_error)?.len(),
+            self.wal.metadata().map_err(io_error)?.len(),
+        ))
     }
 }
 
 impl Database {
-    pub(super) fn open(dir: PrivateDirectory, initial: Option<&[u8]>) -> Result<Self> {
-        // Until interrupted-write recovery exists, never let SQLite replay
-        // or discard a sidecar in the original store.
-        for name in [WAL, "data-journal", "data-shm"] {
-            require_absent(&dir, name)?;
-        }
-        let data = if initial.is_some() {
-            dir.create_file(DATA)
-        } else {
-            dir.open_file(DATA)
-        }
-        .map_err(io_error)?;
-        let path = dir.sqlite_path(DATA, &data).map_err(io_error)?;
+    fn connect(
+        dir: &PrivateDirectory,
+        name: &str,
+        data: &File,
+        create: bool,
+    ) -> Result<Connection> {
+        let path = dir.sqlite_path(name, data).map_err(io_error)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let mut conn = Connection::open_with_flags(path, flags).map_err(sql_error)?;
-        dir.recheck_file(DATA, &data).map_err(io_error)?;
-        configure(&conn, initial.is_some())?;
-        if let Some(root) = initial {
-            let tx = conn
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(sql_error)?;
-            tx.execute(SCHEMA, []).map_err(sql_error)?;
-            tx.execute("INSERT INTO kv VALUES(x'',?1)", [root])
-                .map_err(sql_error)?;
-            tx.commit().map_err(|_| LocalStoreError::OutcomeUnknown)?;
+        let conn = Connection::open_with_flags(path, flags).map_err(sql_error)?;
+        dir.recheck_file(name, data).map_err(io_error)?;
+        configure(&conn, create)?;
+        Ok(conn)
+    }
+
+    pub(super) fn create(dir: PrivateDirectory, root: &[u8]) -> Result<Self> {
+        Files::check_sidecars(&dir, DATA)?;
+        if optional(&dir, WAL)?.is_some() {
+            return Err(LocalStoreError::OutcomeUnknown);
         }
+        let data = dir.create_file(DATA).map_err(io_error)?;
+        sync(&data)?;
+        sync_dir(&dir)?;
+        let mut conn = Self::connect(&dir, DATA, &data, true)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql_error)?;
+        tx.execute(SCHEMA, []).map_err(sql_error)?;
+        tx.execute("INSERT INTO kv VALUES(x'',?1)", [root])
+            .map_err(sql_error)?;
+        // The native Unix VFS inherits the checked 0600 mode for the
+        // initial journal and WAL. Persist the transition and both names.
+        let wal = dir.open_file(WAL).map_err(io_error)?;
+        let files = Files {
+            dir,
+            data,
+            wal,
+            copy: false,
+        };
+        files.check()?;
+        sync(&files.data)?;
+        sync_dir(&files.dir)?;
+        tx.commit().map_err(|_| LocalStoreError::OutcomeUnknown)?;
+        Ok(Self { conn, files })
+    }
+
+    pub(super) fn open(files: Files) -> Result<Self> {
+        files.check()?;
+        let conn = Self::connect(&files.dir, files.name(), &files.data, false)?;
+        files.check()?;
         let valid: bool = conn
             .query_row(
                 "SELECT count(*) = 1 AND count(*) FILTER (WHERE sql = ?1) = 1 FROM sqlite_schema",
@@ -179,20 +241,61 @@ impl Database {
                 |row| row.get(0),
             )
             .map_err(sql_error)?;
-        if !valid {
+        if !valid
+            || conn
+                .query_row("PRAGMA quick_check(1)", [], |row| row.get::<_, String>(0))
+                .map_err(sql_error)?
+                != "ok"
+        {
             return Err(corrupt());
         }
-        // The Unix VFS inherits the checked 0600 mode of data for the
-        // initial rollback journal and WAL, in the ACL-free 0700 directory.
-        let wal = dir.open_file(WAL).map_err(io_error)?;
-        let files = Files { dir, data, wal };
-        files.check(&conn)?;
         Ok(Self { conn, files })
     }
 
     pub(super) fn check(&self) -> Result<()> {
-        self.files.check(&self.conn)?;
+        self.files.check()?;
         verify_settings(&self.conn)
+    }
+
+    pub(super) fn close(self) -> Result<()> {
+        self.conn
+            .close()
+            .map_err(|_| LocalStoreError::OutcomeUnknown)
+    }
+
+    fn checkpoint(&self, sql: &str) -> Result<()> {
+        let (busy, log, done): (i64, i64, i64) = self
+            .conn
+            .query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(|_| LocalStoreError::OutcomeUnknown)?;
+        if busy != 0 || log < 0 || log != done {
+            return Err(LocalStoreError::OutcomeUnknown);
+        }
+        Ok(())
+    }
+
+    /// Require a stable main image before recycling even a fully backfilled
+    /// WAL. The explicit device barriers must succeed, including on recovery.
+    pub(super) fn barrier(&self, pages: u64) -> Result<()> {
+        self.check()?;
+        cut!(BeforeWalSync);
+        sync(&self.files.wal)?;
+        cut!(AfterWalSync);
+        sync_dir(&self.files.dir)?;
+        cut!(BeforeCheckpoint);
+        self.checkpoint("PRAGMA wal_checkpoint(FULL)")?;
+        cut!(AfterCheckpoint);
+        sync(&self.files.data)?;
+        cut!(AfterDataSync);
+        self.checkpoint("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        cut!(AfterTruncate);
+        sync(&self.files.wal)?;
+        sync_dir(&self.files.dir)?;
+        self.check()?;
+        if self.files.lengths()? != (pages * PAGE_SIZE, 0) {
+            return Err(LocalStoreError::OutcomeUnknown);
+        }
+        Ok(())
     }
 }
 

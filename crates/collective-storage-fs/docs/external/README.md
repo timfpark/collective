@@ -1,11 +1,30 @@
 # Protecting an account store
 
-The [public API](../../src/lib.rs) implements the
+The [public API](../../src/lib.rs) implements
+[`LocalStore`](../../../collective-storage/src/contract.rs) and the
 [storage protection contract](../../../collective-storage/src/protection/mod.rs).
-The [internal SQLite adapter](../internal/README.md#account-store) can
-reopen a cleanly closed inventory of objects, metadata and pins under two
-space limits. It is not a public `LocalStore` and does not yet recover
-interrupted writes or certify a saved edition.
+It does not save a working folder, certify a complete edition or start
+a share. The CLI still uses the in-memory preview.
+
+## Use the account store
+
+- Give [FsLocalStore](../../src/objects/adapter.rs) a trusted
+  [private directory](#open-private-paths) and the platform provider below.
+  Use `create_confirmed` only for an explicitly approved new account.
+  Set [Limits](../../src/objects/capacity.rs) for logical bytes and peak disk
+  allocation, including recovery space. `open` never initializes a store.
+- Use one owner on a blocking I/O thread. `Busy` on open means another
+  process holds the account lock. Share the handle and hold the host's
+  write gate across a batch. Changes are live until `flush` makes them
+  durable together. Dropping the owner does not flush.
+- On `OutcomeUnknown`, stop. Reopen and check the recovered `checkpoint`
+  and records before retrying. An interrupted flush can have committed even
+  if its reply was lost. If verification fails, preserve the store and key.
+- Bind a [RetentionSource](../../src/objects/gc.rs) for tips, history,
+  placements and active readers. Without it, opaque metadata blocks
+  reclamation. Flush releases before deleting objects or calling
+  `collect_garbage`. The latter requires a clean batch and flushes its
+  removals before reporting usage. Missing children block collection.
 
 ## Open one generation
 
@@ -13,10 +32,9 @@ interrupted writes or certify a saved edition.
   an [enrolled KeePassXC vault](./linux.md). On macOS, use
   [MacKeychain](../../src/keychain/mod.rs) in a
   [signed bundle](../../../../platform/macos/README.md).
-- With either `StoreKeyProvider`, check for an orphan before confirmed
-  first use. After flushing a new generation, `unlock` it again and verify
-  its checkpoint before switching. Retire the obsolete item only after
-  reopening the durable selection. Neither provider is wired into the CLI.
+- `FsLocalStore` takes the lock before checking for an orphan or unlocking.
+  It verifies the persisted key against the empty database before
+  publishing a new header. Neither provider is wired into the CLI.
 - Under exclusive ownership, supply [SodiumProtection](../../src/keys.rs)
   with callbacks for the provider item and the original access lease.
   `provision` is for confirmed creation or rotation only. `unlock` reads

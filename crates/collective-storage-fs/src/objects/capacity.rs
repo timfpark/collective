@@ -10,7 +10,7 @@ use collective_storage::{CapacityBudget, LocalStoreError, len_to_u64};
 use rustix::fs::{self, AtFlags, Dir, FallocateFlags, FileType};
 
 use super::database::{DATA, WAL};
-use super::{corrupt, io_error};
+use super::{corrupt, io_error, remove, sync_dir};
 use crate::{PrivateDirectory, Result};
 
 pub(super) const PAGE_SIZE: u64 = 4096;
@@ -18,14 +18,16 @@ const WAL_FRAME: u64 = PAGE_SIZE + 24;
 // SQLite can pad the final commit to the end of a sector with whole frames.
 const WAL_PADDING: u64 = 65_536 + WAL_FRAME;
 
+/// Independent ceilings for logical inventory bytes and peak account-store
+/// allocation, including the WAL and space to recover on the same volume.
 #[derive(Clone, Copy)]
-pub(crate) struct Limits {
+pub struct Limits {
     pub logical: CapacityBudget,
     pub disk: CapacityBudget,
 }
 
 impl Limits {
-    pub(crate) const fn new(logical: u64, disk: u64) -> Self {
+    pub const fn new(logical: u64, disk: u64) -> Self {
         Self {
             logical: CapacityBudget::new(logical),
             disk: CapacityBudget::new(disk),
@@ -53,6 +55,10 @@ fn add(a: u64, b: u64) -> Result<u64> {
 
 fn mul(a: u64, b: u64) -> Result<u64> {
     a.checked_mul(b).ok_or_else(overflow)
+}
+
+pub(super) fn wal_limit(pages: u64) -> Result<u64> {
+    add(32 + WAL_PADDING, mul(pages, WAL_FRAME)?)
 }
 
 fn row_pages(sealed_len: usize) -> Result<u64> {
@@ -145,7 +151,7 @@ impl Space {
         let image = self.round(mul(pages, PAGE_SIZE)?)?;
         // EXCLUSIVE, temp_store=MEMORY and cache_spill=OFF: no disk WAL
         // index, sorter or dirty-page spill. Budget even a full-image WAL.
-        let log = self.round(add(32 + WAL_PADDING, mul(pages, WAL_FRAME)?)?)?;
+        let log = self.round(wal_limit(pages)?)?;
         let growth = add(image.saturating_sub(self.data), log)?;
         // One isolated copy of the protected database and log for recovery
         // or compaction. Neither can run concurrently with another writer.
@@ -181,17 +187,10 @@ impl Space {
 /// A volume-wide free count need not reflect user, group or project quotas.
 /// Ask the kernel to allocate on this very directory's filesystem. Release
 /// the anonymous extent before writing; later ENOSPC is still possible.
-fn check_quota(
-    dir: &PrivateDirectory,
-    parent: &File,
-    bytes: u64,
-    budget: CapacityBudget,
-) -> Result<()> {
+fn check_quota(dir: &PrivateDirectory, bytes: u64, budget: CapacityBudget) -> Result<()> {
     let probe = dir.create_file("reserve").map_err(io_error)?;
-    dir.recheck_file("reserve", &probe).map_err(io_error)?;
-    fs::unlinkat(parent, "reserve", AtFlags::empty())
-        .map_err(io::Error::from)
-        .map_err(io_error)?;
+    sync_dir(dir)?;
+    remove(dir, "reserve", &probe)?;
     if probe.metadata().map_err(io_error)?.nlink() != 0 {
         return Err(corrupt());
     }
@@ -220,7 +219,28 @@ pub(super) fn reserve(
     let space = Space::measure(&parent, creating)?;
     let additional = space.additional(pages, creating)?;
     space.check(budget, additional)?;
-    check_quota(dir, &parent, additional, budget)
+    check_quota(dir, additional, budget)
+}
+
+/// Never use an untrusted file length as permission to allocate a copy.
+/// The copy is gone before checkpointing can extend the original.
+pub(super) fn reserve_replay(
+    dir: &PrivateDirectory,
+    budget: CapacityBudget,
+    pages: u64,
+    data: u64,
+    wal: u64,
+) -> Result<()> {
+    let image = mul(pages, PAGE_SIZE)?;
+    if data == 0 || data > image || wal > wal_limit(pages)? {
+        return Err(LocalStoreError::OutcomeUnknown);
+    }
+    let space = Space::measure(&dir.reopen().map_err(io_error)?, false)?;
+    let copy = add(space.round(data)?, space.round(wal)?)?;
+    let growth = space.round(image)?.saturating_sub(space.data);
+    let needed = add(copy.max(growth), mul(2, space.block)?)?;
+    space.check(budget, needed)?;
+    check_quota(dir, needed, budget)
 }
 
 pub(super) fn allocated(dir: &PrivateDirectory) -> Result<u64> {

@@ -1,4 +1,5 @@
 use std::fs::{self, Permissions};
+use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
@@ -35,6 +36,10 @@ pub(crate) fn with_account(test: impl FnOnce(&PrivateDirectory, &Path)) {
 }
 
 pub(crate) fn object(payload: &[u8]) -> (Cid, Arc<[u8]>) {
+    linked(&[], payload)
+}
+
+pub(super) fn linked(links: &[Cid], payload: &[u8]) -> (Cid, Arc<[u8]>) {
     let mut entity = Vec::new();
     Schema {
         namespace_uuid: 0xc15d1f01_42a3_469c_a501_f98d57154a67_u128.to_be_bytes(),
@@ -45,7 +50,7 @@ pub(crate) fn object(payload: &[u8]) -> (Cid, Arc<[u8]>) {
     .unwrap();
     entity.extend_from_slice(payload);
     let (cid, raw) = encode_object(
-        &[],
+        links,
         &entity,
         CompressionCodec::NONE,
         WriteEncryption::None,
@@ -63,6 +68,27 @@ fn only_row(store: &ObjectStore) -> (Vec<u8>, Vec<u8>) {
         Ok((row.get(0)?, row.get(1)?))
     })
     .unwrap()
+}
+
+#[test]
+fn closing_an_owner_releases_the_lock_even_with_an_inherited_descriptor() {
+    with_account(|account, _| {
+        let keys = provider();
+        let owner = ObjectStore::create_confirmed(account, &keys, LIMITS).unwrap();
+        let inherited = owner.0.as_ref().unwrap()._owner.0.try_clone().unwrap();
+        assert_eq!(
+            ObjectStore::open(account, &keys).err(),
+            Some(LocalStoreError::Busy)
+        );
+        drop(owner);
+        let next = ObjectStore::open(account, &keys).unwrap();
+        drop(inherited);
+        assert_eq!(
+            ObjectStore::open(account, &keys).err(),
+            Some(LocalStoreError::Busy)
+        );
+        drop(next);
+    });
 }
 
 #[test]
@@ -93,7 +119,7 @@ fn independent_stores_reblind_records_and_leave_no_clear_data_in_the_wal_or_data
             store.flush().unwrap();
             let before = only_row(&store);
             let wal = fs::read(path.join("data-wal")).unwrap();
-            assert!(!wal.is_empty());
+            assert!(wal.is_empty());
             store.put_object(&cid, bytes.clone()).unwrap();
             store.flush().unwrap();
             assert_eq!(before, only_row(&store));
@@ -521,6 +547,7 @@ fn damaged_pages_never_become_misses_or_get_replaced_by_duplicate_puts() {
             );
             drop(store);
             let original = fs::read(path.join("data")).unwrap();
+            let wal = fs::read(path.join("data-wal")).unwrap();
             let result = ObjectStore::open(account, &provider);
             match damage {
                 "checkpoint" => assert_eq!(
@@ -530,8 +557,39 @@ fn damaged_pages_never_become_misses_or_get_replaced_by_duplicate_puts() {
                 _ => assert!(result.err().unwrap().is_corrupt_local_data()),
             }
             assert_eq!(fs::read(path.join("data")).unwrap(), original);
+            assert_eq!(fs::read(path.join("data-wal")).unwrap(), wal);
         });
     }
+}
+
+#[test]
+fn damaged_inventory_is_not_durable_and_fences_reads_writes_and_gc() {
+    use async_io::block_on;
+    use collective_storage::LocalStore;
+
+    with_account(|account, _| {
+        let keys = provider();
+        let mut store = ObjectStore::create_confirmed(account, &keys, LIMITS).unwrap();
+        let (cid, raw) = object(b"sealed");
+        let ns = MetadataNamespace::from_static("sample");
+        store.put_object(&cid, raw).unwrap();
+        store
+            .put_metadata(&ns, b"k", Arc::from(&b"value"[..]))
+            .unwrap();
+        store.flush().unwrap();
+        let db = &store.0.as_ref().unwrap().db.conn;
+        db.execute("DELETE FROM kv WHERE k<>x''", []).unwrap();
+        let store = FsLocalStore::new(store);
+        assert!(!block_on(store.is_object_durable(&cid)).unwrap());
+        assert!(!block_on(store.is_metadata_durable(&ns, b"k")).unwrap());
+        assert!(
+            block_on(store.get_object(&cid))
+                .unwrap_err()
+                .is_corrupt_local_data()
+        );
+        assert!(block_on(store.flush()).unwrap_err().is_corrupt_local_data());
+        assert!(store.collect_garbage().unwrap_err().is_corrupt_local_data());
+    });
 }
 
 #[test]
@@ -629,10 +687,11 @@ fn a_token_match_cannot_replace_a_different_logical_name() {
 }
 
 #[test]
-fn refuses_insecure_files_redirected_sidecars_and_unrecovered_wal() {
+fn refuses_insecure_files_redirected_sidecars_and_unexpected_wal() {
     with_account(|account, path| {
         let provider = provider();
         drop(ObjectStore::create_confirmed(account, &provider, LIMITS).unwrap());
+        fs::remove_file(path.join("data-wal")).unwrap();
         for name in ["data-wal", "data-shm", "data-journal"] {
             symlink("head", path.join(name)).unwrap();
             assert!(ObjectStore::open(account, &provider).is_err());
