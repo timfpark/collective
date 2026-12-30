@@ -19,8 +19,8 @@ use tempfile::NamedTempFile;
 
 use super::graph::{Graph, Profile};
 use super::{
-    Case, DATA_SEED, Error, Json, PUBLISHER_BUDGET, REQUEST_SEED, VERSION, Workload, directories,
-    hash, identity, object, sizes,
+    Case, DATA_SEED, Error, Json, PUBLISHER_BUDGET, REQUEST_SEED, VERSION, Workload, combined,
+    directories, hash, identity, object, sizes,
 };
 use crate::cli::{CliCommand, CliError, take_flag_value};
 use crate::filesystem::{COHORT, Links, PROFILES};
@@ -40,6 +40,12 @@ impl Candidate {
                 return Ok(Self::Directory(Layout::Ordered));
             }
             (Case::Quick | Case::Million, "prefix") => return Ok(Self::Directory(Layout::Prefix)),
+            (Case::Quick | Case::Million, "adaptive") => {
+                return Ok(Self::Directory(Layout::Adaptive));
+            }
+            (Case::Combined, "flat") => return Ok(Self::File(Profile::Flat)),
+            (Case::Combined, "ordered") => return Ok(Self::File(combined::REFERENCE)),
+            (Case::Combined, "adaptive") => return Ok(Self::File(combined::ADAPTIVE)),
             (Case::Trees, "flat") => return Ok(Self::File(Profile::Trees(None))),
             (Case::Trees, "fixed") => return Ok(Self::File(Profile::Trees(Some(Grouping::Fixed)))),
             (Case::Trees, "anchored") => {
@@ -110,9 +116,14 @@ impl Benchmark {
                     case = Some(match value.as_str() {
                         "sizes" => Case::Sizes,
                         "trees" => Case::Trees,
+                        "combined" => Case::Combined,
                         "quick" => Case::Quick,
                         "million" => Case::Million,
-                        _ => return Err(CliError::new("expected sizes, trees, quick or million")),
+                        _ => {
+                            return Err(CliError::new(
+                                "expected sizes, trees, combined, quick or million",
+                            ));
+                        }
                     })
                 }
                 "--layout" => layout = Some(value),

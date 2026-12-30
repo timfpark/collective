@@ -38,7 +38,7 @@ pub(super) enum Profile {
     Chunks(chunks::Policy),
     Sizes(chunks::Policy, FileSchema),
     Trees(Option<Grouping>),
-    Ordered(Manifest),
+    Combined(Layout, Manifest),
     Catalog(Layout),
 }
 
@@ -58,7 +58,7 @@ impl Profile {
             Self::Trees(Some(Grouping::Anchored)) => {
                 "public-file-index-anchored8-16-64kib-v1".into()
             }
-            Self::Ordered(manifest) => manifest.id(),
+            Self::Combined(layout, manifest) => manifest.id(layout),
             Self::Catalog(layout) => directories::history::policy(layout),
         }
     }
@@ -69,7 +69,7 @@ impl Profile {
             Self::Fixed(p) | Self::Local(p) => MAX_DATA_BYTES * usize::from(p) / 100,
             Self::Chunks(policy) | Self::Sizes(policy, _) => policy.target(),
             Self::Trees(_) => trees::LEAF_BYTES,
-            Self::Ordered(_) => combined::GEAR.target(),
+            Self::Combined(..) => combined::GEAR.target(),
             _ => pages::TARGET,
         }
     }
@@ -77,15 +77,14 @@ impl Profile {
     pub fn file_schema(self) -> FileSchema {
         match self {
             Self::Sizes(_, schema) => schema,
-            Self::Ordered(_) => FileSchema::Inline16KiB,
+            Self::Combined(..) => FileSchema::Inline16KiB,
             _ => FileSchema::V1,
         }
     }
 
     pub fn catalog_layout(self) -> Option<Layout> {
         match self {
-            Self::Ordered(_) => Some(Layout::Ordered),
-            Self::Catalog(layout) => Some(layout),
+            Self::Combined(layout, _) | Self::Catalog(layout) => Some(layout),
             _ => None,
         }
     }
@@ -93,7 +92,7 @@ impl Profile {
     pub fn chunk_policy(self) -> Option<chunks::Policy> {
         match self {
             Self::Chunks(policy) | Self::Sizes(policy, _) => Some(policy),
-            Self::Ordered(_) => Some(combined::GEAR),
+            Self::Combined(..) => Some(combined::GEAR),
             _ => None,
         }
     }
@@ -310,7 +309,7 @@ impl Graph {
 
     pub fn file_layout(&self, reference: &ObjectRef) -> Result<FileLayout, Error> {
         let root = match self.profile {
-            Profile::Ordered(policy) => {
+            Profile::Combined(_, policy) => {
                 FileRoot::decode_ordered(policy, reference, self.raw(reference)?)?
             }
             Profile::Trees(Some(grouping)) => FileRoot::Index(IndexNode::decode_root(
@@ -329,7 +328,7 @@ impl Graph {
                     ..FileLayout::default()
                 };
                 layout.visit(self, root)?;
-                if let Profile::Ordered(policy) = self.profile
+                if let Profile::Combined(_, policy) = self.profile
                     && !policy.indexed(layout.length, layout.parts.len())
                 {
                     return Err("noncanonical index for a representable flat file".into());

@@ -21,7 +21,15 @@ The two descriptions are operator declarations. Keep reports temporary.
 | --- | --- | --- |
 | [`sizes`](./filesystem-sizes.md) | `fixed`, `fastcdc-gear` or `rabin64` followed by `-64`, `-256`, `-512` or `-1024` | Target part size in KiB. For inline cutoffs compare `inline-1`, `fixed-1024` (4 KiB) and `inline-16` at fixed 1 MiB cuts. |
 | [`trees`](./filesystem-trees.md) | `flat`, `fixed`, `anchored` | File index over identical 64 KiB leaves. |
-| [`quick` or `million`](./directory-experiment.md) | `flat`, `ordered`, `prefix` | Directory layout. Flat cannot represent more than 256 names. |
+| [`quick` or `million`](./directory-experiment.md) | `flat`, `ordered`, `prefix`, `adaptive` | Directory layout. Flat cannot represent more than 256 names. |
+| [`combined`](./filesystem-adaptive.md) | `flat`, `ordered`, `adaptive` | The flat control, ordered directories with indexed files, or both adaptive policies. |
+
+For FSX-18 run each `combined` layout separately on the same machine.
+Match `control_sha256` to the corresponding Smoke `layouts[].control`.
+Each read measures the intact local citation, including the paths used
+for fault injection on the network. No simulated fault or retrieval
+schedule applies here. Use `quick` to isolate directory costs. These
+diagnostics never qualify or veto a layout.
 
 `million` needs several GB of memory. Budget for repeated writes too:
 three repetitions plus warmup wrote about 1.9 GB per index here, one

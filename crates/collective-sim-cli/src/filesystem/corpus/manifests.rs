@@ -2,6 +2,7 @@
 //! Compare ordered leaf occurrences across arms, but compare snapshot
 //! identity only within one versioned policy.
 
+use collective_fs::draft::catalog::Layout;
 use collective_fs::draft::file::{MAX_FILE_BYTES, MAX_FILE_PARTS};
 use collective_runtime::{ChaCha20Rng, DeterministicRng};
 
@@ -30,14 +31,19 @@ impl Manifest {
         }
     }
 
-    pub(super) fn id(self) -> String {
+    pub(super) fn id(self, directory: Layout) -> String {
+        let directory = match directory {
+            Layout::Ordered => "ordered32x8",
+            Layout::Adaptive => "adaptive-flat256-ordered32x8",
+            _ => unreachable!("only ordered or adaptive catalogs use Gear files"),
+        };
         let layout = match self {
             Self::Flat => "flat256",
             Self::Indexed => "index-v1-anchored8-16",
             Self::Adaptive => "flat256-index-v1-anchored8-16",
         };
         format!(
-            "public-ordered32x8-file-v3-inline16384-{layout}-fastcdc-gear-65536-262144-1048576-v1"
+            "public-{directory}-file-v3-inline16384-{layout}-fastcdc-gear-65536-262144-1048576-v1"
         )
     }
 
@@ -79,7 +85,7 @@ pub(super) fn flat_limit(image: &Image) -> Result<Option<Limit>, Error> {
 pub(super) const PERIOD: &str = "aHs1";
 const SIBLING: &str = "shelf/sibling.txt";
 
-pub(super) fn populate(w: &mut Workload) -> Result<(), Error> {
+pub(super) fn populate(w: &mut Workload, reverse_max: bool) -> Result<(), Error> {
     use Origin::{Change, Import};
 
     let import = |source| {
@@ -125,7 +131,10 @@ pub(super) fn populate(w: &mut Workload) -> Result<(), Error> {
     w.add("undo-parts", trim(again, 255 * WINDOW, WINDOW + 1))?;
 
     let max = w.add("max-flat", import(Source::Fill(b'Z', 256 * MIB)))?;
-    w.add("large", append(max, 256 * MIB, "Z", 17))?;
+    let large = w.add("large", append(max, 256 * MIB, "Z", 17))?;
+    if reverse_max {
+        w.add("restore-max-flat", trim(large, 256 * MIB, 17))?;
+    }
     Ok(())
 }
 
@@ -245,7 +254,7 @@ fn check_leaves(w: &Workload, controls: &[Control]) -> Result<(), Error> {
         let length: u64 = parts.iter().map(|p| p.length).sum();
         let expected = match c.id {
             "parts-255" | "undo-parts" => Some(255),
-            "parts-256" | "truncate" | "max-flat" => Some(256),
+            "parts-256" | "truncate" | "max-flat" | "restore-max-flat" => Some(256),
             "parts-257" | "indexed-append" | "regrow" | "large" => Some(257),
             _ => None,
         };
@@ -272,7 +281,12 @@ fn check_leaves(w: &Workload, controls: &[Control]) -> Result<(), Error> {
 /// Reusable gated input for a later composition. A failed identity check
 /// supplies diagnostics but no graphs. Replays never add another sample.
 pub(super) async fn evaluate(policy: Manifest, w: &Workload) -> Result<Control, Error> {
-    let mut first = combined::replayed(Case::Manifests, Profile::Ordered(policy), w).await?;
+    let mut first = combined::replayed(
+        Case::Manifests,
+        Profile::Combined(Layout::Ordered, policy),
+        w,
+    )
+    .await?;
     let Json::Object(fields) = &mut first.report.json else {
         return Err("missing manifest report".into());
     };

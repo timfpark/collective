@@ -22,11 +22,11 @@ use super::{
 };
 use crate::filesystem::DRAFT;
 
-pub(super) struct Edition {
+pub(in crate::filesystem::corpus) struct Edition {
     pub graph: Graph,
     indexes: BTreeMap<Cid, Arc<FileIndex>>,
     pub work: Work,
-    pub directories: DirectoryWork,
+    pub(super) directories: DirectoryWork,
     pub groups: BuildWork,
     pub peak_buffer_bytes: usize,
     pub peak_parts: usize,
@@ -78,7 +78,7 @@ impl Writer {
         let (layout, cuts) = match profile {
             Profile::Flat => (Layout::Flat, fixed()?),
             Profile::Catalog(layout) => (layout, fixed()?),
-            Profile::Ordered(_) => (Layout::Ordered, GEAR),
+            Profile::Combined(layout @ (Layout::Ordered | Layout::Adaptive), _) => (layout, GEAR),
             _ => return Err("unexpected composition policy".into()),
         };
         Ok(Self {
@@ -139,7 +139,7 @@ impl Writer {
     }
 
     fn indexed(&self, length: usize, count: usize) -> bool {
-        matches!(self.profile, Profile::Ordered(policy) if policy.indexed(length as u64, count))
+        matches!(self.profile, Profile::Combined(_, policy) if policy.indexed(length as u64, count))
     }
 
     fn multipart(

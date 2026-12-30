@@ -154,6 +154,7 @@ fn main() -> ExitCode {
         Ok(CliCommand::FilesystemEvidence(args)) => {
             finish_experiment(filesystem::corpus::gate::execute(&args))
         }
+        Ok(CliCommand::AdaptiveFilesystem(args)) => finish_experiment(args.execute()),
         Ok(CliCommand::FilesystemShardExperiment {
             factor,
             seeds,

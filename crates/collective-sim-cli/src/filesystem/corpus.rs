@@ -194,6 +194,10 @@ impl Workload {
     }
 
     fn generate_with(case: Case, draw: Draw) -> Result<Self, Error> {
+        Self::generate_trial(case, draw, false)
+    }
+
+    fn generate_trial(case: Case, draw: Draw, adaptive: bool) -> Result<Self, Error> {
         use Edit::{Create, Remove, Rename};
         use Origin::{Catalog, Change, Import};
         use Source::{Binary, Directory, Fill, Text};
@@ -281,8 +285,8 @@ impl Workload {
             Case::Trees => trees::populate(&mut w)?,
             Case::Combined => combined::populate(&mut w)?,
             Case::Catalogs => catalogs::populate(&mut w)?,
-            Case::Manifests => manifests::populate(&mut w)?,
-            Case::Parallel | Case::Batch => parallel::populate(&mut w)?,
+            Case::Manifests => manifests::populate(&mut w, adaptive)?,
+            Case::Parallel | Case::Batch => parallel::populate(&mut w, adaptive)?,
         }
         w.schedule(case)?;
         Ok(w)
@@ -517,6 +521,25 @@ struct Corpus {
 }
 
 impl Corpus {
+    fn adaptive(case: Case, draw: Draw) -> Result<Self, Error> {
+        let workload = Workload::generate_trial(case, draw, true)?;
+        if !matches!(
+            case,
+            Case::Combined | Case::Batch | Case::PersonalWeb { .. }
+        ) {
+            return Self::checked(case, workload);
+        }
+        let inputs = workload.json(case);
+        let fingerprint = hash(&inputs)?;
+        let controls = ready(combined::matrix(case, &workload))?;
+        Ok(Self {
+            inputs,
+            fingerprint,
+            requests: workload.requests,
+            controls,
+        })
+    }
+
     fn checked(case: Case, workload: Workload) -> Result<Self, Error> {
         if matches!(
             case,
@@ -537,7 +560,7 @@ impl Corpus {
             Case::Manifests => ready(manifests::check(&workload))?,
             Case::Parallel | Case::Batch => vec![ready(combined::replayed(
                 case,
-                graph::Profile::Ordered(manifests::Manifest::Indexed),
+                combined::REFERENCE,
                 &workload,
             ))?],
             Case::Trees => ready(trees::check(&workload))?,

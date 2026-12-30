@@ -2,6 +2,7 @@
 //! Only the network seed varies on Full. Protected file trials generate a
 //! new oracle per pair, never per policy, transport, operation or replay.
 
+pub(crate) mod adaptive;
 mod observations;
 #[cfg(test)]
 mod tests;
@@ -89,6 +90,7 @@ impl Trial {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Batch<'a> {
+    Smoke,
     Full,
     Locked,
     Unseen(&'a [u64]),
@@ -97,6 +99,7 @@ enum Batch<'a> {
 impl<'a> Batch<'a> {
     fn id(self) -> &'static str {
         match self {
+            Self::Smoke => SuiteTier::Smoke.default_seed_set_id(),
             Self::Full => SuiteTier::Full.default_seed_set_id(),
             Self::Locked => SuiteTier::Holdout.default_seed_set_id(),
             Self::Unseen(_) => UNSEEN,
@@ -105,6 +108,7 @@ impl<'a> Batch<'a> {
 
     fn seeds(self) -> &'a [u64] {
         match self {
+            Self::Smoke => SuiteTier::Smoke.default_seeds(),
             Self::Full => SuiteTier::Full.default_seeds(),
             Self::Locked => SuiteTier::Holdout.default_seeds(),
             Self::Unseen(seeds) => seeds,
@@ -121,7 +125,7 @@ impl<'a> Batch<'a> {
     }
 
     fn draw(self, trial: Trial, seed: u64) -> Result<Draw, CliError> {
-        if self != Self::Full && matches!(trial, Trial::Files(_)) {
+        if matches!(self, Self::Locked | Self::Unseen(_)) && matches!(trial, Trial::Files(_)) {
             protected_draw(seed)
         } else {
             Ok(Draw {

@@ -53,6 +53,7 @@ pub enum CliCommand {
         output: Option<PathBuf>,
     },
     FilesystemEvidence(Evidence),
+    AdaptiveFilesystem(gate::adaptive::Args),
     FilesystemShardExperiment {
         factor: Factor,
         seeds: Vec<u64>,
@@ -231,10 +232,13 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli library-replay [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-corpus [--case <quick|personal-web-tiny|personal-web|edits|parts|million|history|fill|chunks|hybrid|sizes|trees|combined|catalogs|manifests>] [--output <json>]\n  \
-     collective-sim-cli filesystem-benchmark --case <sizes|trees|quick|million> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--output <json>]\n  \
+     collective-sim-cli filesystem-benchmark --case <sizes|trees|combined|quick|million> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--output <json>]\n  \
      collective-sim-cli filesystem-experiment [--case <quick|personal-web-tiny|personal-web|edits|parts|million|sizes|trees|combined|catalogs|manifests|parallel|batch>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-experiment full --output <json> [--raw-dir <dir>]\n  \
      collective-sim-cli filesystem-experiment holdout --frozen-full <json> --extra-seeds <list> --output <json> [--raw-dir <dir>] [--jobs <n>]\n  \
+     collective-sim-cli filesystem-experiment adaptive <smoke|full> --run-dir <dir>\n  \
+     collective-sim-cli filesystem-experiment adaptive holdout --run-dir <dir> --extra-seeds <list> [--jobs <n>]\n  \
+     collective-sim-cli filesystem-experiment adaptive verdict --run-dir <dir> --output <json>\n  \
      collective-sim-cli filesystem-shard-experiment --vary <chunk-target|chunker|inline-cutoff|file-index|directory> [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli directory-experiment [--case <quick|million>] [--layout <flat|ordered|prefix|all>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli bootstrap-experiment [--seeds <list>] [--output <json>]\n  \
@@ -271,7 +275,8 @@ pub fn usage_text() -> &'static str {
      Public archive inputs (outside the scorecard):\n  \
        filesystem-corpus          Generate logical editions and check public snapshot identity locally\n  \
        filesystem-benchmark       Local CPU, peak RSS and temporary I/O only; 3..=9 repeats (default 5)\n  \
-       --layout <name>            Benchmark: trees flat/fixed/anchored; quick/million flat/ordered/prefix\n  \
+       --layout <name>            Benchmark: trees flat/fixed/anchored; quick/million flat/ordered/prefix/adaptive\n  \
+                                  combined flat/ordered/adaptive (flat, ordered/indexed, both adaptive)\n  \
                                   sizes <fixed|fastcdc-gear|rabin64>-<64|256|512|1024>, inline-1 or inline-16\n  \
        --hardware <description>   Public CPU, RAM and temporary storage description (benchmark only)\n  \
        --rustc <version>          Compiler version used for this build (benchmark only)\n  \
@@ -303,6 +308,8 @@ pub fn usage_text() -> &'static str {
        --check                    Require complete evidence for this build and seed list without running\n\n\
      Bootstrap and filesystem evidence (fixed policies, no seed subsets):\n  \
        filesystem-experiment      Sizes, trees, combined, all directories and shard factors; million diagnostic on lowest seed only\n  \
+       adaptive                   FSX-18: resume per case/profile/seed; reuse the Full run directory for Holdout\n  \
+       adaptive verdict           Validate and score completed evidence without running simulations\n  \
        full                       Freeze 20 paired seeds in a compact --output record\n  \
        holdout                    Dedicated acceptance gate only; replay --frozen-full before protected runs\n  \
        --extra-seeds <list>       Holdout only: 20 new disjoint seeds, scored separately\n  \
@@ -367,6 +374,9 @@ where
         "holdout" => parse_holdout_args(&items[1..]),
         "calendar-experiment" => calendar::Args::parse(&items[1..]),
         "filesystem-benchmark" => Benchmark::parse(&items[1..]),
+        "filesystem-experiment" if items.get(1).is_some_and(|s| s == "adaptive") => {
+            gate::adaptive::Args::parse(&items[2..])
+        }
         cmd @ ("bootstrap-experiment" | "filesystem-experiment")
             if matches!(items.get(1).map(String::as_str), Some("full" | "holdout")) =>
         {

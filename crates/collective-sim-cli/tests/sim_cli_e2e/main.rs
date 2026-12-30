@@ -38,6 +38,7 @@ mod json;
 mod bootstrap;
 mod calendar;
 mod committed_scenarios;
+mod filesystem_adaptive;
 mod filesystem_corpus;
 mod filesystem_read;
 mod harness;

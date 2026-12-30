@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 
 use collective_fs::draft::catalog::Layout;
-use collective_fs::draft::directory::MAX_ENTRIES;
 use collective_object::ObjectRef;
 
 use super::super::fill::measure::Delta;
@@ -73,7 +72,7 @@ impl Edition {
                         return Err("capacity witness has the wrong part count or tail".into());
                     }
                 }
-                if matches!(graph.profile, Profile::Ordered(policy) if policy.indexed(length as u64, parts.len()))
+                if matches!(graph.profile, Profile::Combined(_, policy) if policy.indexed(length as u64, parts.len()))
                 {
                     "file-index"
                 } else {
@@ -197,9 +196,6 @@ impl Edition {
             // The fixed ordered reader permits a single ordered leaf. The
             // adaptive reader only admits a flat object or a checked index.
             let ordered = layout == Layout::Ordered || pages.len() > 1;
-            if layout == Layout::Adaptive && ordered != (*names > MAX_ENTRIES) {
-                return Err(format!("noncanonical adaptive directory at '{path}'").into());
-            }
             rows.push(object([
                 ("path", Json::string(path)),
                 ("root_cid", Json::string(pages[0].to_text())),

@@ -15,8 +15,10 @@ use super::audit::ColdChecks;
 use super::pages::{IN_FLIGHT_BYTES, MAX_WIDTH, Metrics, Schedule, WORKING_BYTES, wire};
 use super::{Answer, CACHE_NAME, Error, Fault, PHASES, Plan, RETRIES, Run, Sample, run};
 use crate::experiment::object;
-use crate::filesystem::corpus::{Case, Corpus, PUBLISHER_BUDGET, Report, Workload, sizes};
-use crate::filesystem::{COHORT, Links, PROFILES};
+use crate::filesystem::corpus::{
+    Case, Corpus, PUBLISHER_BUDGET, Report, Workload, combined, sizes,
+};
+use crate::filesystem::{COHORT, Links};
 use crate::json::JsonValue as Json;
 use crate::scorecard::{
     RatioPair, SIMULATOR_VERSION, is_percentile_censored, nanos_to_ms, nearest_rank_u64,
@@ -107,10 +109,8 @@ fn costs(samples: &[&Sample]) -> Json {
                 Json::uint(metadata_requests - directory),
             );
         }
-        if matches!(
-            samples[0].case,
-            Case::Catalogs | Case::Manifests | Case::Parallel | Case::Batch
-        ) {
+        if samples[0].pages.is_some() || matches!(samples[0].case, Case::Catalogs | Case::Manifests)
+        {
             fields.extend([
                 (
                     "logical_lookups".into(),
@@ -197,7 +197,7 @@ fn page_costs(samples: &[&Sample], fields: &mut BTreeMap<String, Json>) {
         .sum();
     let cancelled = pages().map(|m| m.cancelled.len() as u64).sum();
     let late = calls().filter(|c| c.late).count() as u64;
-    if samples[0].case == Case::Batch {
+    if matches!(samples[0].case, Case::Batch | Case::Combined) {
         let framing = calls()
             .filter(|c| c.receipt.is_some())
             .map(|c| c.reply_bytes - c.raw_reply_bytes())
@@ -367,7 +367,7 @@ fn observation(sample: &Sample) -> Json {
             Json::opt_uint(sample.first_window_ns.and_then(latency)),
         );
     }
-    if sample.case == Case::Catalogs
+    if !sample.directory_calls.is_empty()
         && let Json::Object(fields) = &mut result
     {
         fields.insert(
@@ -406,7 +406,7 @@ fn observation(sample: &Sample) -> Json {
             if let [cid] = &call.cids[..] {
                 fields.insert("cid", Json::string(cid.to_text()));
             }
-            if sample.case == Case::Batch {
+            if matches!(sample.case, Case::Batch | Case::Combined) {
                 let op = if call.cids.len() > 1 {
                     wire::GET_MANY
                 } else {
@@ -571,7 +571,7 @@ fn paired(
         text,
         "profile phase operation verified/eligible p50_ms p95_ms (* censored)"
     )?;
-    for (name, transport) in PROFILES {
+    for (name, transport) in links.profiles() {
         let (profile_hash, config) = links.broadband(name, PUBLISHER_BUDGET)?;
         let mut runs = Vec::new();
         let mut checks = Vec::new();
@@ -622,6 +622,38 @@ pub(in crate::filesystem::corpus) fn measure(
     corpus: Corpus,
     links: &Links,
 ) -> Result<Report, Error> {
+    measure_with(case, seeds, corpus, links, false)
+}
+
+pub(in crate::filesystem::corpus) fn adaptive(
+    case: Case,
+    seed: u64,
+    corpus: Corpus,
+    links: &Links,
+) -> Result<Report, Error> {
+    measure_with(case, &[seed], corpus, links, true)
+}
+
+pub(in crate::filesystem::corpus) fn retrieval_policy() -> Json {
+    object([
+        ("width", Json::uint(MAX_WIDTH as u64)),
+        ("working_set_bytes", Json::uint(WORKING_BYTES as u64)),
+        ("in_flight_bytes", Json::uint(IN_FLIGHT_BYTES as u64)),
+        ("request_bytes", Json::uint(wire::REQUEST_LIMIT as u64)),
+        ("response_bytes", Json::uint(wire::RESPONSE_LIMIT as u64)),
+        ("request_timeout_ns", Json::uint(DEFAULT_CALL_TIMEOUT.0)),
+        ("max_retries_per_peer", Json::uint(RETRIES.into())),
+        ("cache_policy", Json::string(CACHE_NAME)),
+    ])
+}
+
+fn measure_with(
+    case: Case,
+    seeds: &[u64],
+    corpus: Corpus,
+    links: &Links,
+    adaptive: bool,
+) -> Result<Report, Error> {
     let Corpus {
         inputs,
         fingerprint,
@@ -646,7 +678,7 @@ pub(in crate::filesystem::corpus) fn measure(
     if matches!(case, Case::Sizes | Case::Catalogs | Case::Manifests) {
         results.push(("combined_inputs", sizes::combined_inputs(&controls)?));
     }
-    if matches!(case, Case::Parallel | Case::Batch) {
+    if !adaptive && matches!(case, Case::Parallel | Case::Batch) {
         let [control] = controls
             .try_into()
             .map_err(|_| "expected one page trial layout")?;
@@ -730,30 +762,52 @@ pub(in crate::filesystem::corpus) fn measure(
             ("primary", primary),
             ("arms", Json::Array(arms)),
         ]);
-    } else if matches!(
-        case,
-        Case::Trees | Case::Sizes | Case::Combined | Case::Catalogs | Case::Manifests
-    ) {
+    } else if adaptive
+        || matches!(
+            case,
+            Case::Trees | Case::Sizes | Case::Combined | Case::Catalogs | Case::Manifests
+        )
+    {
         let mut layouts = Vec::new();
-        let mut cold = matches!(case, Case::Catalogs | Case::Manifests).then(ColdChecks::default);
+        let mut cold = (matches!(case, Case::Catalogs | Case::Manifests) && (!adaptive || passed))
+            .then(ColdChecks::default);
+        let metered = adaptive && matches!(case, Case::Combined | Case::Batch);
         for control in controls {
             text.push_str(&control.report.summary);
-            let profiles = if control.report.passed && (cold.is_none() || passed) {
-                paired(
-                    &Arc::new(Plan::new(case, requests.clone(), control.graphs)?),
+            let mut layout = BTreeMap::from([
+                ("control".into(), control.report.json),
+                ("profiles".into(), Json::Null),
+            ]);
+            if control.report.passed && (cold.is_none() || passed) {
+                let compare_schedules = metered
+                    && control
+                        .graphs
+                        .iter()
+                        .flatten()
+                        .next()
+                        .is_some_and(|graph| graph.profile == combined::ADAPTIVE);
+                let plan = Arc::new(Plan::new(case, requests.clone(), control.graphs)?);
+                let serial = paired(
+                    &plan,
                     seeds,
                     links,
                     &mut text,
                     cold.as_mut(),
-                    None,
-                )?
-            } else {
-                Json::Null
-            };
-            layouts.push(object([
-                ("control", control.report.json),
-                ("profiles", profiles),
-            ]));
+                    metered.then_some(Schedule::Serial),
+                )?;
+                layout.insert("profiles".into(), serial);
+                if compare_schedules {
+                    for (name, schedule) in
+                        [("parallel", Schedule::Parallel), ("batch", Schedule::Batch)]
+                    {
+                        layout.insert(
+                            name.into(),
+                            paired(&plan, seeds, links, &mut text, None, Some(schedule))?,
+                        );
+                    }
+                }
+            }
+            layouts.push(Json::Object(layout));
         }
         results.push(("layouts", Json::Array(layouts)));
     } else {

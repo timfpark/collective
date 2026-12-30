@@ -38,7 +38,7 @@ impl Request {
         &self,
         graph: &Graph,
     ) -> Result<Vec<Cid>, Error> {
-        Ok(Access::plan(graph, self)?.cids)
+        Ok(Access::plan(graph, self, false)?.cids)
     }
 }
 
@@ -163,7 +163,7 @@ impl Access {
         Ok((cids, file))
     }
 
-    pub(super) fn plan(graph: &Graph, request: &Request) -> Result<Self, Error> {
+    pub(super) fn plan(graph: &Graph, request: &Request, playback: bool) -> Result<Self, Error> {
         let mut directory_ends = Vec::new();
         let (mut cids, file) = if graph.profile.catalog_layout().is_some() {
             Self::catalog_path(graph, request, &mut directory_ends)?
@@ -171,6 +171,9 @@ impl Access {
             Self::flat_path(graph, request)?
         };
         let directory_count = cids.len() - usize::from(file.is_some());
+        if graph.profile.catalog_layout().is_none() {
+            directory_ends.extend(1..=directory_count);
+        }
         let mut metadata_count = cids.len();
         let mut inline_bytes = 0;
         let mut leaf_lengths = Vec::new();
@@ -200,20 +203,29 @@ impl Access {
                         }
                     }
                     metadata_count = cids.len();
-                    let mut offset = 0;
-                    for part in &file.parts {
-                        let end = offset + usize::try_from(part.length)?;
-                        if offset < range.end
-                            && end > range.start
-                            && seen.insert(part.child.cid().clone())
-                        {
-                            cids.push(part.child.cid().clone());
-                            leaf_lengths.push(part.length);
+                    // Playback reopens a straddling Gear part from cache on
+                    // the next window. Deduplication is per verified range.
+                    let window = if playback {
+                        personal_web::READ_WINDOW
+                    } else {
+                        range.len()
+                    };
+                    for start in (range.start..range.end).step_by(window) {
+                        let stop = (start + window).min(range.end);
+                        let mut offset = 0;
+                        for part in &file.parts {
+                            let end = offset + usize::try_from(part.length)?;
+                            if offset < stop && end > start && seen.insert(part.child.cid().clone())
+                            {
+                                cids.push(part.child.cid().clone());
+                                leaf_lengths.push(part.length);
+                            }
+                            offset = end;
                         }
-                        offset = end;
-                    }
-                    if offset as u64 != file.length || range.end > offset {
-                        return Err("wrong data part span".into());
+                        if offset as u64 != file.length || range.end > offset {
+                            return Err("wrong data part span".into());
+                        }
+                        seen.clear();
                     }
                 }
             }
@@ -263,6 +275,20 @@ impl Session {
                     fault == Some(Fault::Interrupt),
                 )
                 .await
+        } else if matches!(target.case, Case::PersonalWeb { .. }) && matches!(request.op, Op::Read)
+        {
+            let source = self.clone();
+            combined::answer_with_pages(
+                access.profile,
+                root,
+                &request.path,
+                &request.op,
+                async move |cid: &Cid| source.fetch(cid).await,
+                Some(&mut || {
+                    first_window_ns = Some(self.reader.clock().now().as_nanos() - start_ns)
+                }),
+            )
+            .await
         } else if access.profile.catalog_layout().is_some() {
             let source = self.clone();
             combined::answer(
@@ -277,14 +303,7 @@ impl Session {
             let source = self.clone();
             let mut reader = Reader::new(root, DRAFT, async move |cid| source.fetch(cid).await)?
                 .with_file_schema(access.profile.file_schema());
-            if matches!(target.case, Case::PersonalWeb { .. }) && matches!(request.op, Op::Read) {
-                personal_web::read(&mut reader, &request.path, || {
-                    first_window_ns = Some(self.reader.clock().now().as_nanos() - start_ns);
-                })
-                .await
-            } else {
-                reader_answer(&mut reader, access.profile, &request.path, &request.op).await
-            }
+            reader_answer(&mut reader, access.profile, &request.path, &request.op).await
         };
         let elapsed_ns = self.reader.clock().now().as_nanos() - start_ns;
         let after = transport.telemetry();
@@ -495,7 +514,7 @@ impl ColdChecks {
                 .into());
             }
             let (control, adaptive, requests) = match (case, access.profile) {
-                (Case::Manifests, Profile::Ordered(policy)) => {
+                (Case::Manifests, Profile::Combined(Layout::Ordered, policy)) => {
                     if matches!(target.request.op, Op::List(_)) {
                         continue;
                     }
@@ -744,7 +763,9 @@ impl Sample {
         if serial && calls.next().is_some() {
             return Err("unrelated GetObject request".into());
         }
-        if self.case == Case::Catalogs {
+        if self.case == Case::Catalogs
+            || (self.case == Case::Combined && serial && self.pages.is_some())
+        {
             let mut start = 0;
             for &end in &access.directory_ends {
                 let proof = lookups
@@ -754,7 +775,9 @@ impl Sample {
                     .push(proof.iter().map(|l| l.attempts).sum());
                 start = end;
             }
-            if start != lookups.len() || self.directory_requests != self.requests.len() as u64 {
+            if self.directory_calls.iter().sum::<u64>() != self.directory_requests
+                || (self.case == Case::Catalogs && start != lookups.len())
+            {
                 return Err("non-directory access in catalog trial".into());
             }
         }

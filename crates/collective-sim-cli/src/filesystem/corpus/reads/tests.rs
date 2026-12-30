@@ -236,7 +236,7 @@ fn manifests_charge_retries_reject_bad_tails_and_gate_each_cold_read() {
             assert!(visit.repeat.as_ref().unwrap().requests.is_empty());
         }
         // A single expensive target may not disappear in a percentile.
-        if policy == Profile::Ordered(manifests::Manifest::Adaptive) {
+        if matches!(policy, Profile::Combined(_, manifests::Manifest::Adaptive)) {
             let last = run.visits.last_mut().unwrap().one_shot.as_mut().unwrap();
             last.metadata_requests += 3;
             assert!(checks.record("direct", 1000, &plan, &run).is_err());
