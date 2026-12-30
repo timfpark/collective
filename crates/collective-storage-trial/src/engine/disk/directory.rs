@@ -21,15 +21,25 @@ const DB: &str = "data";
 const LOCK: &str = "lock";
 const SIDECARS: [&str; 3] = ["data-wal", "data-shm", "data-journal"];
 
+/// Closing the lock descriptor alone leaves its `flock` held if a concurrent
+/// child spawn inherited a pre-exec copy of the open file description.
+struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub(super) struct Directory {
     path: PathBuf,
     root: File,
     private: PrivateDirectory,
-    lock: File,
     pub db: File,
     pub probe: Probe,
     objects: u64,
     staging: u64,
+    lock: Lock,
 }
 
 pub(super) fn filename(token: LookupToken) -> String {
@@ -57,17 +67,18 @@ impl Directory {
             TryLockError::WouldBlock => Failure::Busy,
             TryLockError::Error(_) => Failure::Io,
         })?;
-        private.recheck_file(LOCK, &lock)?;
+        let lock = Lock(lock);
+        private.recheck_file(LOCK, &lock.0)?;
         let db = open(DB)?;
         let directory = Self {
             path: path.to_owned(),
             root,
             private,
-            lock,
             db,
             probe: Probe::default(),
             objects: 0,
             staging: 0,
+            lock,
         };
         directory.check()?;
         Ok(directory)
@@ -75,7 +86,7 @@ impl Directory {
 
     pub fn check(&self) -> Result<()> {
         self.private
-            .recheck_file(LOCK, &self.lock)
+            .recheck_file(LOCK, &self.lock.0)
             .map_err(|_| Failure::Protection)?;
         self.private
             .recheck_file(DB, &self.db)
@@ -116,8 +127,13 @@ impl Directory {
 
     pub fn fixed_blocks(&self) -> Result<u64> {
         let mut blocks = self.root.metadata()?.blocks();
-        add(&mut blocks, self.lock.metadata()?.blocks())?;
+        add(&mut blocks, self.lock.0.metadata()?.blocks())?;
         Ok(blocks)
+    }
+
+    #[cfg(test)]
+    pub fn clone_lock(&self) -> io::Result<File> {
+        self.lock.0.try_clone()
     }
 
     pub fn blocks(&self) -> Result<DiskBlocks> {

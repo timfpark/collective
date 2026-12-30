@@ -280,3 +280,17 @@ fn directory_stage_and_sync_each_record_one_sync_barrier() {
         assert_eq!(syncs.checked_count().unwrap(), 2);
     });
 }
+
+#[test]
+fn directory_drop_unlocks_even_while_a_cloned_descriptor_survives() {
+    fixture(|path| {
+        let dir = Directory::open(path, true).unwrap();
+        let inherited = dir.clone_lock().unwrap();
+        assert_eq!(Directory::open(path, false).err(), Some(Failure::Busy));
+        drop(dir);
+        let reopened = Directory::open(path, false);
+        assert!(reopened.is_ok());
+        drop(reopened);
+        drop(inherited);
+    });
+}
