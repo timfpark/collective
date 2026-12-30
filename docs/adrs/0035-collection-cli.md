@@ -41,7 +41,13 @@ Status: Accepted; amends
 [ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
 amends [ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
 amends [ADR 0023](./0023-working-folders-and-local-editions.md);
-amends [ADR 0028](./0028-browsing-joined-collections.md)
+amends [ADR 0028](./0028-browsing-joined-collections.md);
+amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md)
+
+*ADR 0037 saves the reader's choice for a living link. A follower uses
+the next verified, readable publication without another prompt. A
+separately confirmed rolling pin moves with that reader. `unfollow`
+freezes both; `leave` forgets the reader, not the retained copy.*
 
 ## What can someone else read?
 
