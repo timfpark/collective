@@ -319,6 +319,9 @@ impl End {
         let ended = match owner {
             Owner::Host => "Foreground host ended. Its readers and shares are closed.",
             Owner::Standalone(Role::Reader) => "Standalone reader ended.",
+            Owner::Standalone(Role::Share) if count == 0 => {
+                "Standalone serve ended. Nothing shared."
+            }
             Owner::Standalone(Role::Share) => {
                 "Standalone serve ended. Others may still have copies."
             }

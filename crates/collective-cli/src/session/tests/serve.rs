@@ -544,3 +544,59 @@ async fn mismatched_disconnected_or_withdrawn_offers_do_not_commit() {
     dir.ok("stop");
     assert!(!host.finish(0).1.contains("Sharing confirmed"));
 }
+
+#[test]
+fn interrupting_or_stopping_pending_standalone_serve_reports_nothing_shared() {
+    let dir = PrivateDir::new();
+    let town = dir.0.join("town");
+    fs::create_dir(&town).unwrap();
+    fs::write(town.join("page"), b"1890\n").unwrap();
+
+    for verbose in [false, true] {
+        let mut client = dir.spawn(if verbose {
+            "serve --verbose town"
+        } else {
+            "serve town"
+        });
+        client.notice(b"[y/N] ");
+        assert!(dir.ok("status").contains("Serving: pending"));
+        client.signal(Signal::INT);
+        let (out, err) = client.finish(130);
+        assert!(out.is_empty(), "{out}");
+        assert!(
+            err.contains("Standalone serve ended. Nothing shared.")
+                && err.contains("No sessions running."),
+            "{err}"
+        );
+        assert!(!err.contains("Others may still have copies"), "{err}");
+        assert!(!err.contains("Serving "), "{err}");
+        assert_eq!(err.contains("Sessions discarded: 0."), verbose, "{err}");
+        assert!(dir.ok("status").starts_with("Stopped."));
+    }
+
+    let mut pending = dir.spawn("serve town");
+    pending.notice(b"[y/N] ");
+    assert!(dir.ok("stop").starts_with("Stopped."));
+    let (out, err) = pending.finish(0);
+    assert!(out.is_empty(), "{out}");
+    assert!(
+        err.contains("Standalone serve ended. Nothing shared."),
+        "{err}"
+    );
+    assert!(!err.contains("Others may still have copies"), "{err}");
+    assert!(!err.contains("Serving "), "{err}");
+    assert!(dir.ok("status").starts_with("Stopped."));
+
+    let mut active = dir.spawn("serve town");
+    active.notice(b"[y/N] ");
+    active.approve();
+    active.signal(Signal::INT);
+    let (out, err) = active.collect(130);
+    assert!(out.is_empty(), "{out}");
+    assert!(
+        err.contains("Standalone serve ended. Others may still have copies."),
+        "{err}"
+    );
+    assert!(!err.contains("Nothing shared"), "{err}");
+    assert!(dir.ok("status").starts_with("Stopped."));
+}
