@@ -23,7 +23,7 @@ use super::{
     Case, Edit, Error, Fault, Image, Json, MIB, Node, Op, Origin, PATCH, Report, Request, Source,
     WINDOW, Workload, directories, object, splice,
 };
-pub(super) use reader::{Directory, answer};
+pub(super) use reader::{Directory, answer, answer_with_pages};
 use writer::Edition;
 
 pub(super) const SCAN: &str = "shelf/scan.bin";

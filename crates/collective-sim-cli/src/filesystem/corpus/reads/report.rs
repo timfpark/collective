@@ -11,7 +11,8 @@ use collective_sim::Simulator;
 use collective_transport::DEFAULT_CALL_TIMEOUT;
 
 use super::audit::ColdChecks;
-use super::{Answer, CACHE_NAME, Error, PHASES, Plan, RETRIES, Run, Sample, run};
+use super::pages::{MAX_WIDTH, Metrics, WORKING_BYTES, Width};
+use super::{Answer, CACHE_NAME, Error, Fault, PHASES, Plan, RETRIES, Run, Sample, run};
 use crate::experiment::object;
 use crate::filesystem::corpus::{Case, Corpus, PUBLISHER_BUDGET, Report, Workload, sizes};
 use crate::filesystem::{COHORT, Links, PROFILES};
@@ -76,7 +77,12 @@ fn costs(samples: &[&Sample]) -> Json {
     ]);
     if matches!(
         samples[0].case,
-        Case::Sizes | Case::Combined | Case::Catalogs | Case::Manifests | Case::PersonalWeb { .. }
+        Case::Sizes
+            | Case::Combined
+            | Case::Catalogs
+            | Case::Manifests
+            | Case::Parallel
+            | Case::PersonalWeb { .. }
     ) && let Json::Object(fields) = &mut result
     {
         let metadata_requests = sum(|s| s.metadata_requests);
@@ -85,7 +91,11 @@ fn costs(samples: &[&Sample]) -> Json {
         let body = sum(|s| s.remote_body_bytes);
         if matches!(
             samples[0].case,
-            Case::Combined | Case::Catalogs | Case::Manifests | Case::PersonalWeb { .. }
+            Case::Combined
+                | Case::Catalogs
+                | Case::Manifests
+                | Case::Parallel
+                | Case::PersonalWeb { .. }
         ) {
             let directory = sum(|s| s.directory_requests);
             fields.insert("directory_requests".into(), Json::uint(directory));
@@ -94,21 +104,28 @@ fn costs(samples: &[&Sample]) -> Json {
                 Json::uint(metadata_requests - directory),
             );
         }
-        if matches!(samples[0].case, Case::Catalogs | Case::Manifests) {
+        if matches!(
+            samples[0].case,
+            Case::Catalogs | Case::Manifests | Case::Parallel
+        ) {
             fields.extend([
                 (
                     "logical_lookups".into(),
                     Json::uint(sum(|s| s.lookups.len() as u64)),
                 ),
                 (
-                    "serial_fetches".into(),
-                    Json::uint(requests - sum(|s| s.retries)),
-                ),
-                (
                     "peak_cache_bytes".into(),
                     Json::opt_uint(samples.iter().map(|s| s.cache_bytes).max()),
                 ),
             ]);
+            if samples[0].pages.is_some() {
+                page_costs(samples, fields);
+            } else {
+                fields.insert(
+                    "serial_fetches".into(),
+                    Json::uint(requests - sum(|s| s.retries)),
+                );
+            }
         }
         if matches!(samples[0].case, Case::PersonalWeb { .. }) {
             // A corrupt payload completed a round trip, not a successful fetch.
@@ -150,6 +167,60 @@ fn costs(samples: &[&Sample]) -> Json {
         ]);
     }
     result
+}
+
+/// Count both senders even if the reader cancels before a reply arrives.
+/// A repeated file part can produce more useful file bytes than were sent;
+/// only distinct verified inputs can offset the wire bill.
+fn page_costs(samples: &[&Sample], fields: &mut BTreeMap<String, Json>) {
+    let pages = || {
+        samples
+            .iter()
+            .map(|s| s.pages.as_ref().expect("page trial"))
+    };
+    let calls = || pages().flat_map(|m| &m.calls);
+    let peak = |f: fn(&Metrics) -> u64| Json::opt_uint(pages().map(f).max());
+    let publisher_tx = calls().map(|c| c.publisher_tx).sum::<u64>();
+    let sent = publisher_tx + calls().map(|c| c.request_bytes).sum::<u64>();
+    let useful = samples
+        .iter()
+        .zip(pages())
+        .filter(|(s, _)| s.failure.is_none())
+        .map(|(_, m)| m.verified_remote_bytes)
+        .sum::<u64>();
+    let extra_payload = samples
+        .iter()
+        .map(|s| s.remote_body_bytes.saturating_sub(s.useful_bytes))
+        .sum();
+    let cancelled = pages().map(|m| m.cancelled.len() as u64).sum();
+    let late = calls().filter(|c| c.late).count() as u64;
+    fields.extend([
+        ("network_calls".into(), Json::uint(calls().count() as u64)),
+        (
+            "dependency_waves".into(),
+            Json::uint(pages().map(|m| m.waves).sum()),
+        ),
+        (
+            "peak_requests_in_flight".into(),
+            peak(|m| m.peak_requests as u64),
+        ),
+        ("peak_bytes_in_flight".into(), peak(|m| m.peak_bytes)),
+        (
+            "peak_working_bytes".into(),
+            peak(|m| m.peak_working_bytes as u64),
+        ),
+        ("publisher_tx_bytes".into(), Json::uint(publisher_tx)),
+        ("sent_wire_bytes".into(), Json::uint(sent)),
+        ("useful_reply_bytes".into(), Json::uint(useful)),
+        ("extra_bytes".into(), Json::uint(sent - useful)),
+        ("extra_payload_bytes".into(), Json::uint(extra_payload)),
+        ("cancelled_lookups".into(), Json::uint(cancelled)),
+        ("late_replies".into(), Json::uint(late)),
+        (
+            "late_bytes".into(),
+            Json::uint(pages().map(|m| m.late_bytes).sum()),
+        ),
+    ]);
 }
 
 #[derive(Default)]
@@ -253,6 +324,36 @@ fn observation(sample: &Sample) -> Json {
             ),
         );
     }
+    if let Some(pages) = &sample.pages
+        && let Json::Object(fields) = &mut result
+    {
+        let calls = pages.calls.iter().zip(&sample.requests).map(|(call, cid)| {
+            object([
+                ("call_id", Json::uint(call.id)),
+                ("cid", Json::string(cid.to_text())),
+                ("start_ns", Json::uint(call.start_ns)),
+                ("end_ns", Json::uint(call.end_ns)),
+                ("issued_at_end", Json::uint(call.issued_at_end as u64)),
+                ("wave", Json::uint(call.wave)),
+                ("request_bytes", Json::uint(call.request_bytes)),
+                ("reply_bytes", Json::uint(call.reply_bytes)),
+                ("publisher_tx_bytes", Json::uint(call.publisher_tx)),
+                ("late", Json::Bool(call.late)),
+                (
+                    "transport_error",
+                    call.outcome
+                        .err()
+                        .map_or(Json::Null, |e| Json::string(e.to_string())),
+                ),
+            ])
+        });
+        fields.extend([
+            ("reader_cids".into(), cids(&pages.consumed)),
+            ("completion_cids".into(), cids(&pages.completed)),
+            ("cancelled_cids".into(), cids(&pages.cancelled)),
+            ("calls".into(), Json::Array(calls.collect())),
+        ]);
+    }
     result
 }
 
@@ -268,11 +369,16 @@ fn run_json<'a>(plan: &Plan, seed: u64, run: &'a Run, totals: &mut Groups<'a>) -
             (index, &visit.repeat),
         ]) {
             let target = &plan.targets[input];
-            let kind = target.case.operation(&target.request);
+            let kind = target.kind();
             let outcome = match sample {
                 None if target.access.is_none() => "unsupported",
                 None => "prerequisite_failed",
                 Some(s) if s.corrupt_rejections > 0 => "corrupt_rejected",
+                Some(s)
+                    if s.failure.is_some() && target.request.fault == Some(Fault::Interrupt) =>
+                {
+                    "cancelled"
+                }
                 Some(s) if s.failure.is_some() => "unavailable",
                 Some(_) if target.request.expected == Answer::Absent => "proven_miss",
                 Some(_) => "verified",
@@ -344,13 +450,13 @@ pub(super) fn profile(
 }
 
 fn paired(
-    plan: Plan,
+    plan: &Arc<Plan>,
     seeds: &[u64],
     links: &Links,
     text: &mut String,
     mut cold: Option<&mut ColdChecks>,
+    width: Option<Width>,
 ) -> Result<Json, Error> {
-    let plan = Arc::new(plan);
     let mut profiles = BTreeMap::new();
     writeln!(
         text,
@@ -362,19 +468,25 @@ fn paired(
         let mut checks = Vec::new();
         for &seed in seeds {
             let replay = || {
-                run(&mut Simulator::with_seed(seed), &config, transport, &plan)
-                    .map_err(|e| format!("{name} / seed {seed}: {e}"))
+                run(
+                    &mut Simulator::with_seed(seed),
+                    &config,
+                    transport,
+                    plan,
+                    width,
+                )
+                .map_err(|e| format!("{name} / seed {seed}: {e}"))
             };
             let first = replay()?;
             if first != replay()? {
                 return Err(format!("{name} / seed {seed}: archive replay mismatch").into());
             }
             if let Some(audit) = &mut cold {
-                checks.push(audit.record(name, seed, &plan, &first)?);
+                checks.push(audit.record(name, seed, plan, &first)?);
             }
             runs.push((seed, first));
         }
-        let mut result = profile(name, profile_hash, &plan, &runs, text)?;
+        let mut result = profile(name, profile_hash, plan, &runs, text)?;
         if !checks.is_empty()
             && let Json::Object(fields) = &mut result
         {
@@ -411,6 +523,7 @@ pub(in crate::filesystem::corpus) fn measure(
         Case::Combined => "composition only, not single-factor evidence",
         Case::Catalogs => "directory layouts over matched public files",
         Case::Manifests => "file manifests over matched Gear leaves",
+        Case::Parallel => "bounded page requests on one ordered/anchored archive",
         Case::Trees => "file trees",
         Case::Sizes => "inline cutoffs and chunk targets",
         _ => "flat control",
@@ -424,7 +537,47 @@ pub(in crate::filesystem::corpus) fn measure(
     if matches!(case, Case::Sizes | Case::Catalogs | Case::Manifests) {
         results.push(("combined_inputs", sizes::combined_inputs(&controls)?));
     }
-    if matches!(
+    if case == Case::Parallel {
+        let [control] = controls
+            .try_into()
+            .map_err(|_| "expected one page trial layout")?;
+        if !passed || control.graphs.iter().any(Option::is_none) {
+            return Err("page trial requires complete history-gated graphs".into());
+        }
+        text.push_str(&control.report.summary);
+        let plan = Arc::new(Plan::new(case, requests, control.graphs)?);
+        let primary = plan
+            .targets
+            .iter()
+            .position(|target| target.kind() == "listing_257")
+            .ok_or("missing 257-name listing")?;
+        let mut arms = Vec::new();
+        for width in [Width::One, Width::Four] {
+            writeln!(text, "Single-CID requests, width {}", width as usize)?;
+            arms.push(object([
+                ("width", Json::uint(width as u64)),
+                (
+                    "profiles",
+                    paired(&plan, seeds, links, &mut text, None, Some(width))?,
+                ),
+            ]));
+        }
+        results.extend([
+            ("control", control.report.json),
+            ("max_concurrent_requests", Json::uint(MAX_WIDTH as u64)),
+            ("working_set_limit_bytes", Json::uint(WORKING_BYTES as u64)),
+            (
+                "primary",
+                object([
+                    ("phase", Json::string("one_shot")),
+                    ("operation", Json::string("listing_257")),
+                    ("target_index", Json::uint(primary as u64)),
+                    ("metric", Json::string("latency_ns")),
+                ]),
+            ),
+            ("arms", Json::Array(arms)),
+        ]);
+    } else if matches!(
         case,
         Case::Trees | Case::Sizes | Case::Combined | Case::Catalogs | Case::Manifests
     ) {
@@ -434,11 +587,12 @@ pub(in crate::filesystem::corpus) fn measure(
             text.push_str(&control.report.summary);
             let profiles = if control.report.passed && (cold.is_none() || passed) {
                 paired(
-                    Plan::new(case, requests.clone(), control.graphs)?,
+                    &Arc::new(Plan::new(case, requests.clone(), control.graphs)?),
                     seeds,
                     links,
                     &mut text,
                     cold.as_mut(),
+                    None,
                 )?
             } else {
                 Json::Null
@@ -474,10 +628,11 @@ pub(in crate::filesystem::corpus) fn measure(
         }
         let profiles = if passed {
             paired(
-                Plan::new(case, requests, control.graphs)?,
+                &Arc::new(Plan::new(case, requests, control.graphs)?),
                 seeds,
                 links,
                 &mut text,
+                None,
                 None,
             )?
         } else {

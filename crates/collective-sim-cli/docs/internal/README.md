@@ -228,6 +228,17 @@ part lengths, not a nominal stride. Check the host lookups, simulated
 calls and flushed cache. For ordered proofs, select ranks from a full
 traversal. Retain the union of the listing and open paths on repeat.
 Charge a shared leaf once per read.
+
+For [FSX-16](../external/filesystem-parallel.md), freeze the
+[questions](../../src/filesystem/corpus/parallel.rs) and pass only
+`combined::replayed` graphs to `reads::measure`. Share one `Plan` across
+both widths. `PageSource` gets the current CID and required siblings
+from the verified reader, **not** `Access::plan`. The [scheduler](../../src/filesystem/corpus/reads/pages.rs)
+drains a wave before admitting another. Reuse the [call meters](../../src/filesystem/corpus/reads/pages/meter.rs)
+and `report::page_costs` for FSX-17/18: reconcile actual attempts with
+the hook and both senders. Never use per-lookup host deltas on overlapping
+calls or count a wave as one object.
+
 The [report](../../src/filesystem/corpus/reads/report.rs) keeps the
 priming list separate from each target. See the [failure tests](../../src/filesystem/corpus/reads/tests.rs)
 and [cross-process comparison](../../tests/sim_cli_e2e/filesystem_read.rs)

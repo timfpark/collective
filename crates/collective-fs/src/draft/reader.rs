@@ -84,6 +84,40 @@ impl<E: std::error::Error + 'static> std::error::Error for ReadError<E> {
     }
 }
 
+/// Simulation page source. Return the bytes for `cid` or identify the failed
+/// fetch. `ready` offers other required pages selected by already checked
+/// parents, not all visible links. It may contain repeated CIDs. A source
+/// may overlap those fetches, but must still supply bytes for each later
+/// request. Only the reader can check an occurrence in its parent context.
+pub trait PageSource {
+    type Bytes: AsRef<[u8]>;
+    type Error;
+    const OFFER_SIBLINGS: bool = true;
+
+    fn fetch_page(
+        &mut self,
+        cid: &Cid,
+        ready: &[Cid],
+    ) -> impl Future<Output = Result<Self::Bytes, ReadError<Self::Error>>>;
+}
+
+impl<F, B, E> PageSource for F
+where
+    F: AsyncFnMut(&Cid) -> Result<B, E>,
+    B: AsRef<[u8]>,
+{
+    type Bytes = B;
+    type Error = E;
+    const OFFER_SIBLINGS: bool = false;
+
+    async fn fetch_page(&mut self, cid: &Cid, _ready: &[Cid]) -> Result<B, ReadError<E>> {
+        self(cid).await.map_err(|source| ReadError::Fetch {
+            cid: cid.clone(),
+            source,
+        })
+    }
+}
+
 // The parent vouches for the reference and declared kind, not the child bytes.
 struct Target {
     reference: ObjectRef,
@@ -124,6 +158,22 @@ where
     /// unavailability and unreachable peers as different errors in `E`.
     /// Requires [`FormatPolicy::AllowDraft`]. Construction fetches nothing.
     pub fn new(root: ObjectRef, policy: FormatPolicy, fetch: F) -> Result<Self, ObjectError> {
+        Self::from_page_source(root, policy, fetch)
+    }
+}
+
+impl<F, B, E> Reader<F>
+where
+    F: PageSource<Bytes = B, Error = E>,
+    B: AsRef<[u8]>,
+{
+    /// Opt in to sibling requests for experimental index pages. File data
+    /// and ordinary path components still use one lookup at a time.
+    pub fn from_page_source(
+        root: ObjectRef,
+        policy: FormatPolicy,
+        fetch: F,
+    ) -> Result<Self, ObjectError> {
         require_draft(policy)?;
         Ok(Self {
             root,
@@ -224,10 +274,7 @@ where
     }
 
     async fn fetch_bytes(&mut self, cid: &Cid) -> Result<B, ReadError<E>> {
-        (self.fetch)(cid).await.map_err(|source| ReadError::Fetch {
-            cid: cid.clone(),
-            source,
-        })
+        self.fetch.fetch_page(cid, &[]).await
     }
 
     async fn read(

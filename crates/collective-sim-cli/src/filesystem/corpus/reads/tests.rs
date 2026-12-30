@@ -22,6 +22,7 @@ fn simulate(sim: &mut Simulator, plan: &Arc<Plan>) -> Result<Run, Error> {
         &HostConfig::new(PUBLISHER_BUDGET),
         TransportKind::Sim,
         plan,
+        None,
     )
 }
 
@@ -58,6 +59,45 @@ fn personal_web_withholds_timings_on_one_wrong_history_pair() {
     let report = measure(case, &[1000], corpus, &links).unwrap();
     assert!(!report.passed);
     assert_eq!(report.json.as_object().unwrap()["profiles"], Json::Null);
+}
+
+#[test]
+fn width_one_preserves_the_original_serial_trace_paths_and_charges() {
+    use crate::filesystem::corpus::Corpus;
+
+    let mut workload = Workload::generate(Case::Parallel).unwrap();
+    // The legacy source has no caller cancellation handle.
+    workload
+        .requests
+        .retain(|r| r.fault != Some(Fault::Interrupt));
+    let corpus = Corpus::checked(Case::Parallel, workload).unwrap();
+    let [control] = corpus.controls.try_into().ok().unwrap();
+    assert!(control.report.passed);
+    let plan = Arc::new(Plan::new(Case::Parallel, corpus.requests, control.graphs).unwrap());
+    let original = simulate(&mut Simulator::with_seed(1000), &plan).unwrap();
+    let mut scheduled = run(
+        &mut Simulator::with_seed(1000),
+        &HostConfig::new(PUBLISHER_BUDGET),
+        TransportKind::Sim,
+        &plan,
+        Some(Width::One),
+    )
+    .unwrap();
+    for visit in &mut scheduled.visits {
+        for sample in [
+            &mut visit.one_shot,
+            &mut visit.cold_list,
+            &mut visit.after_listing,
+            &mut visit.repeat,
+        ] {
+            let sample = sample.as_mut().unwrap();
+            let metrics = sample.pages.take().unwrap();
+            assert_eq!(metrics.consumed, sample.lookups);
+            assert_eq!(metrics.waves, sample.requests.len() as u64);
+        }
+    }
+    assert_eq!(original.trace, scheduled.trace);
+    assert_eq!(original.visits, scheduled.visits);
 }
 
 #[test]

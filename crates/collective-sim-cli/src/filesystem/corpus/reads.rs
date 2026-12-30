@@ -2,6 +2,7 @@
 //! The one-shot reader never sees the browsing reader's cache or Tor circuit.
 
 mod audit;
+mod pages;
 mod report;
 #[cfg(test)]
 mod tests;
@@ -12,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use collective_host::{CachePolicy, GetObjectRequest, OP_GET_OBJECT};
 use collective_object::Cid;
+use collective_runtime::CancellationToken;
 use collective_sim::{
     FaultCallContext, FaultDecision, HostConfig, HostId, NetworkFaultHook, SimFaultAction,
     Simulator, TraceFingerprint,
@@ -24,6 +26,7 @@ use super::identity::Nodes;
 use super::{Answer, Case, Error, Fault, Op, READER_BUDGET, Request, WINDOW};
 use crate::filesystem::{ReadLog, Session, host};
 use audit::Access;
+use pages::{Trial, Width};
 pub(crate) use report::execute;
 pub(super) use report::measure;
 
@@ -42,6 +45,21 @@ struct Target {
     request: Request,
     parent_listing: usize,
     access: Option<Access>,
+}
+
+impl Target {
+    fn kind(&self) -> &'static str {
+        if self.case == Case::Parallel {
+            match (&self.request.op, &self.request.expected, self.request.fault) {
+                (Op::List(None), Answer::Listing(257, _), _) => return "listing_257",
+                (Op::List(None), Answer::Listing(1, _), _) => return "one_object",
+                (Op::Lookup, _, Some(Fault::Interrupt)) => return "interrupted_proof",
+                (Op::Read, _, Some(Fault::Corrupt)) => return "corrupt_data",
+                _ => {}
+            }
+        }
+        self.case.operation(&self.request)
+    }
 }
 
 impl Request {
@@ -138,6 +156,7 @@ struct Sample {
     reply_bytes: u64,
     useful_bytes: u64,
     cache_bytes: u64,
+    pages: Option<pages::Metrics>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -159,26 +178,27 @@ async fn visit(
     index: usize,
     cold: &Session,
     browse: &Session,
+    trial: Option<&Trial>,
 ) -> Result<Visit, Error> {
     let target = &plan.targets[index];
     let listing = &plan.targets[target.parent_listing];
     let objects = &plan.objects;
     let one_shot = cold
-        .measure(target, objects, &[], target.request.fault)
+        .measure(target, objects, &[], target.request.fault, trial)
         .await?;
-    let cold_list = browse.measure(listing, objects, &[], None).await?;
+    let cold_list = browse.measure(listing, objects, &[], None, trial).await?;
     // Do not label a subsequent attempt "warm" if its prerequisite failed.
     let mut after_listing = None;
     let mut repeat = None;
     if cold_list.failure.is_none() {
         let open = browse
-            .measure(target, objects, &cold_list.lookups, None)
+            .measure(target, objects, &cold_list.lookups, None, trial)
             .await?;
         if open.failure.is_none() {
             // A complete listing can also have retained sibling pages that
             // the target's point proof never needed.
             let held = [cold_list.lookups.as_slice(), &open.lookups].concat();
-            repeat = Some(browse.measure(target, objects, &held, None).await?);
+            repeat = Some(browse.measure(target, objects, &held, None, trial).await?);
         }
         after_listing = Some(open);
     }
@@ -192,14 +212,15 @@ async fn visit(
 
 /// Fail the same logical step in each layout, not the same call ordinal.
 /// The browsing reader and subsequent retained read stay fault-free.
-struct LastObjectFault {
+struct ObjectFault {
     reader: HostId,
     cid: Cid,
     fault: Fault,
     dropped: AtomicBool,
+    interrupt: CancellationToken,
 }
 
-impl NetworkFaultHook for LastObjectFault {
+impl NetworkFaultHook for ObjectFault {
     fn on_call(&self, call: &FaultCallContext) -> FaultDecision {
         if call.from_host == self.reader
             && call.op == OP_GET_OBJECT
@@ -212,6 +233,10 @@ impl NetworkFaultHook for LastObjectFault {
                     return FaultDecision::PassThrough;
                 }
                 Fault::DropOnce => SimFaultAction::SilentDrop,
+                Fault::Interrupt => {
+                    self.interrupt.cancel();
+                    return FaultDecision::PassThrough;
+                }
             })
         } else {
             FaultDecision::PassThrough
@@ -224,6 +249,7 @@ fn run(
     config: &HostConfig,
     transport: TransportKind,
     plan: &Arc<Plan>,
+    width: Option<Width>,
 ) -> Result<Run, Error> {
     let source = sim.add_host(config.clone())?;
     let publisher = host(&source, RETRIES, CACHE)?;
@@ -240,12 +266,17 @@ fn run(
     }
     let log = Arc::new(ReadLog::new(source.host_id()));
     sim.add_fault_hook(log.clone());
-    let session = |sim: &mut Simulator| -> Result<Session, Error> {
+    let session = |sim: &mut Simulator, trial: Option<&Trial>| -> Result<Session, Error> {
         let ctx = sim.add_host(HostConfig {
             storage_budget_bytes: READER_BUDGET,
             ..config.clone()
         })?;
-        Session::new(ctx, &source, &log, transport, RETRIES, CACHE)
+        if let Some(trial) = trial {
+            let reader = trial.host(&ctx)?;
+            Ok(Session::with_host(ctx, &source, &log, transport, reader))
+        } else {
+            Session::new(ctx, &source, &log, transport, RETRIES, CACHE)
+        }
     };
     let mut visits = Vec::new();
     for (index, target) in plan.targets.iter().enumerate() {
@@ -253,24 +284,30 @@ fn run(
             visits.push(Visit::default());
             continue;
         };
-        let cold = session(sim)?;
-        let browse = session(sim)?;
+        let trial = width.map(Trial::new);
+        let cold = session(sim, trial.as_ref())?;
+        let browse = session(sim, trial.as_ref())?;
         let ids = [cold.ctx.host_id(), browse.ctx.host_id()];
-        let hook = target.request.fault.map(|fault| {
-            sim.add_fault_hook(Arc::new(LastObjectFault {
-                reader: ids[0],
-                cid: access
-                    .cids
-                    .last()
-                    .expect("verified path includes root")
-                    .clone(),
-                fault,
-                dropped: AtomicBool::new(false),
-            }))
-        });
+        let hook = if let Some(fault) = target.request.fault {
+            Some(
+                sim.add_fault_hook(Arc::new(ObjectFault {
+                    reader: ids[0],
+                    cid: access.fault_cid(target)?.clone(),
+                    fault,
+                    dropped: AtomicBool::new(false),
+                    interrupt: trial
+                        .as_ref()
+                        .map(|t| t.interrupt.clone())
+                        .unwrap_or_default(),
+                })),
+            )
+        } else {
+            None
+        };
         let data = Arc::clone(plan);
+        let before_tx = width.map(|_| source.transport().telemetry().tx_bytes);
         let result = sim.block_on(async move {
-            let result = visit(&data, index, &cold, &browse).await;
+            let result = visit(&data, index, &cold, &browse, trial.as_ref()).await;
             cold.reader.shutdown();
             browse.reader.shutdown();
             result
@@ -278,7 +315,27 @@ fn run(
         if hook.is_some_and(|id| !sim.remove_fault_hook(id)) {
             return Err("lost archive fault hook".into());
         }
-        visits.push(result.map_err(|e| format!("request {index} '{}': {e}", target.request.path))?);
+        let visit =
+            result.map_err(|e| format!("request {index} '{}': {e}", target.request.path))?;
+        if let Some(before_tx) = before_tx {
+            let mut sent = 0;
+            for sample in [
+                &visit.one_shot,
+                &visit.cold_list,
+                &visit.after_listing,
+                &visit.repeat,
+            ] {
+                let metrics = sample
+                    .as_ref()
+                    .and_then(|s| s.pages.as_ref())
+                    .ok_or("missing scheduled read observation")?;
+                sent += metrics.calls.iter().map(|c| c.publisher_tx).sum::<u64>();
+            }
+            if source.transport().telemetry().tx_bytes - before_tx != sent {
+                return Err("page ledger disagrees with publisher traffic".into());
+            }
+        }
+        visits.push(visit);
         for id in ids {
             sim.depart_host(id)?;
         }

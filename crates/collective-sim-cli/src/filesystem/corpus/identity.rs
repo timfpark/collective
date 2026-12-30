@@ -324,11 +324,14 @@ pub(super) fn compare_with_seed(
     ]);
     if matches!(
         case,
-        Case::Trees | Case::Combined | Case::Catalogs | Case::Manifests
+        Case::Trees | Case::Combined | Case::Catalogs | Case::Manifests | Case::Parallel
     ) && let Json::Object(fields) = &mut evidence
     {
         fields.insert("file_index_levels_equal".into(), Json::Bool(indexes_equal));
-        if matches!(case, Case::Combined | Case::Catalogs | Case::Manifests) {
+        if matches!(
+            case,
+            Case::Combined | Case::Catalogs | Case::Manifests | Case::Parallel
+        ) {
             fields.insert("directory_pages_equal".into(), Json::Bool(pages_equal));
         }
     }

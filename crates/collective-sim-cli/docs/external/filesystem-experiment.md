@@ -24,11 +24,13 @@ The [personal web cases](#personal-web) use the same flat control.
 [`manifests`](./filesystem-manifests.md) tests when to use an index.
 These and [`combined`](#combined-public-tree) report `control` and
 `profiles` under each `layouts[]` entry instead of once.
+[`parallel`](./filesystem-parallel.md) shares one ordered/anchored
+`control` between two request schedules in `arms[]`.
 
 ## Pairing the observations
 
 `filesystem_experiment` JSON (schema 1) includes the unchanged `workload`,
-`fixture_sha256` and [flat control](./filesystem-corpus.md#comparing-histories).
+`fixture_sha256` and [history checks](./filesystem-corpus.md#comparing-histories).
 The history check runs **before** timing. A different root or any different
 reachable bytes for the same public tree and policy fail the command.
 This is not a candidate for [`compare`](./reports.md).
@@ -37,9 +39,9 @@ Match the inputs, selected seeds, cache and retry settings, simulator
 version and `link_profile_sha256`. Pair by profile, seed, `target_index`
 and `phase`. Never combine direct and simulated Tor. On each `broadband`
 profile one publisher holds the verified objects. The reader knows only
-that publisher. There is no background traffic. The personal web cases,
-`combined`, `catalogs` and `manifests` inject faults. In `catalogs` the
-publisher has only directory metadata.
+that publisher. There is no background traffic. Only the personal web cases,
+`combined`, `catalogs`, `manifests` and `parallel` inject faults. In `catalogs`
+the publisher has only directory metadata.
 Each seed runs twice, requiring identical trace fingerprints and results.
 Only the first run counts.
 

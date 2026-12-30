@@ -46,7 +46,9 @@ only directories that outgrow the flat format. The
 [combined case](./docs/external/filesystem-experiment.md#combined-public-tree)
 checks ordered directories with both inline and indexed files. The
 [manifest comparison](./docs/external/filesystem-manifests.md) keeps
-those directories and data cuts fixed while files grow and shrink. The
+those directories and data cuts fixed while files grow and shrink.
+The [page read trial](./docs/external/filesystem-parallel.md) compares
+one and four concurrent requests for the same objects. The
 [filesystem shard experiment](./docs/external/filesystem-shards.md) measures
 how many bytes and how much time it takes to preserve those edits. A
 separate [local benchmark](./docs/external/filesystem-benchmark.md) checks

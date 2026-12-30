@@ -1259,6 +1259,135 @@ fn filesystem_catalogs_pair_mixed_paths_transitions_and_faults_without_file_fetc
 }
 
 #[test]
+fn filesystem_parallel_overlaps_only_required_pages_and_charges_every_attempt() {
+    let result = TestJson::parse_and_assert_canonical_key_order(&run_report(
+        "filesystem-experiment",
+        &["--case=parallel", "--seeds=1000"],
+    ));
+    let report = result.obj();
+    assert!(report["control"].obj()["history_independent"].as_bool());
+    let primary = report["primary"].obj()["target_index"].as_u64() as usize;
+    let [one, four] = report["arms"].arr() else {
+        panic!("expected two schedules")
+    };
+    for network in ["direct", "tor"] {
+        let serial = one.obj()["profiles"].obj()[network].obj();
+        let parallel = four.obj()["profiles"].obj()[network].obj();
+        assert_eq!(
+            serial["link_profile_sha256"],
+            parallel["link_profile_sha256"]
+        );
+        let incomplete = parallel["summary"]
+            .arr()
+            .iter()
+            .map(TestJson::obj)
+            .find(|row| {
+                row["phase"].as_str() == "one_shot" && row["operation"].as_str() == "missing_proof"
+            })
+            .unwrap();
+        assert_eq!(incomplete["verified_successes"].as_u64(), 0);
+        for p in ["p50", "p95"] {
+            assert!(incomplete[&format!("{p}_censored")].as_bool());
+            assert!(incomplete[&format!("{p}_ns")].is_null());
+        }
+        let [a, b] = [serial, parallel].map(|p| p["runs"].arr()[0].obj()["operations"].arr());
+        assert_eq!(
+            a.len(),
+            report["workload"].obj()["requests"].arr().len() * 4
+        );
+        assert_eq!(a.len(), b.len());
+        let cold = |i: usize| b[4 * i].obj()["observation"].obj();
+        let listing = cold(primary);
+        let old = a[4 * primary].obj()["observation"].obj();
+        assert_eq!(listing["reader_cids"], old["lookup_cids"]);
+        assert_eq!(listing["requested_cids"].arr().len(), 12);
+        assert_eq!(
+            listing["costs"].obj()["wire_bytes"],
+            old["costs"].obj()["wire_bytes"]
+        );
+        assert_eq!(listing["costs"].obj()["dependency_waves"].as_u64(), 5);
+        assert_eq!(
+            listing["costs"].obj()["peak_requests_in_flight"].as_u64(),
+            4
+        );
+        assert!(listing["latency_ns"].as_u64() < old["latency_ns"].as_u64());
+        for (i, (left, right)) in a.iter().zip(b).enumerate() {
+            let (left, right) = (left.obj(), right.obj());
+            assert_eq!(left["outcome"], right["outcome"]);
+            let obs = right["observation"].obj();
+            let costs = obs["costs"].obj();
+            assert!(
+                costs["peak_working_bytes"].as_u64() <= report["working_set_limit_bytes"].as_u64()
+            );
+            assert_eq!(
+                costs["network_calls"].as_u64(),
+                obs["calls"].arr().len() as u64
+            );
+            if i % 4 == 3 {
+                assert!(right["verified"].as_bool());
+                assert_eq!(costs["sent_wire_bytes"].as_u64(), 0);
+                assert_eq!(costs["dependency_waves"].as_u64(), 0);
+            }
+            if i % 4 != 0 {
+                continue;
+            }
+            if !right["verified"].as_bool() {
+                assert!(obs["latency_ns"].is_null());
+                assert_eq!(costs["useful_bytes"].as_u64(), 0);
+                assert_eq!(costs["extra_bytes"], costs["sent_wire_bytes"]);
+            }
+            match right["operation"].as_str() {
+                "one_object" => {
+                    assert_eq!(costs["network_calls"].as_u64(), 1);
+                    assert_eq!(obs["latency_ns"], left["observation"].obj()["latency_ns"]);
+                }
+                "first_listing" => assert_eq!(costs["network_calls"].as_u64(), 3),
+                "sibling_seek" | "sequential_read" => {
+                    assert_eq!(costs["file_metadata_requests"].as_u64(), 3);
+                    assert_eq!(costs["data_requests"].as_u64(), 2);
+                    assert_eq!(costs["dependency_waves"].as_u64(), 5);
+                    assert!(right["verified"].as_bool());
+                }
+                "lookup_miss" => {
+                    assert_eq!(right["outcome"].as_str(), "proven_miss");
+                    assert_eq!(costs["network_calls"].as_u64(), 4);
+                    assert_eq!(costs["dependency_waves"].as_u64(), 3);
+                }
+                "missing_proof" | "missing_index" => {
+                    assert_eq!(right["outcome"].as_str(), "unavailable");
+                    // Immediate failure and sibling cancellation share a timestamp.
+                    assert_eq!(costs["peak_requests_in_flight"].as_u64(), 2);
+                    assert_eq!(costs["cancelled_lookups"].as_u64(), 1);
+                }
+                "corrupt_proof" | "corrupt_index" | "corrupt_data" => {
+                    assert_eq!(right["outcome"].as_str(), "corrupt_rejected");
+                    assert_eq!(costs["corrupt_rejections"].as_u64(), 1);
+                }
+                "interrupted_proof" => {
+                    assert_eq!(right["outcome"].as_str(), "cancelled");
+                    assert_eq!(costs["cancelled_lookups"].as_u64(), 2);
+                    assert_eq!(costs["late_bytes"].as_u64(), 0);
+                }
+                "retry_proof" => {
+                    assert_eq!(right["outcome"].as_str(), "proven_miss");
+                    assert_ne!(obs["completion_cids"], obs["lookup_cids"]);
+                    assert_eq!(costs["network_calls"].as_u64(), 5);
+                    assert_eq!(costs["logical_lookups"].as_u64(), 4);
+                    assert_eq!(costs["dependency_waves"].as_u64(), 4);
+                    assert_eq!(costs["retries"].as_u64(), 1);
+                    assert!(obs["calls"].arr()[2].obj()["request_bytes"].as_u64() > 0);
+                    assert_eq!(
+                        obs["requested_cids"].arr()[2],
+                        obs["requested_cids"].arr()[4]
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "opt-in FSX-15 manifest transitions and 256 MiB capacity probe"]
 fn filesystem_manifests_pair_gear_leaves_and_limit_every_supported_cold_read() {
     let local = TestJson::parse_and_assert_canonical_key_order(&run_report(

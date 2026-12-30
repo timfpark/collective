@@ -123,3 +123,10 @@ entry or proof is an error, never a reason to try another layout.
   Keep the new pages and their referenced children to reopen the new root.
   The prefix writer rejects more than 256 names on one 15-bit route.
   No operation publishes data or reads a file body.
+
+For the [parallel read experiment](../../../collective-sim-cli/docs/external/filesystem-parallel.md),
+both readers accept a [`PageSource`](../../src/draft/reader.rs) via
+`from_page_source`. It can fetch other required index pages alongside
+the requested CID. Use `next_for_full_listing` only for a complete
+listing. `next` does not offer pages beyond the current window.
+The ordinary `new` constructors still request one object at a time.

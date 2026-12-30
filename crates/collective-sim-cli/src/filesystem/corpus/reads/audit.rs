@@ -14,10 +14,12 @@ use collective_transport::TransportError;
 
 use super::{
     Answer, Error, Fault, Graph, Objects, Op, Plan, RETRIES, Request, Run, Sample, Session, Target,
+    Trial, Width,
 };
 use crate::filesystem::corpus::combined;
 use crate::filesystem::corpus::graph::{FileLayout, Profile, reader_answer};
 use crate::filesystem::corpus::manifests::Manifest;
+use crate::filesystem::corpus::parallel::FaultPoint;
 use crate::filesystem::corpus::{Case, Json, object, personal_web};
 use crate::filesystem::{DRAFT, Lookup};
 
@@ -76,6 +78,20 @@ impl combined::Directory {
 }
 
 impl Access {
+    pub(super) fn fault_cid(&self, target: &Target) -> Result<&Cid, Error> {
+        let index = match target.request.fault_point(target.case) {
+            FaultPoint::Last => self.cids.len().checked_sub(1),
+            FaultPoint::LeftNeighbor => self.directory_count.checked_sub(2),
+            FaultPoint::LastIndex => self
+                .metadata_count
+                .checked_sub(1)
+                .filter(|&i| i > self.directory_count),
+        };
+        index
+            .and_then(|i| self.cids.get(i))
+            .ok_or_else(|| "missing archive fault target".into())
+    }
+
     fn catalog_path(
         graph: &Graph,
         request: &Request,
@@ -221,6 +237,7 @@ impl Session {
         objects: &Objects,
         cached: &[Cid],
         fault: Option<Fault>,
+        trial: Option<&Trial>,
     ) -> Result<Sample, Error> {
         let access = target.access.as_ref().ok_or("unsupported control")?;
         let mut held: BTreeSet<_> = cached.iter().cloned().collect();
@@ -231,12 +248,23 @@ impl Session {
         let retained = access.cids.iter().all(|cid| held.contains(cid));
         let transport = self.ctx.transport();
         let root = ObjectRef::public(access.cids[0].clone());
-        let source = self.clone();
         let request = &target.request;
         let before = transport.telemetry();
         let start_ns = self.reader.clock().now().as_nanos();
         let mut first_window_ns = None;
-        let result = if access.profile.catalog_layout().is_some() {
+        let result = if let Some(trial) = trial {
+            trial
+                .answer(
+                    &self.reader,
+                    access.profile,
+                    root,
+                    &request.path,
+                    &request.op,
+                    fault == Some(Fault::Interrupt),
+                )
+                .await
+        } else if access.profile.catalog_layout().is_some() {
+            let source = self.clone();
             combined::answer(
                 access.profile,
                 root,
@@ -246,6 +274,7 @@ impl Session {
             )
             .await
         } else {
+            let source = self.clone();
             let mut reader = Reader::new(root, DRAFT, async move |cid| source.fetch(cid).await)?
                 .with_file_schema(access.profile.file_schema());
             if matches!(target.case, Case::PersonalWeb { .. }) && matches!(request.op, Op::Read) {
@@ -259,8 +288,14 @@ impl Session {
         };
         let elapsed_ns = self.reader.clock().now().as_nanos() - start_ns;
         let after = transport.telemetry();
-        let lookups = self.log.take_lookups();
-        let requests = self.log.take_requests(&self.ctx, self.transport)?;
+        let calls = self.log.take_calls(&self.ctx, self.transport)?;
+        let (lookups, pages) = if let Some(trial) = trial {
+            let (lookups, metrics) = trial.finish(&calls)?;
+            (lookups, Some(metrics))
+        } else {
+            (self.log.take_lookups(), None)
+        };
+        let requests: Vec<_> = calls.into_iter().map(|(_, cid)| cid).collect();
         if retained && (before != after || !requests.is_empty() || result.is_err()) {
             return Err("fully retained operation failed or used the network".into());
         }
@@ -275,7 +310,7 @@ impl Session {
             else {
                 return Err(format!("expected {fault:?} archive fetch failure").into());
             };
-            if Some(cid) != access.cids.last()
+            if cid != access.fault_cid(target)?
                 || !matches!(
                     (fault, last_error),
                     (
@@ -286,6 +321,21 @@ impl Session {
             {
                 return Err(format!("wrong archive failure at {cid}: {last_error}").into());
             }
+        }
+        if fault == Some(Fault::Interrupt)
+            && (!matches!(
+                result
+                    .as_ref()
+                    .err()
+                    .and_then(|e| e.downcast_ref::<FsError<ReadError>>()),
+                Some(FsError::Fetch {
+                    source: ReadError::Cancelled { .. },
+                    ..
+                })
+            ) || !requests.contains(access.fault_cid(target)?)
+                || pages.as_ref().is_none_or(|m| m.cancelled.is_empty()))
+        {
+            return Err("interrupted proof was not cancelled in flight".into());
         }
 
         let mut useful_bytes = 0;
@@ -301,7 +351,13 @@ impl Session {
                 Some(FsError::Fetch {
                     cid,
                     source: ReadError::UnavailableLocally { .. } | ReadError::FetchFailed { .. },
-                }) if lookups.last().is_some_and(|f| &f.cid == cid) => Some(error.to_string()),
+                }) if lookups.iter().any(|f| &f.cid == cid && f.raw.is_none()) => {
+                    Some(error.to_string())
+                }
+                Some(FsError::Fetch {
+                    source: ReadError::Cancelled { .. },
+                    ..
+                }) if fault == Some(Fault::Interrupt) => Some(error.to_string()),
                 _ => return Err(error),
             },
         };
@@ -331,17 +387,30 @@ impl Session {
             reply_bytes: after.rx_bytes - before.rx_bytes,
             useful_bytes,
             cache_bytes: store.usage_snapshot().live_object_bytes,
+            pages,
         };
         sample.audit(access, objects, &mut held, &lookups)?;
         if fault == Some(Fault::Corrupt) && sample.corrupt_rejections != 1 {
             return Err("corrupt archive reply was not rejected exactly once".into());
         }
-        if fault == Some(Fault::DropOnce)
-            && (sample.failure.is_some()
+        if fault == Some(Fault::DropOnce) {
+            let dropped = access.fault_cid(target)?;
+            if sample.failure.is_some()
                 || sample.retries != 1
-                || lookups.last().is_none_or(|last| last.attempts != 2))
-        {
-            return Err("dropped archive request did not complete on its single retry".into());
+                || !lookups.iter().any(|l| &l.cid == dropped && l.attempts == 2)
+            {
+                return Err("dropped archive request did not complete on its single retry".into());
+            }
+        }
+        if let Some(pages) = &sample.pages {
+            let rejected = matches!(fault, Some(Fault::Missing | Fault::Corrupt));
+            let failed = lookups.iter().filter(|l| l.raw.is_none()).count();
+            if sample.failure.is_some() != (rejected || fault == Some(Fault::Interrupt))
+                || failed != pages.cancelled.len() + usize::from(rejected)
+                || sample.retries != u64::from(fault == Some(Fault::DropOnce))
+            {
+                return Err("unexpected scheduled read outcome".into());
+            }
         }
         if store.live_object_cids() != held || store.durable_object_cids() != held {
             return Err("reader retained more or less than the verified path".into());
@@ -526,22 +595,60 @@ impl Sample {
         held: &mut BTreeSet<Cid>,
         lookups: &[Lookup],
     ) -> Result<(), Error> {
-        // A failed fetch must be the last lookup of an otherwise verified
-        // prefix. No prefix, even a correct one, earns useful byte credit.
-        if !access.cids.starts_with(&self.lookups)
-            || (self.failure.is_none() && self.lookups != access.cids)
-        {
+        // The reader must consume the serial proof, even if independent
+        // siblings were issued or completed in another order.
+        let path = self.pages.as_ref().map_or(&self.lookups, |m| &m.consumed);
+        if !access.cids.starts_with(path) || (self.failure.is_none() && *path != access.cids) {
             return Err("unexpected lookup path".into());
         }
+        let serial = self.pages.as_ref().is_none_or(|m| m.width == Width::One);
+        let mut positions = BTreeMap::new();
+        if let Some(pages) = &self.pages {
+            positions.extend(access.cids.iter().enumerate().map(|(i, cid)| (cid, i)));
+            if (serial && self.lookups != pages.consumed)
+                || (self.failure.is_none() && self.lookups.len() != access.cids.len())
+                || pages.calls.iter().filter(|c| c.outcome.is_ok()).count() as u64
+                    != self.round_trips
+                || pages.calls.iter().map(|c| c.request_bytes).sum::<u64>() != self.request_bytes
+                || pages.calls.iter().map(|c| c.reply_bytes).sum::<u64>() != self.reply_bytes
+                || (self.failure.is_none() && lookups.iter().any(|l| l.raw.is_none()))
+            {
+                return Err(
+                    "page log disagrees with verified traversal or transport totals".into(),
+                );
+            }
+        }
         let mut calls = self.requests.iter();
-        for (i, lookup) in lookups.iter().enumerate() {
+        for (ordinal, lookup) in lookups.iter().enumerate() {
             let cid = &lookup.cid;
+            let i = if self.pages.is_some() {
+                positions
+                    .remove(cid)
+                    .ok_or("duplicate or unrelated page lookup")?
+            } else {
+                ordinal
+            };
             let local = held.contains(cid);
-            let success = self.failure.is_none() || i + 1 < lookups.len();
+            let success = if serial {
+                self.failure.is_none() || i + 1 < lookups.len()
+            } else {
+                lookup.raw.is_some()
+            };
             let telemetry = lookup.telemetry;
+            if lookup.attempts == 0
+                && !success
+                && self
+                    .pages
+                    .as_ref()
+                    .is_some_and(|p| p.cancelled.contains(cid))
+            {
+                // A sibling failed before this admitted lookup reached the wire.
+                continue;
+            }
             if lookup.raw.is_some() != success
                 || telemetry.local_hits != u64::from(local)
                 || telemetry.remote_fetches != u64::from(!local && success)
+                || (self.pages.is_some() && telemetry.bytes_fetched > lookup.reply_bytes)
                 || (local && (!success || lookup.attempts != 0))
             {
                 return Err(format!("incorrect verification or cache hit for {cid}").into());
@@ -549,7 +656,7 @@ impl Sample {
             if !local {
                 if !(1..=1 + u64::from(RETRIES)).contains(&lookup.attempts)
                     || lookup.attempts - 1 > lookup.failed_calls
-                    || !(0..lookup.attempts).all(|_| calls.next() == Some(cid))
+                    || (serial && !(0..lookup.attempts).all(|_| calls.next() == Some(cid)))
                 {
                     return Err(format!("unexpected GetObject calls for {cid}").into());
                 }
@@ -590,7 +697,7 @@ impl Sample {
                 }
             }
         }
-        if calls.next().is_some() {
+        if serial && calls.next().is_some() {
             return Err("unrelated GetObject request".into());
         }
         if self.case == Case::Catalogs {
