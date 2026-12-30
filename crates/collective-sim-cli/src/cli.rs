@@ -221,9 +221,9 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli holdout [--scenarios-dir <dir>] [--profiles-dir <dir>] [--scenario <name>]... [--seeds <list>] [--extra-seeds <list>] [--seed-set-id <id>] [--jobs <n>] [--output <json>]\n  \
      collective-sim-cli library-replay [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
-     collective-sim-cli filesystem-corpus [--case <quick|edits|parts|million|history|fill|chunks|hybrid|sizes|trees|combined|catalogs|manifests>] [--output <json>]\n  \
+     collective-sim-cli filesystem-corpus [--case <quick|personal-web-tiny|personal-web|edits|parts|million|history|fill|chunks|hybrid|sizes|trees|combined|catalogs|manifests>] [--output <json>]\n  \
      collective-sim-cli filesystem-benchmark --case <sizes|trees|quick|million> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--output <json>]\n  \
-     collective-sim-cli filesystem-experiment [--case <quick|edits|parts|million|sizes|trees|combined|catalogs|manifests>] [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli filesystem-experiment [--case <quick|personal-web-tiny|personal-web|edits|parts|million|sizes|trees|combined|catalogs|manifests>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-experiment full --output <json> [--raw-dir <dir>]\n  \
      collective-sim-cli filesystem-experiment holdout --frozen-full <json> --extra-seeds <list> --output <json> [--raw-dir <dir>] [--jobs <n>]\n  \
      collective-sim-cli filesystem-shard-experiment --vary <chunk-target|chunker|inline-cutoff|file-index|directory> [--seeds <list>] [--output <json>]\n  \
@@ -263,7 +263,8 @@ pub fn usage_text() -> &'static str {
                                   sizes <fixed|fastcdc-gear|rabin64>-<64|256|512|1024>, inline-1 or inline-16\n  \
        --hardware <description>   Public CPU, RAM and temporary storage description (benchmark only)\n  \
        --rustc <version>          Compiler version used for this build (benchmark only)\n  \
-       --case <name>              quick (default), edits (8 MiB), parts (up to 257 MiB), million (names), sizes (inline cutoffs, chunk targets and 64 KiB reads), trees (flat vs fixed and anchored indexes), combined (ordered directories, inline and indexed files), catalogs (flat, ordered or adaptive directories over fixed files), manifests (inline, flat or indexed over matched Gear leaves), history (filesystem-corpus identity gate), fill (filesystem-corpus fixed vs local cuts), chunks (filesystem-corpus fixed vs Gear vs Rabin), hybrid (filesystem-corpus incremental rechunking)\n\n\
+       --case <name>              quick (default), personal-web-tiny or personal-web (blog, photos, music and video),\n  \
+                                  edits (8 MiB), parts (up to 257 MiB), million (names), sizes (inline cutoffs, chunk targets and 64 KiB reads), trees (flat vs fixed and anchored indexes), combined (ordered directories, inline and indexed files), catalogs (flat, ordered or adaptive directories over fixed files), manifests (inline, flat or indexed over matched Gear leaves), history (filesystem-corpus identity gate), fill (filesystem-corpus fixed vs local cuts), chunks (filesystem-corpus fixed vs Gear vs Rabin), hybrid (filesystem-corpus incremental rechunking)\n\n\
      Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
        library-replay             Verify public and keyed library citations\n  \
        filesystem-read            List, open and reread a verified file\n  \
@@ -422,6 +423,12 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                 let name = take_flag_value(items, &mut idx, inline, flag)?;
                 case = Some(match name.as_str() {
                     "quick" => Case::Quick,
+                    "personal-web-tiny" if command != "directory-experiment" => {
+                        Case::PersonalWeb { tiny: true }
+                    }
+                    "personal-web" if command != "directory-experiment" => {
+                        Case::PersonalWeb { tiny: false }
+                    }
                     "edits" if command != "directory-experiment" => Case::Edits,
                     "parts" if command != "directory-experiment" => Case::Parts,
                     "sizes" if command != "directory-experiment" => Case::Sizes,

@@ -33,7 +33,9 @@ shared filesystem inputs, checks the draft reader, compares fixed and
 content-defined file cuts and tests whether [incremental edits](./docs/external/filesystem-corpus.md#incremental-rechunking)
 publish the same snapshot as a clean import.
 The [archive experiment](./docs/external/filesystem-experiment.md) measures
-those reads before and after browsing and with the data retained. The
+those reads before and after browsing and with the data retained. Its
+[personal web cases](./docs/external/filesystem-experiment.md#personal-web)
+replay blog edits, album browsing, music playback and video seeks. The
 [sizing comparison](./docs/external/filesystem-sizes.md) varies inline
 cutoffs and chunk targets. The [file index comparison](./docs/external/filesystem-trees.md)
 keeps the data leaves fixed across layouts. The

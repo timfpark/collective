@@ -18,7 +18,7 @@ use super::{
 use crate::filesystem::corpus::combined;
 use crate::filesystem::corpus::graph::{FileLayout, Profile, reader_answer};
 use crate::filesystem::corpus::manifests::Manifest;
-use crate::filesystem::corpus::{Case, Json, object};
+use crate::filesystem::corpus::{Case, Json, object, personal_web};
 use crate::filesystem::{DRAFT, Lookup};
 
 pub(super) struct Access {
@@ -235,6 +235,7 @@ impl Session {
         let request = &target.request;
         let before = transport.telemetry();
         let start_ns = self.reader.clock().now().as_nanos();
+        let mut first_window_ns = None;
         let result = if access.profile.catalog_layout().is_some() {
             combined::answer(
                 access.profile,
@@ -247,7 +248,14 @@ impl Session {
         } else {
             let mut reader = Reader::new(root, DRAFT, async move |cid| source.fetch(cid).await)?
                 .with_file_schema(access.profile.file_schema());
-            reader_answer(&mut reader, access.profile, &request.path, &request.op).await
+            if matches!(target.case, Case::PersonalWeb { .. }) && matches!(request.op, Op::Read) {
+                personal_web::read(&mut reader, &request.path, || {
+                    first_window_ns = Some(self.reader.clock().now().as_nanos() - start_ns);
+                })
+                .await
+            } else {
+                reader_answer(&mut reader, access.profile, &request.path, &request.op).await
+            }
         };
         let elapsed_ns = self.reader.clock().now().as_nanos() - start_ns;
         let after = transport.telemetry();
@@ -301,6 +309,7 @@ impl Session {
             case: target.case,
             start_ns,
             elapsed_ns,
+            first_window_ns,
             failure,
             lookups: lookups.iter().map(|f| f.cid.clone()).collect(),
             requests,

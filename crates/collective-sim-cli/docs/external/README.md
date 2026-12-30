@@ -77,7 +77,9 @@ These commands produce separate reports, never inputs to `compare`:
   of a file the publisher actually rescans.
 - [`filesystem-experiment`](./filesystem-experiment.md) measures the same
   requests from an empty cache, after listing and with all needed objects
-  retained. Pass [`--case sizes`](./filesystem-sizes.md) here or to
+  retained. Use [`--case personal-web`](./filesystem-experiment.md#personal-web)
+  or `personal-web-tiny` for blog edits, photos, music and video on the flat
+  control. Pass [`--case sizes`](./filesystem-sizes.md) here or to
   `filesystem-corpus` to compare inline cutoffs and chunk targets.
   Pass [`--case trees`](./filesystem-trees.md) here or to
   `filesystem-corpus` to compare file indexes over identical data leaves.

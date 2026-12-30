@@ -17,6 +17,7 @@ pub(super) enum Source {
     Directory,
     Text(&'static str, usize),
     Binary(usize),
+    Stream(&'static str, usize),
     Fill(u8, usize),
 }
 
@@ -36,9 +37,13 @@ impl Source {
         match self {
             Self::Directory => Node::Directory,
             Self::Text(text, copies) => Node::file(text.as_bytes().repeat(copies)),
-            Self::Binary(length) => {
+            Self::Binary(length) | Self::Stream(_, length) => {
+                let mut rng = ChaCha20Rng::from_seed_u64(seed);
+                if let Self::Stream(tag, _) = self {
+                    rng = rng.derive_substream(tag);
+                }
                 let mut bytes = vec![0; length];
-                ChaCha20Rng::from_seed_u64(seed).fill_bytes(&mut bytes);
+                rng.fill_bytes(&mut bytes);
                 Node::file(bytes)
             }
             Self::Fill(byte, length) => Node::File(Content::Fill(byte, length)),
@@ -50,6 +55,10 @@ impl Source {
             Self::Directory => Json::string("directory"),
             Self::Text(text, copies) => repeated_text(text, copies),
             Self::Binary(length) => object([("chacha20_bytes", Json::uint(length as u64))]),
+            Self::Stream(tag, length) => object([
+                ("chacha20_bytes", Json::uint(length as u64)),
+                ("substream", Json::string(tag)),
+            ]),
             Self::Fill(byte, length) => object([
                 ("byte", Json::uint(byte.into())),
                 ("copies", Json::uint(length as u64)),

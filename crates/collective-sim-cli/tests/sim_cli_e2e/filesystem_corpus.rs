@@ -140,6 +140,71 @@ fn comparison<'a>(profile: &'a Row, left: &str, right: &str) -> &'a Row {
 }
 
 #[test]
+fn personal_web_reopens_old_citations_and_checks_every_edited_tree() {
+    let report = pinned(
+        &run(&["--case=personal-web-tiny"]),
+        "265d26b70b0ae29f067bf8dd18658272b2e8b73dced346a7de0a144f29f83f80",
+    );
+    let inputs = &report.obj()["workload"];
+    let control = &report.obj()["control"];
+    assert!(control.obj()["history_independent"].as_bool());
+    for input in inputs.obj()["checkpoints"].arr() {
+        let row = input.obj();
+        let id = row["id"].as_str();
+        let fresh = format!("fresh:{id}");
+        let mut histories = vec![fresh.as_str()];
+        if !row["same_as"].is_null() {
+            histories.push(row["same_as"].as_str());
+        }
+        for history in histories {
+            let check = comparison(control.obj(), history, id);
+            assert!(check["root_equal"].as_bool() && check["reachable_bytes_equal"].as_bool());
+        }
+    }
+    for (id, old) in [
+        ("undo-correction", "blog"),
+        ("correct-last", "prepend"),
+        ("undo-rename", "album"),
+    ] {
+        assert_eq!(checkpoint(inputs, id)["same_as"].as_str(), old);
+    }
+    let rename = checkpoint(control, "rename")["delta"].obj();
+    assert!(rename["new_directory_bytes"].as_u64() > 0);
+    assert_eq!(rename["new_object_bytes"], rename["new_directory_bytes"]);
+    let requests = inputs.obj()["requests"].arr();
+    let answer = |id, kind| {
+        &requests
+            .iter()
+            .map(TestJson::obj)
+            .find(|r| r["checkpoint"].as_str() == id && r["operation"].as_str() == kind)
+            .unwrap()["expected"]
+    };
+    assert_ne!(
+        answer("blog", "blog_post"),
+        answer("correction", "blog_post")
+    );
+    assert_eq!(
+        answer("blog", "blog_index"),
+        answer("prepend", "blog_index")
+    );
+    let window = answer("album", "first_listing");
+    assert_eq!(window.obj()["names"].as_u64(), 32);
+    assert_ne!(window, answer("rename", "first_listing"));
+    assert_eq!(window, answer("undo-rename", "first_listing"));
+    assert_eq!(
+        answer("album", "photo_read"),
+        answer("rename", "photo_read")
+    );
+    for (request, id, kind) in [
+        (&requests[requests.len() - 2], "blog", "blog_post"),
+        (requests.last().unwrap(), "album", "photo_read"),
+    ] {
+        assert_eq!(request.obj()["checkpoint"].as_str(), id);
+        assert_eq!(&request.obj()["expected"], answer(id, kind));
+    }
+}
+
+#[test]
 fn history_gate_distinguishes_valid_reads_from_identical_editions() {
     let report = pinned(
         &run(&["--case", "history"]),

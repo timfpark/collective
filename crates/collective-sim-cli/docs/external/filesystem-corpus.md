@@ -14,6 +14,7 @@ not a network run, a layout decision or a [scorecard](./reports.md).
 | `--case` | Public inputs |
 | --- | --- |
 | `quick` (default) | The [seven-object snapshot](./filesystem-read.md), empty and shared files, 4,095/4,096/4,097-byte pages, multipart text and binary data, deep paths, alternate directory histories and catalogs of 255, 256 and 257 names. |
+| `personal-web-tiny`, `personal-web` | [Correct a blog, rename a photo, play a track and seek in a video](./filesystem-experiment.md#personal-web). The larger case also probes both flat limits. |
 | `edits` | One non-repeating 8 MiB scan. Overwrite or insert the same 64 bytes at offset 64, repeat and undo edits, change the middle or end. Read aligned, boundary-crossing and seeded 64 KiB ranges, then reopen the original. |
 | `parts` | 255, 256 and 257 MiB of repeated bytes. The flat writer counts occurrences, not distinct data objects. |
 | `million` | One million names in one directory, including a hit, a miss, the first 32 names, the full listing and a read of the last file. |
@@ -43,7 +44,8 @@ for `catalogs` or `file_manifests` for `manifests`.
 UTF-8 JSON without a trailing newline. Match this fingerprint before
 pairing runs. The default `public-archive-v1` fixes data and request seeds,
 paired seeds 1000 through 1004, publisher and reader budgets (1 GiB and
-64 MiB). `combined`, `catalogs` and `manifests` schedule faults.
+64 MiB). Both personal web cases, `combined`, `catalogs` and `manifests`
+schedule faults.
 Only the [explicit evidence gate](./filesystem-experiment.md#full-and-protected-runs)
 changes the paired seeds or draws new file data and ranges.
 The [paired read experiment](./filesystem-experiment.md)
@@ -56,6 +58,8 @@ The [directory experiment](./directory-experiment.md) reuses `quick` and
    infers parents. A `source` is `"directory"`, UTF-8 `text` or one
    `byte` repeated `copies` times, or `chacha20_bytes` drawn from a fresh
    [`ChaCha20Rng::from_seed_u64(data_seed)`](../../../collective-runtime/src/rng.rs).
+   If `substream` is present, call `derive_substream` with that exact
+   string before drawing bytes. A rename keeps the original bytes.
    `input.catalog: N` generates `item-000000` through index `N - 1`
    (six decimal digits), each holding its index as four little-endian bytes.
 2. `input.from` selects an earlier edition. Apply its `edit` to a copy:

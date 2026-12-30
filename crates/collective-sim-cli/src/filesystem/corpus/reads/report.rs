@@ -11,7 +11,7 @@ use collective_sim::Simulator;
 use collective_transport::DEFAULT_CALL_TIMEOUT;
 
 use super::audit::ColdChecks;
-use super::{Answer, Error, Plan, RETRIES, Run, Sample, run};
+use super::{Answer, CACHE_NAME, Error, PHASES, Plan, RETRIES, Run, Sample, run};
 use crate::experiment::object;
 use crate::filesystem::corpus::{Case, Corpus, PUBLISHER_BUDGET, Report, Workload, sizes};
 use crate::filesystem::{COHORT, Links, PROFILES};
@@ -19,6 +19,11 @@ use crate::json::JsonValue as Json;
 use crate::scorecard::{
     RatioPair, SIMULATOR_VERSION, is_percentile_censored, nanos_to_ms, nearest_rank_u64,
 };
+
+// The personal-web fixture has no model for the time spent reading local bytes.
+fn measured_ns(case: Case, ns: u64) -> Option<u64> {
+    (ns != 0 || !matches!(case, Case::PersonalWeb { .. })).then_some(ns)
+}
 
 fn costs(samples: &[&Sample]) -> Json {
     if samples.is_empty() {
@@ -44,7 +49,10 @@ fn costs(samples: &[&Sample]) -> Json {
     let requests = sum(|s| s.requests.len() as u64);
     let metadata_rx = sum(|s| s.metadata_reply_bytes);
     let mut result = object([
-        ("elapsed_ns", Json::uint(elapsed)),
+        (
+            "elapsed_ns",
+            Json::opt_uint(measured_ns(samples[0].case, elapsed)),
+        ),
         ("useful_bytes", Json::uint(useful)),
         ("remote_useful_bytes", Json::uint(remote)),
         ("useful_bytes_per_second", Json::opt_float(throughput)),
@@ -68,7 +76,7 @@ fn costs(samples: &[&Sample]) -> Json {
     ]);
     if matches!(
         samples[0].case,
-        Case::Sizes | Case::Combined | Case::Catalogs | Case::Manifests
+        Case::Sizes | Case::Combined | Case::Catalogs | Case::Manifests | Case::PersonalWeb { .. }
     ) && let Json::Object(fields) = &mut result
     {
         let metadata_requests = sum(|s| s.metadata_requests);
@@ -77,7 +85,7 @@ fn costs(samples: &[&Sample]) -> Json {
         let body = sum(|s| s.remote_body_bytes);
         if matches!(
             samples[0].case,
-            Case::Combined | Case::Catalogs | Case::Manifests
+            Case::Combined | Case::Catalogs | Case::Manifests | Case::PersonalWeb { .. }
         ) {
             let directory = sum(|s| s.directory_requests);
             fields.insert("directory_requests".into(), Json::uint(directory));
@@ -99,6 +107,23 @@ fn costs(samples: &[&Sample]) -> Json {
                 (
                     "peak_cache_bytes".into(),
                     Json::opt_uint(samples.iter().map(|s| s.cache_bytes).max()),
+                ),
+            ]);
+        }
+        if matches!(samples[0].case, Case::PersonalWeb { .. }) {
+            // A corrupt payload completed a round trip, not a successful fetch.
+            fields.extend([
+                (
+                    "failed_object_requests".into(),
+                    Json::uint(requests - sum(|s| s.round_trips) + sum(|s| s.corrupt_rejections)),
+                ),
+                (
+                    "incomplete_verifications".into(),
+                    Json::uint(sum(|s| u64::from(s.failure.is_some()))),
+                ),
+                (
+                    "timed_successes".into(),
+                    Json::uint(sum(|s| u64::from(s.failure.is_none() && s.elapsed_ns != 0))),
                 ),
             ]);
         }
@@ -131,6 +156,7 @@ fn costs(samples: &[&Sample]) -> Json {
 struct Group<'a> {
     scheduled: u64,
     samples: Vec<&'a Sample>,
+    verified: u64,
     latencies: Vec<u64>,
 }
 
@@ -140,7 +166,8 @@ impl<'a> Group<'a> {
         if let Some(s) = sample {
             self.samples.push(s);
             if s.failure.is_none() {
-                self.latencies.push(s.elapsed_ns);
+                self.verified += 1;
+                self.latencies.extend(measured_ns(s.case, s.elapsed_ns));
             }
         }
     }
@@ -148,13 +175,13 @@ impl<'a> Group<'a> {
     fn percentile(&self, p: u8) -> (Option<u64>, bool) {
         (
             nearest_rank_u64(&self.latencies, p),
-            is_percentile_censored(self.latencies.len() as u64, self.samples.len() as u64, p),
+            is_percentile_censored(self.verified, self.samples.len() as u64, p),
         )
     }
 
     fn json(&self, phase: &str, operation: &str) -> Json {
         let eligible = self.samples.len() as u64;
-        let verified = self.latencies.len() as u64;
+        let verified = self.verified;
         let (p50, c50) = self.percentile(50);
         let (p95, c95) = self.percentile(95);
         object([
@@ -191,12 +218,10 @@ fn observation(sample: &Sample) -> Json {
     let cids = |ids: &[collective_object::Cid]| {
         Json::Array(ids.iter().map(|id| Json::string(id.to_text())).collect())
     };
+    let latency = |ns| measured_ns(sample.case, ns).filter(|_| sample.failure.is_none());
     let mut result = object([
         ("start_ns", Json::uint(sample.start_ns)),
-        (
-            "latency_ns",
-            Json::opt_uint(sample.failure.is_none().then_some(sample.elapsed_ns)),
-        ),
+        ("latency_ns", Json::opt_uint(latency(sample.elapsed_ns))),
         (
             "failure",
             sample.failure.as_ref().map_or(Json::Null, Json::string),
@@ -205,6 +230,14 @@ fn observation(sample: &Sample) -> Json {
         ("requested_cids", cids(&sample.requests)),
         ("costs", costs(&[sample])),
     ]);
+    if matches!(sample.case, Case::PersonalWeb { .. })
+        && let Json::Object(fields) = &mut result
+    {
+        fields.insert(
+            "first_window_ns".into(),
+            Json::opt_uint(sample.first_window_ns.and_then(latency)),
+        );
+    }
     if sample.case == Case::Catalogs
         && let Json::Object(fields) = &mut result
     {
@@ -228,19 +261,14 @@ fn run_json<'a>(plan: &Plan, seed: u64, run: &'a Run, totals: &mut Groups<'a>) -
     let mut operations = Vec::new();
     for (index, visit) in run.visits.iter().enumerate() {
         let listing = plan.targets[index].parent_listing;
-        for (phase, cache, input, sample) in [
-            ("one_shot", "empty", index, &visit.one_shot),
-            ("cold_list", "empty", listing, &visit.cold_list),
-            (
-                "after_listing",
-                "metadata_warm",
-                index,
-                &visit.after_listing,
-            ),
-            ("repeat", "retained", index, &visit.repeat),
-        ] {
+        for ((phase, cache), (input, sample)) in PHASES.into_iter().zip([
+            (index, &visit.one_shot),
+            (listing, &visit.cold_list),
+            (index, &visit.after_listing),
+            (index, &visit.repeat),
+        ]) {
             let target = &plan.targets[input];
-            let kind = target.request.kind();
+            let kind = target.case.operation(&target.request);
             let outcome = match sample {
                 None if target.access.is_none() => "unsupported",
                 None => "prerequisite_failed",
@@ -296,12 +324,13 @@ pub(super) fn profile(
     for ((phase, kind), group) in &groups {
         let latency = |p| match group.percentile(p) {
             (Some(ns), c) => format!("{:.3}{}", nanos_to_ms(ns), if c { "*" } else { "" }),
-            (None, _) => "n/a*".into(),
+            (None, true) => "n/a*".into(),
+            (None, false) => "unmeasured".into(),
         };
         writeln!(
             text,
             "{name} {phase} {kind} {}/{} {} {}",
-            group.latencies.len(),
+            group.verified,
             group.samples.len(),
             latency(50),
             latency(95)
@@ -422,13 +451,38 @@ pub(in crate::filesystem::corpus) fn measure(
         results.push(("layouts", Json::Array(layouts)));
     } else {
         let control = controls.pop().ok_or("missing flat control")?;
-        let profiles = paired(
-            Plan::new(case, requests, control.graphs)?,
-            seeds,
-            links,
-            &mut text,
-            None,
-        )?;
+        if matches!(case, Case::PersonalWeb { .. }) {
+            text.push_str(&control.report.summary);
+            writeln!(
+                text,
+                "Virtual network time only; local costs are unmeasured."
+            )?;
+            results.push((
+                "unmeasured",
+                Json::Array(
+                    [
+                        "cpu",
+                        "disk_io",
+                        "media_decoding",
+                        "edit_time",
+                        "edit_transfer",
+                    ]
+                    .map(Json::string)
+                    .into(),
+                ),
+            ));
+        }
+        let profiles = if passed {
+            paired(
+                Plan::new(case, requests, control.graphs)?,
+                seeds,
+                links,
+                &mut text,
+                None,
+            )?
+        } else {
+            Json::Null
+        };
         results.extend([("control", control.report.json), ("profiles", profiles)]);
     }
     let common = [
@@ -439,7 +493,7 @@ pub(in crate::filesystem::corpus) fn measure(
         ("workload", inputs),
         ("cohort", Json::string(COHORT)),
         ("providers", Json::uint(1)),
-        ("cache_policy", Json::string("opportunistic_durable")),
+        ("cache_policy", Json::string(CACHE_NAME)),
         ("max_retries_per_peer", Json::uint(RETRIES.into())),
         ("request_timeout_ns", Json::uint(DEFAULT_CALL_TIMEOUT.0)),
         (

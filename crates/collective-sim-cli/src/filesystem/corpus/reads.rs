@@ -27,8 +27,15 @@ use audit::Access;
 pub(crate) use report::execute;
 pub(super) use report::measure;
 
-const RETRIES: u32 = 1;
+pub(super) const RETRIES: u32 = 1;
 const CACHE: CachePolicy = CachePolicy::OpportunisticDurable;
+pub(super) const CACHE_NAME: &str = "opportunistic_durable";
+pub(super) const PHASES: [(&str, &str); 4] = [
+    ("one_shot", "empty"),
+    ("cold_list", "empty"),
+    ("after_listing", "metadata_warm"),
+    ("repeat", "retained"),
+];
 
 struct Target {
     case: Case,
@@ -109,6 +116,7 @@ struct Sample {
     case: Case,
     start_ns: u64,
     elapsed_ns: u64,
+    first_window_ns: Option<u64>,
     failure: Option<String>,
     lookups: Vec<Cid>,
     requests: Vec<Cid>,

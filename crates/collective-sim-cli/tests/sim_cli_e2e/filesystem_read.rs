@@ -316,6 +316,7 @@ fn filesystem_read_does_not_accept_other_suites_or_seeds() {
     }
     for flag in [
         "--case=parts",
+        "--case=personal-web",
         "--case=sizes",
         "--case=catalogs",
         "--layout=unknown",
@@ -797,6 +798,142 @@ fn filesystem_experiment_pairs_every_request_and_preserves_the_town_browse() {
             }
             assert_eq!(sample["costs"].obj()["request_bytes"], prior["tx_bytes"]);
             assert_eq!(sample["costs"].obj()["reply_bytes"], prior["rx_bytes"]);
+        }
+    }
+}
+
+#[test]
+fn personal_web_charges_partial_reads_and_retries_but_not_retained_traffic() {
+    let text = run_report(
+        "filesystem-experiment",
+        &["--case=personal-web-tiny", "--seeds=1000"],
+    );
+    let report = TestJson::parse_and_assert_canonical_key_order(&text);
+    let inputs = report.obj()["workload"].obj();
+    let schedule = inputs["access_schedule"].obj()["phases"].arr();
+    for name in ["direct", "tor"] {
+        let run = report.obj()["profiles"].obj()[name].obj()["runs"].arr()[0].obj();
+        let visits = run["operations"].arr().as_chunks::<4>().0;
+        assert_eq!(visits.len(), inputs["requests"].arr().len());
+        let mut failures = Vec::new();
+        let mut boundary_wire = 0;
+        let mut scattered = BTreeSet::new();
+        for (request, visit) in inputs["requests"].arr().iter().zip(visits) {
+            for (phase, row) in schedule.iter().zip(visit) {
+                assert_eq!(phase.obj()["phase"], row.obj()["phase"]);
+                assert_eq!(phase.obj()["cache_state"], row.obj()["cache_state"]);
+            }
+            assert!(visit[1..].iter().all(|r| r.obj()["verified"].as_bool()));
+            let repeat = visit[3].obj()["observation"].obj();
+            assert!(repeat["requested_cids"].arr().is_empty());
+            assert!(repeat["latency_ns"].is_null());
+            assert_eq!(repeat["costs"].obj()["wire_bytes"].as_u64(), 0);
+            assert!(repeat["costs"].obj()["useful_bytes_per_second"].is_null());
+
+            let cold = visit[0].obj();
+            let sample = cold["observation"].obj();
+            let costs = sample["costs"].obj();
+            let outcome = cold["outcome"].as_str();
+            assert_eq!(cold["operation"], request.obj()["operation"]);
+            if !cold["verified"].as_bool() {
+                failures.push(outcome);
+                assert!(sample["latency_ns"].is_null());
+                assert_eq!(costs["useful_bytes"].as_u64(), 0);
+                assert_eq!(costs["incomplete_verifications"].as_u64(), 1);
+                assert_eq!(costs["failed_object_requests"].as_u64(), 1);
+                assert!(costs["wire_bytes"].as_u64() > 0 && costs["elapsed_ns"].as_u64() > 0);
+            }
+            match cold["operation"].as_str() {
+                "lookup_miss" => assert_eq!(outcome, "proven_miss"),
+                "music_playback" => {
+                    assert!(sample["first_window_ns"].as_u64() < sample["latency_ns"].as_u64());
+                    assert_eq!(costs["useful_bytes"].as_u64(), (1 << 20) + 17);
+                    assert_eq!(costs["data_requests"].as_u64(), 2);
+                    assert!(costs["useful_bytes_per_second"].as_f64() > 0.0);
+                }
+                "video_scattered" => {
+                    let op = request.obj()["op"].obj();
+                    let start = op["start"].as_u64();
+                    assert_eq!(op["end"].as_u64() - start, 65536);
+                    assert!(scattered.insert(start / (512 * 1024)));
+                    assert_eq!(costs["useful_bytes"].as_u64(), 65536);
+                    assert_eq!(costs["data_requests"].as_u64(), 1);
+                }
+                "video_boundary" => {
+                    boundary_wire += costs["wire_bytes"].as_u64();
+                    assert_eq!(
+                        costs["data_requests"].as_u64() - costs["retries"].as_u64(),
+                        2
+                    );
+                    if outcome == "corrupt_rejected" {
+                        assert_eq!(costs["leaf_payload_bytes"].as_u64(), 1 << 20);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(scattered.len(), 4);
+        assert_eq!(failures, ["unavailable", "unavailable", "corrupt_rejected"]);
+        let boundary = run["summary"]
+            .arr()
+            .iter()
+            .map(TestJson::obj)
+            .find(|row| {
+                row["phase"].as_str() == "one_shot" && row["operation"].as_str() == "video_boundary"
+            })
+            .unwrap();
+        let totals = boundary["costs"].obj();
+        assert_eq!(totals["retries"].as_u64(), 1);
+        assert_eq!(totals["failed_object_requests"].as_u64(), 2);
+        assert_eq!(totals["wire_bytes"].as_u64(), boundary_wire);
+        assert_eq!(
+            totals["wire_bytes_per_useful_byte"].as_f64(),
+            boundary_wire as f64 / 131072.0
+        );
+    }
+}
+
+#[test]
+#[ignore = "opt-in personal web: wide album, multimedia and both flat bounds"]
+fn personal_web_keeps_oversized_inputs_out_of_the_timing_samples() {
+    let text = run_report(
+        "filesystem-experiment",
+        &["--case=personal-web", "--seeds=1000"],
+    );
+    let report = TestJson::parse_and_assert_canonical_key_order(&text);
+    let rows = report.obj()["control"].obj()["checkpoints"].arr();
+    let requests = report.obj()["workload"].obj()["requests"].arr();
+    for (id, limit) in [
+        ("album-257", "directory_entries"),
+        ("video-overflow", "file_parts"),
+    ] {
+        let row = rows
+            .iter()
+            .map(TestJson::obj)
+            .find(|r| r["id"].as_str() == id)
+            .unwrap();
+        assert_eq!(row["limit"].as_str(), limit);
+        assert_eq!(row["required"].as_u64(), 257);
+        assert_eq!(row["maximum"].as_u64(), 256);
+        assert!(!row.contains_key("root_cid"));
+        for name in ["direct", "tor"] {
+            let run = report.obj()["profiles"].obj()[name].obj()["runs"].arr()[0].obj();
+            let unsupported: Vec<_> = run["operations"]
+                .arr()
+                .iter()
+                .map(TestJson::obj)
+                .filter(|o| {
+                    requests[o["target_index"].as_u64() as usize].obj()["checkpoint"].as_str() == id
+                })
+                .collect();
+            assert!(!unsupported.is_empty());
+            assert!(
+                unsupported
+                    .iter()
+                    .all(|o| o["outcome"].as_str() == "unsupported"
+                        && !o["eligible"].as_bool()
+                        && o["observation"].is_null())
+            );
         }
     }
 }

@@ -217,6 +217,7 @@ pub(super) async fn evaluate(case: Case, profile: Profile, w: &Workload) -> Resu
     let mut gate = Gate::default();
     let mut checkpoints = Vec::new();
     let label = match case {
+        Case::PersonalWeb { .. } => "personal web",
         Case::Manifests => "file manifest",
         Case::Catalogs => "directory layout",
         _ => "composition",
