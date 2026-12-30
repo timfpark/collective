@@ -1,12 +1,15 @@
-//! Private, single-owner SQLite object operations, not a LocalStore. A put
-//! commits one immutable page and its checkpoint together, never a pin,
-//! edition, history entry or acknowledgement of a durable save.
+//! Private, single-owner account store. Stage changes in memory until one
+//! SQLite transaction selects the next inventory. This is not yet a public
+//! LocalStore or an interrupted-save recovery barrier.
 
+mod batch;
+mod capacity;
 mod database;
 mod index;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use std::collections::BTreeSet;
 use std::fs::{File, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::FileExt;
@@ -14,17 +17,18 @@ use std::sync::Arc;
 
 use collective_object::{Cid, FormatPolicy, ObjectBounds, verify_and_decode_envelope};
 use collective_storage::{
-    CheckpointId, LocalStoreError, ProtectionError, RecordKey, SealedInventory, StoreIdentity,
-    StoreKeyProvider, StoreProtection, StoreRecord,
+    CheckpointId, LocalStoreError, MetadataNamespace, ProtectionError, RecordKey, SealedInventory,
+    StorageUsage, StoreIdentity, StoreKeyProvider, StoreProtection, validate_delete_allowed,
 };
-use rusqlite::TransactionBehavior;
 use zeroize::Zeroize;
 
 use crate::keys::VERSION;
 use crate::protection::PROOF_LEN;
 use crate::{PrivateDirectory, Result};
-use database::{Database, read, sql_error};
-use index::Index;
+pub(crate) use capacity::Limits;
+use capacity::PendingPages;
+use database::{Database, read};
+use index::{Index, Value};
 
 const STORE: &str = "store";
 const HEAD: &str = "head";
@@ -42,8 +46,11 @@ fn corrupt() -> LocalStoreError {
     LocalStoreError::CorruptLocalData("invalid account inventory".into())
 }
 
-fn io_error(_: io::Error) -> LocalStoreError {
-    LocalStoreError::Io("cannot access private account storage".into())
+fn io_error(error: io::Error) -> LocalStoreError {
+    match error.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => capacity::full(1),
+        _ => LocalStoreError::Io("cannot access private account storage".into()),
+    }
 }
 
 fn sync(file: &File) -> Result<()> {
@@ -64,6 +71,11 @@ fn verify_object(cid: &Cid, raw: &[u8]) -> Result<()> {
     .map_err(|_| LocalStoreError::CorruptLocalData("invalid durable object".into()))?;
     envelope.into_parts().2.zeroize();
     Ok(())
+}
+
+fn check_cid(cid: &Cid) -> Result<()> {
+    cid.check_verifiable(FormatPolicy::DurableOnly)
+        .map_err(|_| LocalStoreError::CorruptLocalData("unsupported durable CID".into()))
 }
 
 fn lock(account: &PrivateDirectory) -> Result<File> {
@@ -122,8 +134,11 @@ struct Session {
     head: File,
     header: Header,
     lease: Box<dyn StoreProtection>,
-    index: Index,
+    flushed: Index,
     root: Arc<[u8]>,
+    live: Index,
+    staged: SealedInventory,
+    reserved: PendingPages,
     // Release ownership after the connection and provider lease.
     _owner: File,
 }
@@ -133,6 +148,7 @@ impl ObjectStore {
     pub(crate) fn create_confirmed(
         account: &PrivateDirectory,
         provider: &impl Custody,
+        limits: Limits,
     ) -> Result<Self> {
         let owner = lock(account)?;
         match account.open_dir(STORE) {
@@ -141,6 +157,8 @@ impl ObjectStore {
             Err(e) => return Err(io_error(e)),
         }
         provider.verify_uninitialized()?;
+        // Schema, incremental-vacuum pointer map and the empty kv tree.
+        capacity::reserve(account, limits.disk, 3, true)?;
         let lease = provider.provision(None)?;
         let identity = lease.identity();
         let proof = lease.seal_checkpoint(
@@ -155,7 +173,7 @@ impl ObjectStore {
         header[4..20].copy_from_slice(&identity.store);
         header[20..SELECTORS].copy_from_slice(&identity.generation);
         header[SELECTORS..].copy_from_slice(&proof);
-        let root = Index::default().seal(lease.as_ref())?;
+        let root = Index::empty(limits).seal(lease.as_ref())?;
         let dir = account.create_dir(STORE).map_err(io_error)?;
         let db = Database::open(dir.clone(), Some(&root))?;
         db.conn
@@ -191,8 +209,11 @@ impl ObjectStore {
         let lease = unlock(provider, &header)?;
         let db = Database::open(dir, None)?;
         let root = read(&db.conn, &[])?.ok_or_else(corrupt)?;
-        let index = Index::open(lease.as_ref(), &root)?;
-        index.check_membership(&db.conn, lease.as_ref())?;
+        let index = Index::open(&db.conn, lease.as_ref(), &root)?;
+        index
+            .limits
+            .disk
+            .check_total(capacity::allocated(&db.files.dir)?)?;
         let head = match selection {
             Selection::Existing(head) => head,
             Selection::New(expected) => {
@@ -213,7 +234,10 @@ impl ObjectStore {
             head,
             header,
             lease,
-            index,
+            live: index.clone(),
+            staged: SealedInventory::new(),
+            reserved: PendingPages::default(),
+            flushed: index,
             root,
             _owner: owner,
         };
@@ -226,22 +250,154 @@ impl ObjectStore {
     fn access<T>(&mut self, action: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
         let mut session = self.0.take().ok_or(ProtectionError::Locked)?;
         session.check()?;
-        let result = action(&mut session)?;
+        let result = action(&mut session);
+        if let Err(error) = &result
+            && !error.is_capacity_exceeded()
+            && !error.is_pinned()
+        {
+            return result;
+        }
         session.lease.recheck()?;
         self.0 = Some(session);
-        Ok(result)
+        result
     }
 
-    pub(crate) fn get(&mut self, cid: &Cid) -> Result<Arc<[u8]>> {
-        cid.check_verifiable(FormatPolicy::DurableOnly)
-            .map_err(|_| LocalStoreError::CorruptLocalData("unsupported durable CID".into()))?;
-        self.access(|s| s.index.get(&s.db.conn, s.lease.as_ref(), cid))?
+    pub(crate) fn get_object(&mut self, cid: &Cid) -> Result<Arc<[u8]>> {
+        check_cid(cid)?;
+        self.access(|s| s.get(&RecordKey::Object(cid.clone())))?
+            .map(Value::into_bytes)
             .ok_or(LocalStoreError::UnavailableLocally)
     }
 
-    pub(crate) fn put(&mut self, cid: &Cid, bytes: Arc<[u8]>) -> Result<()> {
+    pub(crate) fn contains_object(&mut self, cid: &Cid) -> Result<bool> {
+        check_cid(cid)?;
+        self.access(|s| Ok(s.get(&RecordKey::Object(cid.clone()))?.is_some()))
+    }
+
+    pub(crate) fn is_object_durable(&mut self, cid: &Cid) -> Result<bool> {
+        check_cid(cid)?;
+        self.access(|s| s.durable(&RecordKey::Object(cid.clone())))
+    }
+
+    pub(crate) fn object_size(&mut self, cid: &Cid) -> Result<u64> {
+        check_cid(cid)?;
+        self.access(|s| s.size(&RecordKey::Object(cid.clone())))?
+            .ok_or(LocalStoreError::UnavailableLocally)
+    }
+
+    pub(crate) fn put_object(&mut self, cid: &Cid, bytes: Arc<[u8]>) -> Result<()> {
         verify_object(cid, &bytes)?;
-        self.access(|s| s.insert(cid, bytes))
+        self.access(|s| s.stage(RecordKey::Object(cid.clone()), Some(bytes)))
+    }
+
+    pub(crate) fn delete_object(&mut self, cid: &Cid) -> Result<()> {
+        check_cid(cid)?;
+        self.access(|s| {
+            validate_delete_allowed(cid, &s.pins()?)?;
+            s.stage(RecordKey::Object(cid.clone()), None)
+        })
+    }
+
+    pub(crate) fn list_object_cids(&mut self) -> Result<Vec<Cid>> {
+        self.access(|s| {
+            s.verify_rows()?;
+            let mut cids: Vec<_> = s
+                .live
+                .pages
+                .values()
+                .filter_map(|page| match &page.key {
+                    RecordKey::Object(cid) => Some(cid.clone()),
+                    _ => None,
+                })
+                .collect();
+            cids.sort_unstable();
+            Ok(cids)
+        })
+    }
+
+    pub(crate) fn get_metadata(
+        &mut self,
+        ns: &MetadataNamespace,
+        key: &[u8],
+    ) -> Result<Option<Arc<[u8]>>> {
+        Ok(self
+            .access(|s| s.get(&RecordKey::Metadata(ns.clone(), key.into())))?
+            .map(Value::into_bytes))
+    }
+
+    pub(crate) fn is_metadata_durable(
+        &mut self,
+        ns: &MetadataNamespace,
+        key: &[u8],
+    ) -> Result<bool> {
+        self.access(|s| s.durable(&RecordKey::Metadata(ns.clone(), key.into())))
+    }
+
+    pub(crate) fn metadata_size(
+        &mut self,
+        ns: &MetadataNamespace,
+        key: &[u8],
+    ) -> Result<Option<u64>> {
+        self.access(|s| s.size(&RecordKey::Metadata(ns.clone(), key.into())))
+    }
+
+    pub(crate) fn put_metadata(
+        &mut self,
+        ns: &MetadataNamespace,
+        key: &[u8],
+        value: Arc<[u8]>,
+    ) -> Result<()> {
+        self.access(|s| s.stage(RecordKey::Metadata(ns.clone(), key.into()), Some(value)))
+    }
+
+    pub(crate) fn delete_metadata(&mut self, ns: &MetadataNamespace, key: &[u8]) -> Result<()> {
+        self.access(|s| s.stage(RecordKey::Metadata(ns.clone(), key.into()), None))
+    }
+
+    pub(crate) fn list_metadata_keys(&mut self, ns: &MetadataNamespace) -> Result<Vec<Arc<[u8]>>> {
+        self.access(|s| {
+            s.verify_rows()?;
+            let mut keys: Vec<Arc<[u8]>> = s
+                .live
+                .pages
+                .values()
+                .filter_map(|page| match &page.key {
+                    RecordKey::Metadata(namespace, key) if namespace == ns => {
+                        Some(Arc::from(key.as_ref()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            keys.sort_unstable();
+            Ok(keys)
+        })
+    }
+
+    pub(crate) fn pin_object(&mut self, cid: &Cid) -> Result<()> {
+        check_cid(cid)?;
+        self.access(|s| s.stage(RecordKey::Pin(cid.clone()), Some(Arc::from([]))))
+    }
+
+    pub(crate) fn unpin_object(&mut self, cid: &Cid) -> Result<()> {
+        check_cid(cid)?;
+        self.access(|s| s.stage(RecordKey::Pin(cid.clone()), None))
+    }
+
+    pub(crate) fn is_pinned(&mut self, cid: &Cid) -> Result<bool> {
+        check_cid(cid)?;
+        self.access(|s| Ok(s.get(&RecordKey::Pin(cid.clone()))?.is_some()))
+    }
+
+    pub(crate) fn pinned_cids(&mut self) -> Result<BTreeSet<Cid>> {
+        self.access(Session::pins)
+    }
+
+    pub(crate) fn storage_usage(&mut self) -> Result<StorageUsage> {
+        self.access(Session::usage)
+    }
+
+    pub(crate) fn flush(&mut self) -> Result<()> {
+        self.access(Session::flush)
     }
 }
 
@@ -258,7 +414,7 @@ impl Session {
         if read(&self.db.conn, &[])?.as_ref() != Some(&self.root) {
             return Err(corrupt());
         }
-        Ok(())
+        self.flushed.check_count(&self.db.conn)
     }
 
     fn check_head(&self) -> Result<()> {
@@ -270,53 +426,6 @@ impl Session {
         if read_header(&self.head)? != self.header {
             return Err(ProtectionError::CannotVerifyStore.into());
         }
-        Ok(())
-    }
-
-    fn insert(&mut self, cid: &Cid, value: Arc<[u8]>) -> Result<()> {
-        let lease = self.lease.as_ref();
-        if let Some(mut prior) = self.index.get(&self.db.conn, lease, cid)? {
-            let same = prior == value;
-            if let Some(scratch) = Arc::get_mut(&mut prior) {
-                scratch.zeroize();
-            }
-            if !same {
-                return Err(corrupt());
-            }
-            return Ok(());
-        }
-        self.index.check_membership(&self.db.conn, lease)?;
-        let record = StoreRecord {
-            key: RecordKey::Object(cid.clone()),
-            value,
-        };
-        let (token, row) = self.index.insert(lease, record)?;
-        let next = self.index.seal(lease)?;
-        self.check_head()?;
-        self.db.check()?;
-        let tx = self
-            .db
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql_error)?;
-        if tx
-            .execute("INSERT INTO kv VALUES(?1,?2)", [&token.0[..], row.as_ref()])
-            .map_err(sql_error)?
-            != 1
-            || tx
-                .execute(
-                    "UPDATE kv SET v=?1 WHERE k=x'' AND v=?2",
-                    [next.as_ref(), self.root.as_ref()],
-                )
-                .map_err(sql_error)?
-                != 1
-        {
-            return Err(corrupt());
-        }
-        lease.recheck()?;
-        self.db.files.check(&tx)?;
-        tx.commit().map_err(|_| LocalStoreError::OutcomeUnknown)?;
-        self.root = next;
         Ok(())
     }
 }

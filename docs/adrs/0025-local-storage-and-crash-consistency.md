@@ -2,7 +2,7 @@
 title: Local storage, crash consistency and the engine test
 description: What a local save must survive and how to compare three embedded stores before choosing one.
 author: Collective contributors
-ms.date: 2026-12-27
+ms.date: 2026-12-29
 ms.topic: reference
 keywords:
   - adr
@@ -38,7 +38,12 @@ loopback addresses only. Reject private and Tor-only inputs before dialing.
 
 Status: Accepted; amended 2026-12-29 by
 [ADR 0030](./0030-provisional-macos-storage-trial-and-no-winner-stop.md)
-and [ADR 0031](./0031-select-sqlite-wal-for-local-storage.md)
+and [ADR 0031](./0031-select-sqlite-wal-for-local-storage.md);
+amended 2026-12-29 by [ADR 0033](./0033-public-releases-and-local-history.md)
+
+*Under ADR 0033, publishing a selected edition consumes only the pending
+release, not the folder's pending tip or saved base. The same recovery
+and flush requirements apply.*
 
 ## What must survive?
 

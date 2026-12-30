@@ -60,7 +60,7 @@ impl std::error::Error for ProtectionError {}
 /// invariant (`pinned_eviction_count == 0`), enforced directly by
 /// [`Self::Pinned`] when a caller attempts to delete a pinned CID without
 /// unpinning it first.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum LocalStoreError {
     /// Object is not stored on this host.
     ///
@@ -92,10 +92,36 @@ pub enum LocalStoreError {
     OutcomeUnknown,
     /// Caller attempted to delete or evict a locally pinned object without
     /// unpinning it first (enforces ADR 0008's `pinned_eviction_count == 0`
-    /// invariant).
+    /// invariant). The CID is for the caller, not diagnostics.
     Pinned(Cid),
     /// Underlying filesystem or local database I/O failure (ADR 0006).
     Io(String),
+}
+
+impl fmt::Debug for LocalStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnavailableLocally => f.write_str("UnavailableLocally"),
+            Self::CapacityExceeded {
+                requested_bytes,
+                available_bytes,
+                budget_bytes,
+            } => f
+                .debug_struct("CapacityExceeded")
+                .field("requested_bytes", requested_bytes)
+                .field("available_bytes", available_bytes)
+                .field("budget_bytes", budget_bytes)
+                .finish(),
+            Self::CorruptLocalData(detail) => {
+                f.debug_tuple("CorruptLocalData").field(detail).finish()
+            }
+            Self::Protection(error) => f.debug_tuple("Protection").field(error).finish(),
+            Self::Busy => f.write_str("Busy"),
+            Self::OutcomeUnknown => f.write_str("OutcomeUnknown"),
+            Self::Pinned(_) => f.write_str("Pinned(<redacted>)"),
+            Self::Io(detail) => f.debug_tuple("Io").field(detail).finish(),
+        }
+    }
 }
 
 impl LocalStoreError {
@@ -151,9 +177,7 @@ impl fmt::Display for LocalStoreError {
             Self::OutcomeUnknown => f.write_str(
                 "Outcome unknown. Reopen and verify the recorded outcome before retrying.",
             ),
-            Self::Pinned(cid) => {
-                write!(f, "cannot delete or evict pinned object {cid}")
-            }
+            Self::Pinned(_) => f.write_str("cannot delete or evict a pinned object"),
             Self::Io(detail) => write!(f, "local storage I/O error: {detail}"),
         }
     }

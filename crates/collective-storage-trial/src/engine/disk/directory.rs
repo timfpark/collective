@@ -21,8 +21,6 @@ const DB: &str = "data";
 const LOCK: &str = "lock";
 const SIDECARS: [&str; 3] = ["data-wal", "data-shm", "data-journal"];
 
-/// Closing the lock descriptor alone leaves its `flock` held if a concurrent
-/// child spawn inherited a pre-exec copy of the open file description.
 struct Lock(File);
 
 impl Drop for Lock {
@@ -39,6 +37,8 @@ pub(super) struct Directory {
     pub probe: Probe,
     objects: u64,
     staging: u64,
+    // Explicitly unlock on drop after db/root handles close so a concurrent
+    // fork that briefly inherited this descriptor cannot keep the lock held.
     lock: Lock,
 }
 
@@ -62,12 +62,12 @@ impl Directory {
                 private.open_file(name)
             }
         };
-        let lock = open(LOCK)?;
-        lock.try_lock().map_err(|error| match error {
+        let file = open(LOCK)?;
+        file.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => Failure::Busy,
             TryLockError::Error(_) => Failure::Io,
         })?;
-        let lock = Lock(lock);
+        let lock = Lock(file);
         private.recheck_file(LOCK, &lock.0)?;
         let db = open(DB)?;
         let directory = Self {
@@ -82,6 +82,11 @@ impl Directory {
         };
         directory.check()?;
         Ok(directory)
+    }
+
+    #[cfg(test)]
+    pub(super) fn duplicate_lock(&self) -> File {
+        self.lock.0.try_clone().unwrap()
     }
 
     pub fn check(&self) -> Result<()> {
@@ -129,11 +134,6 @@ impl Directory {
         let mut blocks = self.root.metadata()?.blocks();
         add(&mut blocks, self.lock.0.metadata()?.blocks())?;
         Ok(blocks)
-    }
-
-    #[cfg(test)]
-    pub fn clone_lock(&self) -> io::Result<File> {
-        self.lock.0.try_clone()
     }
 
     pub fn blocks(&self) -> Result<DiskBlocks> {

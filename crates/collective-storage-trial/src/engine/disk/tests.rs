@@ -131,8 +131,10 @@ fn open_requires_exclusive_private_ownership_and_discards_unpublished_work() {
             engine.reopen().unwrap();
             assert!(engine.get(&digest(b"staged")).unwrap().is_none());
             assert!(Directory::open(path, false).is_err());
+            let inherited = engine.session().unwrap().dir.duplicate_lock();
             drop(engine);
             assert!(Directory::open(path, false).is_ok());
+            drop(inherited);
         });
     }
 }
@@ -285,7 +287,7 @@ fn directory_stage_and_sync_each_record_one_sync_barrier() {
 fn directory_drop_unlocks_even_while_a_cloned_descriptor_survives() {
     fixture(|path| {
         let dir = Directory::open(path, true).unwrap();
-        let inherited = dir.clone_lock().unwrap();
+        let inherited = dir.duplicate_lock();
         assert_eq!(Directory::open(path, false).err(), Some(Failure::Busy));
         drop(dir);
         let reopened = Directory::open(path, false);

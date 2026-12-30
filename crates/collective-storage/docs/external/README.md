@@ -11,7 +11,8 @@ module links to Rust `//!` and `///` comments for exact contracts and errors.
   Check individual entries with `is_object_durable` or `is_metadata_durable`.
 - [`error`](../../src/error.rs): `LocalStoreError::UnavailableLocally` means
   this host lacks the object, not that the collection does. Handle corruption,
-  capacity, pin protection, and I/O failures separately.
+  capacity, pin protection, and I/O failures separately. `Pinned` retains the
+  CID for callers but omits it from diagnostic output.
 - [`metadata`](../../src/metadata.rs): Use `MetadataNamespace` to isolate
   mutable records such as drafts, collection heads, and history pins from
   immutable edition objects. `list_metadata_keys` lists one namespace at a time.
