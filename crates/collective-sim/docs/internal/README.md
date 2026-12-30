@@ -20,7 +20,9 @@
 [`HostState`](../../src/host.rs) with the executor and network. In
 [`SimLocalStore`](../../src/store.rs), `flush_sync` copies the volatile
 `live` snapshot to `durable`. `crash_recover` restores objects, metadata,
-and pins together from `durable`.
+and pins together from `durable`. The per-host storage policy stays fixed
+across boots. Check bytes under that same profile during corruption
+injection, reads, writes and durability probes; never retry as a draft.
 
 - **Graceful stop:** Shut down the task group, disconnect the host, then
   flush. A failed flush still leaves the host `Stopped` and rolls back

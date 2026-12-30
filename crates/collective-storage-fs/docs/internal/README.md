@@ -53,6 +53,20 @@
   independent scanner review](../../../../docs/adrs/0031-select-sqlite-wal-for-local-storage.md)
   remain release gates.
 
+## Parity instrumentation
+
+- [Barrier hooks](../../src/objects/cuts.rs) compile only in tests or
+  with `parity-harness`. Record synchronously on the polling thread
+  before returning an error or exiting. Only the caller can observe an
+  acknowledgement.
+- [Disposable provider](../../src/objects/parity_harness.rs): Substitute
+  one guarded item and scripted access, never `SodiumProtection`. Expose
+  fingerprints, not keys, to the scanner. The [offline checks](../../src/objects/parity_harness/offline.rs)
+  lock and verify a closed fixture before damaging individual rows.
+  Keep engine details here and the oracle in `collective-parity`.
+- [Workspace policy](../../../../tools/check-workspace-deps) permits
+  only that binary's direct dev-dependency to request the feature.
+
 ## Protection primitives
 
 - [Linux provider](../../src/secret_service/mod.rs): [Check](../../src/secret_service/login.rs)

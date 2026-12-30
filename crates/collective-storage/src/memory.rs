@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use collective_object::Cid;
+use collective_object::{Cid, FormatPolicy};
 use collective_runtime::BoxFuture;
 
 use crate::budget::{
@@ -98,6 +98,12 @@ struct MemoryStoreState {
 }
 
 impl MemoryStoreState {
+    fn policy(&self) -> FormatPolicy {
+        self.protection
+            .as_ref()
+            .map_or(FormatPolicy::AllowDraft, |p| p.policy)
+    }
+
     fn begin_operation(&mut self) -> Result<(), LocalStoreError> {
         if let Some(protection) = &mut self.protection {
             protection.verify(&self.durable)?;
@@ -176,11 +182,15 @@ impl MemoryStoreState {
     }
 }
 
-fn flip_bytes_for_corruption(cid: &Cid, existing: &Arc<[u8]>) -> Option<Arc<[u8]>> {
+fn flip_bytes_for_corruption(
+    cid: &Cid,
+    existing: &Arc<[u8]>,
+    policy: FormatPolicy,
+) -> Option<Arc<[u8]>> {
     if existing.is_empty() {
         return None;
     }
-    if cid.verify_raw_bytes(existing).is_err() {
+    if cid.verify_raw_bytes_with_policy(existing, policy).is_err() {
         return Some(Arc::clone(existing));
     }
     let mut corrupted = existing.to_vec();
@@ -349,7 +359,7 @@ impl MemoryLocalStore {
 
         if let Some(live_bytes) = state.live.objects.get(cid).cloned() {
             found = true;
-            if let Some(flipped) = flip_bytes_for_corruption(cid, &live_bytes) {
+            if let Some(flipped) = flip_bytes_for_corruption(cid, &live_bytes, state.policy()) {
                 state.live.objects.insert(cid.clone(), flipped);
             } else {
                 state.live.corrupt_objects.insert(cid.clone());
@@ -358,7 +368,7 @@ impl MemoryLocalStore {
 
         if let Some(durable_bytes) = state.durable.objects.get(cid).cloned() {
             found = true;
-            if let Some(flipped) = flip_bytes_for_corruption(cid, &durable_bytes) {
+            if let Some(flipped) = flip_bytes_for_corruption(cid, &durable_bytes, state.policy()) {
                 state.durable.objects.insert(cid.clone(), flipped);
             } else {
                 state.durable.corrupt_objects.insert(cid.clone());
@@ -430,11 +440,12 @@ impl LocalStore for MemoryLocalStore {
                     "stored object {cid} is marked corrupt"
                 )));
             }
-            cid.verify_raw_bytes(bytes).map_err(|err| {
-                LocalStoreError::CorruptLocalData(format!(
-                    "stored object {cid} failed CID verification: {err}"
-                ))
-            })?;
+            cid.verify_raw_bytes_with_policy(bytes, state.policy())
+                .map_err(|err| {
+                    LocalStoreError::CorruptLocalData(format!(
+                        "stored object {cid} failed CID verification: {err}"
+                    ))
+                })?;
             Ok(Arc::clone(bytes))
         })
     }
@@ -468,7 +479,9 @@ impl LocalStore for MemoryLocalStore {
             if live_bytes.as_ref() != durable_bytes.as_ref() {
                 return Ok(false);
             }
-            Ok(cid.verify_raw_bytes(durable_bytes).is_ok())
+            Ok(cid
+                .verify_raw_bytes_with_policy(durable_bytes, state.policy())
+                .is_ok())
         })
     }
 
@@ -481,11 +494,12 @@ impl LocalStore for MemoryLocalStore {
             let mut state = self.state.lock().expect("memory local store lock poisoned");
             state.begin_lookup(|| RecordKey::Object(cid.clone()))?;
 
-            cid.verify_raw_bytes(&bytes).map_err(|err| {
-                LocalStoreError::CorruptLocalData(format!(
-                    "refusing to store unverified or mismatched bytes for {cid}: {err}"
-                ))
-            })?;
+            cid.verify_raw_bytes_with_policy(&bytes, state.policy())
+                .map_err(|err| {
+                    LocalStoreError::CorruptLocalData(format!(
+                        "refusing to store unverified or mismatched bytes for {cid}: {err}"
+                    ))
+                })?;
 
             let new_len = len_to_u64(bytes.len())?;
             let existing = state.live.objects.get(cid);

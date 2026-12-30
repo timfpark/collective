@@ -6,6 +6,8 @@
 use std::collections::btree_map::Entry;
 use std::sync::Arc;
 
+use collective_object::FormatPolicy;
+
 use super::{MemoryLocalStore, MemoryStoreState, StoreSnapshot};
 use crate::{
     CheckpointId, LocalStore, LocalStoreError, ProtectionError, RecordContext, RecordKey,
@@ -39,8 +41,20 @@ impl ProtectedMemoryStore {
     /// Start closed. Neither construction nor reading provisions a key.
     #[must_use]
     pub fn new(budget_bytes: u64, provider: Arc<dyn StoreKeyProvider>) -> Self {
+        Self::with_policy(budget_bytes, provider, FormatPolicy::AllowDraft)
+    }
+
+    /// Choose one CID profile before first use. Reopening and rotating
+    /// verify with that same profile; neither tries an alternate encoding.
+    #[must_use]
+    pub fn with_policy(
+        budget_bytes: u64,
+        provider: Arc<dyn StoreKeyProvider>,
+        policy: FormatPolicy,
+    ) -> Self {
         let protection = ProtectionState {
             provider,
+            policy,
             session: Session::Closed,
             selected: None,
             spare: None,
@@ -208,6 +222,7 @@ impl Image {
         &self,
         protection: &dyn StoreProtection,
         snapshot: &StoreSnapshot,
+        policy: FormatPolicy,
     ) -> Result<(), LocalStoreError> {
         protection.recheck()?;
         if protection.identity() != self.id.identity {
@@ -238,11 +253,12 @@ impl Image {
                 return Err(ProtectionError::LookupCollision.into());
             }
             if let RecordKey::Object(cid) = &opened.key {
-                cid.verify_raw_bytes(&opened.value).map_err(|_| {
-                    LocalStoreError::CorruptLocalData(
-                        "opened object failed CID verification".into(),
-                    )
-                })?;
+                cid.verify_raw_bytes_with_policy(&opened.value, policy)
+                    .map_err(|_| {
+                        LocalStoreError::CorruptLocalData(
+                            "opened object failed CID verification".into(),
+                        )
+                    })?;
             }
             if opened.value != expected.value {
                 return Err(LocalStoreError::CorruptLocalData(
@@ -268,6 +284,7 @@ enum Spare {
 
 pub(super) struct ProtectionState {
     provider: Arc<dyn StoreKeyProvider>,
+    pub(super) policy: FormatPolicy,
     session: Session,
     selected: Option<Image>,
     spare: Option<Spare>,
@@ -324,7 +341,8 @@ impl ProtectionState {
     }
 
     pub(super) fn verify(&mut self, durable: &StoreSnapshot) -> Result<(), LocalStoreError> {
-        self.with_session(|protection, image| image.verify(protection, durable))
+        let policy = self.policy;
+        self.with_session(|protection, image| image.verify(protection, durable, policy))
     }
 
     pub(super) fn check_lookup(
@@ -349,6 +367,7 @@ impl ProtectionState {
         live: &StoreSnapshot,
         durable: &mut StoreSnapshot,
     ) -> Result<(), LocalStoreError> {
+        let policy = self.policy;
         let next = self.with_session(|protection, image| {
             let revision = image.id.revision.checked_add(1).ok_or_else(|| {
                 LocalStoreError::CorruptLocalData("checkpoint revision exhausted".into())
@@ -358,7 +377,7 @@ impl ProtectionState {
                 ..image.id
             };
             let next = Image::seal(protection, id, live)?;
-            next.verify(protection, live)?;
+            next.verify(protection, live, policy)?;
             Ok(next)
         })?;
         self.boundary(ProtectionCut::BeforeFlush)?;
@@ -402,7 +421,7 @@ impl ProtectionState {
             return Err(ProtectionError::IncompleteCreation.into());
         };
         let persisted = self.provider.unlock(candidate.id.identity)?;
-        candidate.verify(persisted.as_ref(), durable)?;
+        candidate.verify(persisted.as_ref(), durable, self.policy)?;
         self.boundary(ProtectionCut::BeforeSwitch)?;
         let Some(Spare::Sealed(new)) = self.spare.take() else {
             unreachable!("verified candidate")
@@ -418,7 +437,7 @@ impl ProtectionState {
         let image = self.selected.as_ref().expect("selected store generation");
         let id = image.id;
         let protection = self.provider.unlock(id.identity)?;
-        image.verify(protection.as_ref(), durable)?;
+        image.verify(protection.as_ref(), durable, self.policy)?;
         if let Some(spare) = &self.spare {
             let obsolete = match spare {
                 Spare::KeyOnly(identity) => *identity,

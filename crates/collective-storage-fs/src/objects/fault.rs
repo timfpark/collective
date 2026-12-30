@@ -1,7 +1,5 @@
-//! Thread-local cuts exist only in this crate's test harness. A child exits
-//! without unwinding SQLite or Rust owners, never with a production key.
+//! A child exits without unwinding SQLite or Rust owners, never with a production key.
 
-use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -15,82 +13,22 @@ use collective_storage::{
 };
 use zeroize::Zeroizing;
 
+use super::cuts::{EXIT, Effect, Event, Point, acknowledged, observe};
 use super::tests::{LIMITS, object, with_account};
 use super::{Custody, FsLocalStore, ObjectStore, RetentionSource, capacity};
 use crate::{PrivateDirectory, Result, SodiumProtection};
 
-#[derive(Clone, Copy, Debug)]
-#[repr(u8)]
-pub(super) enum Point {
-    BeforeCreateDirectory,
-    AfterCreateDirectory,
-    BeforeDirectorySync,
-    AfterDirectorySync,
-    BeforeUnlink,
-    AfterUnlink,
-    BeforeWrite,
-    AfterRows,
-    AfterWrite,
-    BeforeMarkerWrite,
-    AfterMarkerWrite,
-    AfterMarkerSync,
-    BeforeRename,
-    AfterRename,
-    AfterRenameSync,
-    BeforeCommit,
-    AfterCommit,
-    BeforeWalSync,
-    AfterWalSync,
-    BeforeCheckpoint,
-    AfterCheckpoint,
-    AfterDataSync,
-    AfterTruncate,
-    BeforeStableMarker,
-    AfterStableMarker,
-    BeforeCopyWrite,
-    AfterCopyWrite,
-    BeforeReplay,
-    AfterReplay,
-    AfterVerify,
-    BeforeLiveReplay,
-    AfterLiveReplay,
-    BeforeRecoveryMarker,
-    AfterRecoveryMarker,
-    AfterMark,
-    VacuumPage,
-    Acknowledged,
-}
-
-#[derive(Clone, Copy)]
-enum Effect {
-    Io,
-    Full,
-    Exit,
-}
-
-thread_local! {
-    static CUT: Cell<Option<(u8, u8, Effect)>> = const { Cell::new(None) };
-}
-
-const EXIT: i32 = 72;
-
-pub(super) fn hit(point: Point) -> Result<()> {
-    let Some((event, skip, effect)) = CUT.get() else {
-        return Ok(());
-    };
-    if event != point as u8 {
-        return Ok(());
-    }
-    if skip > 0 {
-        CUT.set(Some((event, skip - 1, effect)));
-        return Ok(());
-    }
-    CUT.set(None);
-    match effect {
-        Effect::Io => Err(LocalStoreError::Io("injected interruption".into())),
-        Effect::Full => Err(capacity::full(1)),
-        Effect::Exit => std::process::exit(EXIT),
-    }
+fn arm(point: u8, mut skip: u8, effect: Effect) -> impl Drop {
+    let mut pending = Some(effect);
+    observe(move |event| {
+        if matches!(event, Event::Barrier(p) if p as u8 == point) {
+            if skip == 0 {
+                return pending.take();
+            }
+            skip -= 1;
+        }
+        None
+    })
 }
 
 // A disposable provider for a single generated account. Only its synthetic
@@ -333,7 +271,6 @@ fn interrupted_owner() {
     let provider = Fixture(Mutex::new(Some((id, key))));
     let path = std::env::current_dir().unwrap();
     let account = PrivateDirectory::anchor(&path, &File::open(&path).unwrap()).unwrap();
-    let arm = || CUT.set(Some((point, skip, Effect::Exit)));
     match operation {
         CONTEND => {
             assert_eq!(
@@ -343,21 +280,22 @@ fn interrupted_owner() {
             std::process::exit(EXIT);
         }
         RECOVER => {
-            arm();
+            let _cut = arm(point, skip, Effect::Exit);
             ObjectStore::open(&account, &provider).unwrap();
         }
         FLUSH | SWEEP => {
             let store = FsLocalStore::new(ObjectStore::open(&account, &provider).unwrap())
                 .with_retention_source(Notes);
             if operation == SWEEP {
-                arm();
+                let _cut = arm(point, skip, Effect::Exit);
                 store.collect_garbage().unwrap();
+                acknowledged().unwrap();
             } else {
                 stage(&store);
-                arm();
+                let _cut = arm(point, skip, Effect::Exit);
                 block_on(store.flush()).unwrap();
+                acknowledged().unwrap();
             }
-            hit(Point::Acknowledged).unwrap();
         }
         _ => panic!("invalid operation"),
     }
@@ -511,7 +449,7 @@ fn cancellation_and_uncertain_barriers_fence_writes_and_sweeps() {
             let store = initial(account, &provider);
             stage(&store);
             if let Some(point) = point {
-                CUT.set(Some((point as u8, 0, Effect::Io)));
+                let _cut = arm(point as u8, 0, Effect::Io);
                 assert_eq!(
                     block_on(store.flush()),
                     Err(LocalStoreError::OutcomeUnknown)
@@ -544,7 +482,7 @@ fn known_rollback_never_leaks_an_abandoned_batch_to_another_flush() {
             let provider = Fixture::default();
             let store = initial(account, &provider);
             stage(&store);
-            CUT.set(Some((Point::AfterRows as u8, 0, effect)));
+            let _cut = arm(Point::AfterRows as u8, 0, effect);
             let error = block_on(store.flush()).unwrap_err();
             match effect {
                 Effect::Full => {
@@ -633,7 +571,7 @@ fn interrupted_first_use_preserves_one_sided_state_instead_of_provisioning_again
     ] {
         with_account(|account, path| {
             let provider = Fixture::default();
-            CUT.set(Some((point as u8, 0, Effect::Io)));
+            let _cut = arm(point as u8, 0, Effect::Io);
             assert!(ObjectStore::create_confirmed(account, &provider, LIMITS).is_err());
             assert!(!path.join("head").exists());
             assert!(provider.verify_uninitialized().is_err());

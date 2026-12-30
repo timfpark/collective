@@ -48,7 +48,8 @@ Status: Accepted; amends
 [ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
 amends [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md);
 amended 2026-12-28 by [ADR 0028](./0028-browsing-joined-collections.md);
-amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md)
+amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
+amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md)
 
 *ADR 0028 replaces the one-reader limit and the corresponding prompt,
 cache and `leave` rules below. One owner can keep several joined snapshots.
@@ -57,6 +58,10 @@ The single-share limit, explicit consent and draft exception stand.*
 *ADR 0035 teaches `share` and `unshare`, keeping `serve` and `unserve`
 compatible. Show what remains after each action. Naming a share does
 not permit a second one or change who owns it.*
+
+*ADR 0037 lets a durable reader save a collection choice, not a running
+session. A separate rolling pin can replace one offline copy within an
+explicitly approved limit. Fixed pins and the draft exception stand.*
 
 ## Two different requests
 
