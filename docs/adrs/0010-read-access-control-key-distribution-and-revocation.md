@@ -2,7 +2,7 @@
 title: Read access control, key distribution, and revocation
 description: How Collective grants, delegates, and revokes read access to encrypted editions and subtrees offline without host keys or a central gatekeeper.
 author: Collective contributors
-ms.date: 2026-12-22
+ms.date: 2026-12-30
 ms.topic: reference
 keywords:
   - adr
@@ -153,7 +153,14 @@ authorization and concurrent membership merges, and peer transport
 authentication are separate decisions (Step 3 and later). No runtime
 implementation is added by this record.
 
-Status: Accepted
+Status: Accepted; amended 2026-12-30 by
+[ADR 0035](./0035-private-saves-and-adaptive-compression.md)
+
+*ADR 0035 requires reviewed post-quantum-capable recipient key
+distribution for the first general-purpose release. Writers compress
+eligible content before encryption, skip dense inputs and keep
+`compression = none` on key-bearing metadata. Algorithm selection
+remains separate.*
 
 ## Problem and constraints
 

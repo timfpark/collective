@@ -2,7 +2,7 @@
 title: Durable public objects and citation compatibility
 description: How to keep a saved edition readable and qualify its exact bytes before anyone relies on them.
 author: Collective contributors
-ms.date: 2026-12-27
+ms.date: 2026-12-30
 ms.topic: reference
 keywords:
   - adr
@@ -39,7 +39,14 @@ service. Filesystem layout, private authoring and new encryption schemes
 are outside this decision.
 
 Status: Accepted; amends
-[ADR 0023](./0023-working-folders-and-local-editions.md)
+[ADR 0023](./0023-working-folders-and-local-editions.md);
+amended 2026-12-30 by
+[ADR 0035](./0035-private-saves-and-adaptive-compression.md)
+
+*ADR 0035 keeps frozen, uncompressed `public-object-v1` as the plaintext
+public baseline and a permanent citation format, not the only profile
+for the first general-purpose release. Qualify any compressed public
+encoding separately. Never reinterpret v1 bytes.*
 
 ## What does Sam cite?
 
