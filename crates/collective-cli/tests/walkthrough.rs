@@ -116,15 +116,43 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
         visitor.actions,
         ["install", "copy link", "join", "open town/page-07.txt"]
     );
+    assert_eq!(librarian.actions, ["install", "serve", "y"]);
+    println!(
+        "Public preview v1: {} visitor actions to first page; {} separate publisher actions",
+        visitor.actions.len(),
+        librarian.actions.len()
+    );
 
-    // Control checks and teardown are not visitor inputs to the first read.
+    // Optional inspections and teardown are not inputs to the first read.
+    let (help, _) = visitor.run(&["--help"]).finish();
+    visitor.enter(&mut join, "help");
+    let (out, prompt_help) = join.prompt();
+    assert!(out.is_empty());
+    let (reading, _) = visitor.run(&["status"]).finish();
     visitor.stop("reader", join);
+    let (stopped, _) = visitor.run(&["status"]).finish();
     let (status, _) = librarian.run(&["status"]).finish();
     assert!(status.contains("Owner: Standalone serve"), "{status}");
     assert!(
         status.contains(&format!("Peer listener: {address}")),
         "{status}"
     );
+    for (action, text) in [
+        ("join", joined),
+        ("open", receipt),
+        ("reader help", prompt_help),
+        ("shell help", help),
+        ("status: reading", reading),
+        ("status: sharing", status),
+        ("status: stopped", stopped),
+    ] {
+        println!(
+            "{action}: {} lines, {} bytes",
+            text.lines().count(),
+            text.len()
+        );
+    }
+    serve.expect_reads(0);
     librarian.stop("share", serve);
     peer::assert_closed(address);
     visitor.uninstall("reader");
