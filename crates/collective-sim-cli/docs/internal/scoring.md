@@ -41,6 +41,12 @@ latency as evidence of improvement. Check the
 [predeclared effect](../external/bootstrap-experiment.md#freeze-and-check-the-candidate)
 separately from `compare_scorecards` on the ordinary suites.
 
+The [publication comparison](../../src/filesystem/corpus/publication/report.rs)
+checks every pair against [ADR 0033](../../../../docs/adrs/0033-public-releases-and-local-history.md#test-the-boundary-before-building-on-it)
+before applying the 5% test. Keep each edit, retention and network case
+separate. The deliberately disclosing commit tests the auditor only.
+Do not score it or count the second run of a seed.
+
 The [filesystem summaries](../../src/filesystem/corpus/gate/observations.rs)
 use `paired_raw_statistics` on integer nanoseconds without setting a
 practical threshold or declaring a winner. Compare per-seed median file

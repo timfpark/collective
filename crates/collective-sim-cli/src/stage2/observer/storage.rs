@@ -22,7 +22,7 @@ pub(crate) use report::execute;
 
 const MAX_HOSTS: usize = 32;
 
-enum Role {
+pub(crate) enum Role {
     Leaf { current: bool, bytes: u64 },
     Framing,
     Retired,
@@ -61,13 +61,13 @@ fn roles(editions: &[ActiveEdition]) -> BTreeMap<&Cid, Role> {
 
 /// Bytes in an instantaneous snapshot; byte-nanoseconds after weighting.
 #[derive(Default)]
-struct Charges {
+pub(crate) struct Charges {
     current: u128,
     history: u128,
     framing: u128,
     metadata: u128,
     unreclaimed: u128,
-    unknown: u128,
+    pub(crate) unknown: u128,
     // Retention annotations include the whole object, never a second charge.
     pinned: u128,
     volunteered: u128,
@@ -75,11 +75,11 @@ struct Charges {
 }
 
 impl Charges {
-    fn durable(&self) -> u128 {
+    pub(crate) fn durable(&self) -> u128 {
         self.current + self.history + self.framing + self.metadata + self.unreclaimed + self.unknown
     }
 
-    fn accrue(&mut self, bytes: &Self, ns: u128) {
+    pub(crate) fn accrue(&mut self, bytes: &Self, ns: u128) {
         self.current += bytes.current * ns;
         self.history += bytes.history * ns;
         self.framing += bytes.framing * ns;
@@ -91,7 +91,7 @@ impl Charges {
         self.both += bytes.both * ns;
     }
 
-    fn snapshot(
+    pub(crate) fn snapshot(
         store: &SimLocalStore,
         roles: &BTreeMap<&Cid, Role>,
         participant: Option<&Weak<Host>>,

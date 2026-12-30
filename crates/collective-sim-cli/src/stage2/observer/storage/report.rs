@@ -15,7 +15,7 @@ use super::{Charges, Report, Window};
 const SCENARIO: &str = "stage2-edits-and-departures";
 
 impl Charges {
-    fn json(&self) -> Json {
+    pub(crate) fn json(&self) -> Json {
         object([
             ("durable_byte_ns", Json::uint128(self.durable())),
             ("current_content_byte_ns", Json::uint128(self.current)),
