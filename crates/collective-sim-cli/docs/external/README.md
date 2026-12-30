@@ -55,6 +55,9 @@ These commands produce separate reports, never inputs to `compare`:
 
 - [`library-replay`](#replay-the-library-fixtures) reopens the same book
   through public and keyed references.
+- [`recipient-experiment`](./recipient-experiment.md) compares post-quantum
+  and hybrid grants for up to 1,000 initial readers. Enable `recipient-trial`.
+  Use `--benchmark` for separate local measurements, not simulation.
 - [`traffic-experiment`](./traffic-experiment.md) separates reads, placement,
   edits, maintenance, discovery and inventory in the Stage 2 smoke workload.
   Compare bytes sent with the bandwidth charged to honest hosts.

@@ -17,6 +17,8 @@ use crate::filesystem::corpus::benchmark::Benchmark;
 use crate::filesystem::corpus::shards::Factor;
 use crate::filesystem::corpus::{Case, directories, gate};
 use crate::milestone::{MetricSelector, normalize_suite_name, validate_milestone_id};
+#[cfg(feature = "recipient-trial")]
+use crate::recipient::Mode as RecipientMode;
 use crate::runner::calendar;
 use crate::suite::DEFAULT_PR_SMOKE_SEEDS;
 
@@ -100,6 +102,11 @@ pub enum CliCommand {
         output: Option<PathBuf>,
     },
     PublicationExperiment {
+        output: Option<PathBuf>,
+    },
+    #[cfg(feature = "recipient-trial")]
+    RecipientExperiment {
+        mode: RecipientMode,
         output: Option<PathBuf>,
     },
     CalendarExperiment(calendar::Args),
@@ -257,6 +264,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli storage-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli traffic-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli publication-experiment [--output <json>]\n  \
+     collective-sim-cli recipient-experiment [--seeds <list> | --benchmark <mlkem768|xwing>] [--output <json>]\n  \
      collective-sim-cli calendar-experiment --run-dir <dir> [--seeds <list>] [--partition <I/N> | --check]\n  \
      collective-sim-cli shard-experiment <smoke|full|holdout> --vary <factor> --output <json> [--jobs <n>] [--target-bytes <n>] [--scenario <name>]... [--seeds <list>] [--shape <deep|wide>]\n  \
      collective-sim-cli recovery-experiment <smoke|full|holdout> --output <json> [--k <sources>] [--m <parity>] [--hot-replicas <n>] [--boundary-tier <off|coded|full>] [--jobs <n>] [--scenario <name>]... [--seeds <list>]\n  \
@@ -308,6 +316,7 @@ pub fn usage_text() -> &'static str {
        storage-experiment         Break down Stage 2 smoke durable byte-time by content and retention\n  \
        traffic-experiment         Attribute Stage 2 smoke traffic by initiating work and charged interface\n  \
        publication-experiment     Compare separate and public-only blog histories (fixed 20 pairs; no --seeds)\n  \
+       recipient-experiment       With --features recipient-trial: compare synthetic offline grants; --benchmark measures one profile locally instead\n  \
        --seeds <list>             Subset of 1000..=1004 (default: all five)\n  \
        --output <json>            Save the fixture and replay-checked observations\n\n\
      Calendar experiment (90 virtual days, outside the scorecard):\n  \
@@ -389,6 +398,12 @@ where
         "compression-experiment" => Err(CliError::new(
             "build collective-sim-cli with --features compression-trial",
         )),
+        #[cfg(feature = "recipient-trial")]
+        "recipient-experiment" => parse_fixture_args("recipient-experiment", &items[1..]),
+        #[cfg(not(feature = "recipient-trial"))]
+        "recipient-experiment" => Err(CliError::new(
+            "build collective-sim-cli with --features recipient-trial",
+        )),
         "filesystem-experiment" if items.get(1).is_some_and(|s| s == "adaptive") => {
             gate::adaptive::Args::parse(&items[2..])
         }
@@ -426,7 +441,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'compression-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'publication-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'compression-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'publication-experiment', 'recipient-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -441,6 +456,8 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
     let mut pipeline = false;
     let mut audit = false;
     let mut diagnostics = false;
+    #[cfg(feature = "recipient-trial")]
+    let mut benchmark = None;
     let mut idx = 0;
     while let Some(token) = items.get(idx) {
         let (flag, inline) = token
@@ -517,6 +534,19 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             "--seeds" if matches!(command, "filesystem-corpus" | "publication-experiment") => {
                 return Err(CliError::new(format!("{command} uses fixed seeds")));
             }
+            #[cfg(feature = "recipient-trial")]
+            "--benchmark" if command == "recipient-experiment" => {
+                if benchmark.is_some() {
+                    return Err(CliError::new("duplicate --benchmark"));
+                }
+                benchmark = Some(
+                    match take_flag_value(items, &mut idx, inline, flag)?.as_str() {
+                        "mlkem768" => RecipientMode::BenchmarkMlKem768,
+                        "xwing" => RecipientMode::BenchmarkXWing,
+                        _ => return Err(CliError::new("expected --benchmark mlkem768 or xwing")),
+                    },
+                );
+            }
             "--audit" if command == "reconnect-experiment" && inline.is_none() => {
                 if audit {
                     return Err(CliError::new("duplicate --audit"));
@@ -565,6 +595,13 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
     if command == "publication-experiment" {
         return Ok(CliCommand::PublicationExperiment { output });
     }
+    #[cfg(feature = "recipient-trial")]
+    if let Some(mode) = benchmark {
+        if seeds.is_some() {
+            return Err(CliError::new("--benchmark cannot use simulation seeds"));
+        }
+        return Ok(CliCommand::RecipientExperiment { mode, output });
+    }
     if diagnostics && output.is_none() {
         return Err(CliError::new("--diagnostics requires --output"));
     }
@@ -589,6 +626,11 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             pipeline,
         },
         "library-replay" => CliCommand::LibraryReplay { seeds, output },
+        #[cfg(feature = "recipient-trial")]
+        "recipient-experiment" => CliCommand::RecipientExperiment {
+            mode: RecipientMode::Simulation(seeds),
+            output,
+        },
         "filesystem-read" => CliCommand::FilesystemRead { seeds, output },
         #[cfg(feature = "compression-trial")]
         "compression-experiment" => {

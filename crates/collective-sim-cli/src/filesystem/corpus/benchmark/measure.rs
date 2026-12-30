@@ -30,7 +30,7 @@ fn usage() -> Result<Option<Usage>, Error> {
     Ok(None)
 }
 
-pub(in crate::filesystem::corpus) fn peak_rss_bytes() -> Result<Option<u64>, Error> {
+pub(crate) fn peak_rss_bytes() -> Result<Option<u64>, Error> {
     Ok(usage()?.map(|u| u.peak_bytes))
 }
 
