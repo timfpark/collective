@@ -71,7 +71,8 @@ folder state and history to durable storage together. An interruption
 leaves the old or complete new save. On uncertainty or a missing key,
 stop writes. Never substitute plaintext, a new key or an empty history.
 
-[#508](https://github.com/timfpark/collective/issues/508) owns command
+[ADR 0035](./0035-collection-cli.md)
+([#508](https://github.com/timfpark/collective/issues/508)) owns command
 names and concise transcripts. Ask about intent, not algorithms.
 `create` and `commit` make no peer requests, start no listener, publish
 nothing and leave any existing share unchanged. Publishing signs a

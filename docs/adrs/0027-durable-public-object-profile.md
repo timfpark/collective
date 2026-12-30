@@ -41,9 +41,9 @@ are outside this decision.
 Status: Accepted; amends
 [ADR 0023](./0023-working-folders-and-local-editions.md);
 amended 2026-12-30 by
-[ADR 0035](./0035-private-saves-and-adaptive-compression.md)
+[ADR 0036](./0036-private-saves-and-adaptive-compression.md)
 
-*ADR 0035 keeps frozen, uncompressed `public-object-v1` as the plaintext
+*ADR 0036 keeps frozen, uncompressed `public-object-v1` as the plaintext
 public baseline and a permanent citation format, not the only profile
 for the first general-purpose release. Qualify any compressed public
 encoding separately. Never reinterpret v1 bytes.*

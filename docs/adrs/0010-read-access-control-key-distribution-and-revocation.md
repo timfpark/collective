@@ -154,9 +154,9 @@ authentication are separate decisions (Step 3 and later). No runtime
 implementation is added by this record.
 
 Status: Accepted; amended 2026-12-30 by
-[ADR 0035](./0035-private-saves-and-adaptive-compression.md)
+[ADR 0036](./0036-private-saves-and-adaptive-compression.md)
 
-*ADR 0035 requires reviewed post-quantum-capable recipient key
+*ADR 0036 requires reviewed post-quantum-capable recipient key
 distribution for the first general-purpose release. Writers compress
 eligible content before encryption, skip dense inputs and keep
 `compression = none` on key-bearing metadata. Algorithm selection
