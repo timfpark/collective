@@ -45,7 +45,11 @@ No new commands, formats, network access, trial or deployment today.
 Status: Accepted; amends
 [ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
 amends [ADR 0028](./0028-browsing-joined-collections.md);
-amends [ADR 0035](./0035-collection-cli.md)
+amends [ADR 0035](./0035-collection-cli.md);
+amended 2026-12-30 by [ADR 0038](./0038-link-targets.md)
+
+*ADR 0038 uses `link --snapshot` for the selected content and
+`link --collection` for the living link. Neither checks for updates.*
 
 ## One link, two readers
 
@@ -61,8 +65,8 @@ separately confirmed sharing Publication 1. He sends both readers `U`.
 - `P1` is the first public commit, the record naming the files and
   optional public title. `R1` is the content identifier (CID) of its
   directory. A CID identifies exact stored bytes.
-- `F` is an **exact files link** (`collective://public/`) to R1.
-  With no peer hint it works locally only.
+- `F` is an **exact snapshot citation** (`collective://public/`) to R1.
+  `F2` cites R2. With no peer hint these work locally only.
   Cite F and `posts/hello-world.html`, not `blog`, the reader's local
   name (**alias**). A commit citation additionally identifies the title
   and ancestry. Neither citation guarantees anyone kept the bytes.
@@ -78,7 +82,8 @@ Maya  collective join '<U>'
       Follow on use (suggested), stay fixed or cancel: follow
       Joined blog. Following B at Publication 1. Not kept offline.
 Jo    collective join --fixed '<U>'              -> blog fixed at P1
-Jo    collective link --files blog               -> <F>
+Jo    collective link --snapshot blog            -> <F>
+Jo    collective link --collection blog          -> <U>
 Jo    collective pin add blog                    -> review, confirm; P1 kept
 Maya  collective open blog/posts/hello-world.html
       Hello
@@ -95,13 +100,16 @@ Maya  collective open blog/posts/hello-world.html
       Update known; Publication 2 unavailable. Still reading Publication 1.
       Hello
       VERIFIED blog/posts/hello-world.html at R1 (6 B)
+Maya  collective link --snapshot blog            -> <F>
       R2 becomes available.
 Maya  collective open blog/posts/hello-world.html
       Updated to Publication 2.
       Hello again
       VERIFIED blog/posts/hello-world.html at R2 (12 B)
+Maya  collective link --snapshot blog            -> <F2>
       The paused read finishes: Hello, verified at R1.
 Jo    collective open blog/posts/hello-world.html -> Hello, verified at R1
+Jo    collective link --snapshot blog            -> <F>
 Maya  collective unfollow blog                   -> staying on P2
 Jo    collective leave blog                      -> P1 still kept offline
 Jo    collective open '<F>' posts/hello-world.html -> Hello, verified at R1
@@ -201,9 +209,9 @@ permission. Snapshot sessions still restart empty.
 `status` distinguishes fixed or following, last check and failure, newest
 verified update, selected publication and root, cached bytes, offline
 coverage and any blocked pin. Keep working-folder status separate.
-`status`, `help`, alias listings, `link --files`, rename, stopping and
-offline use send **zero** peer requests. `link --files` captures the
-selection, never the newest announcement.
+`status`, `help`, alias listings, all forms of `link`, rename, stopping
+and offline use send **zero** peer requests. `link --snapshot` captures
+the selection, never the newest announcement.
 
 ## From an update notice to a read
 
@@ -481,7 +489,7 @@ through #539 remain unqueued proposals. Deliver fixed selection first.
 
 | Work | Evidence to require |
 | --- | --- |
-| [#534](https://github.com/timfpark/collective/issues/534) | Round-trip U and F independently. Keep B stable and R1 exact across P2. Reject mixed versions and attempts to follow F before dialing. |
+| [#534](https://github.com/timfpark/collective/issues/534) | Round-trip U and F independently with [ADR 0038's link choices](./0038-link-targets.md#before-implementation). Keep B stable and R1 exact across P2. Reject mixed versions and attempts to follow F before dialing. |
 | [#536](https://github.com/timfpark/collective/issues/536) | Bind a fixed reader only after verification. Exercise scripts, duplicate names, identical roots and interrupted joins. Refuse following until #537. |
 | [#537](https://github.com/timfpark/collective/issues/537) | After #524, test pause, resume, delayed targets, recovery, concurrent reads and late replies after alias reuse. With [#567](https://github.com/timfpark/collective/issues/567)'s fixed retention control, interrupt rolling replacement on both sides of each flush. Check limits, shared bytes and independent pins after restart and reclamation. |
 | [#538](https://github.com/timfpark/collective/issues/538) | Open one earlier publication with missing intermediate files. Check gaps, unavailable content and unchanged selection. Never expose local `history`. |
