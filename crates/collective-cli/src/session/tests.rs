@@ -134,29 +134,44 @@ fn process_entry() {
     // Delimit the test harness's own preamble from actual command stdout.
     println!("--command--");
     let input;
-    let operation = match env::var("COLLECTIVE_TEST_OPERATION").unwrap().as_str() {
+    let (operation, verbose) = match env::var("COLLECTIVE_TEST_OPERATION").unwrap().as_str() {
         command @ ("reader" | "failed-join") => {
             input = reader_input(if command == "reader" { PRIVATE } else { REJECT });
-            Operation::Start(Owner::Standalone(Role::Reader), input.as_bytes())
+            (
+                Operation::Start(Owner::Standalone(Role::Reader), input.as_bytes()),
+                false,
+            )
         }
-        "share" => Operation::Start(Owner::Standalone(Role::Share), PRIVATE),
-        "reject" => Operation::Start(Owner::Standalone(Role::Share), REJECT),
-        "listener" => Operation::Start(Owner::Standalone(Role::Share), b"listener"),
-        "wait" => Operation::Start(Owner::Standalone(Role::Share), b"wait"),
+        "share" => (
+            Operation::Start(Owner::Standalone(Role::Share), PRIVATE),
+            false,
+        ),
+        "reject" => (
+            Operation::Start(Owner::Standalone(Role::Share), REJECT),
+            false,
+        ),
+        "listener" => (
+            Operation::Start(Owner::Standalone(Role::Share), b"listener"),
+            false,
+        ),
+        "wait" => (
+            Operation::Start(Owner::Standalone(Role::Share), b"wait"),
+            false,
+        ),
         command => {
             let args = command
                 .split_ascii_whitespace()
                 .map(Into::into)
                 .collect::<Vec<_>>();
             match crate::parse_command(args.into_iter()) {
-                Ok(crate::Command::Local(command)) => command,
+                Ok((crate::Command::Local(command), verbose)) => (command, verbose),
                 Err(error) => exit(crate::command_error(error).unwrap()),
                 _ => panic!("expected local control command"),
             }
         }
     };
     let root = PathBuf::from(env::var_os("COLLECTIVE_TEST_ROOT").unwrap());
-    exit(crate::finish_session(run_in(&root, operation, Fixtures)).unwrap());
+    exit(crate::finish_session(run_in(&root, operation, Fixtures, verbose), verbose).unwrap());
 }
 
 fn exit(code: ExitCode) -> ! {
@@ -318,6 +333,13 @@ impl PrivateDir {
         stdout
     }
 
+    fn cache_report(&self) -> String {
+        let (summary, details) = self.spawn("status --verbose").finish(0);
+        assert!(!summary.contains(" B used") && !summary.contains("Reader slots:"));
+        assert!(details.contains(" B used") && details.contains("Reader slots:"));
+        details
+    }
+
     fn wait_status(&self, text: &str) {
         wait_until(|| self.ok("status").contains(text));
     }
@@ -340,7 +362,23 @@ impl PrivateDir {
 fn unknown(client: Running) {
     let (stdout, stderr) = client.finish(1);
     assert!(stdout.is_empty());
-    assert_eq!(stderr.trim(), "UNKNOWN: check the owning terminal");
+    assert!(stderr.starts_with("UNKNOWN: check the owning terminal"));
+    assert!(!stderr.contains("Stopped") && !stderr.contains("Sharing nothing"));
+    assert!(!stderr.contains("No sessions running"));
+}
+
+#[test]
+fn withdrawal_never_reports_an_all_clear_for_an_unchecked_reader() {
+    let dir = PrivateDir::new();
+    let share = dir.spawn("share");
+    dir.wait_status("Serving: 1 snapshot");
+    let reader = dir.0.join("a/reader");
+    crate::control::directory(&reader, true).unwrap().unwrap();
+    fs::write(reader.join("control.sock"), b"not a socket").unwrap();
+    unknown(dir.spawn("unserve --verbose"));
+    share.finish(0);
+    assert!(!dir.0.join("a/share/control.sock").exists());
+    assert!(reader.join("control.sock").exists());
 }
 
 #[test]
@@ -352,13 +390,12 @@ fn attached_roles_outlive_clients_and_stop_drains_the_owner_before_success() {
     }
     assert!(dir.spawn("leave town").finish(1).1.contains("Not joined"));
     assert!(!dir.0.join("a").exists());
-    let host = dir.spawn("host");
+    let host = dir.spawn("host --verbose");
     dir.wait_status("Foreground host");
     let idle = dir.ok("status");
     for field in [
         "Foreground host (idle)",
-        "Cache: evictable RAM only",
-        "0 B used",
+        "Evictable RAM cache",
         "Offline copies: none",
         "Network: inactive",
         "Donated: 0 B",
@@ -369,6 +406,8 @@ fn attached_roles_outlive_clients_and_stop_drains_the_owner_before_success() {
     ] {
         assert!(idle.contains(field), "{idle}");
     }
+    let details = dir.cache_report();
+    assert!(details.contains("0 B used") && details.contains("0/8 occupied"));
     dir.conflict("host");
     for operation in ["reject", "failed-join"] {
         assert!(dir.spawn(operation).finish(1).1.contains("Cannot start"));
@@ -414,7 +453,7 @@ fn attached_roles_outlive_clients_and_stop_drains_the_owner_before_success() {
 #[test]
 fn interrupting_a_client_drops_only_its_pending_operation() {
     let dir = PrivateDir::new();
-    let host = dir.spawn("host");
+    let host = dir.spawn("host --verbose");
     dir.wait_status("Foreground host");
     dir.ok("reader");
     let client = dir.spawn("wait");
@@ -632,7 +671,7 @@ async fn leave_requires_an_acknowledgement_and_standalone_endpoint_release() {
             (Owner::Standalone(Role::Reader), "reader")
         };
         let server = crate::control::Server::bind(&root.join(name)).unwrap();
-        let sessions = Sessions::new(owner, Fixtures).unwrap();
+        let sessions = Sessions::new(owner, Fixtures, false).unwrap();
         sessions
             .activate(Role::Reader, reader_input(PRIVATE).as_bytes(), None)
             .await
@@ -720,7 +759,7 @@ fn stop_sweeps_the_stale_reader_and_live_share_even_after_an_unsafe_host() {
         } else {
             assert_eq!(
                 dir.ok(command),
-                "Stopped. No peer listener. No automatic start.\n"
+                "Stopped. No host, readers, shares or peer listener. No automatic start.\n"
             );
         }
         assert_eq!(
@@ -743,7 +782,15 @@ fn stale_unsafe_and_missing_leased_endpoints_never_imply_absence() {
     let path = dir.0.join("a/host/control.sock");
     fs::set_permissions(&path, Permissions::from_mode(0o660)).unwrap();
     let uncertain = || {
-        for command in ["host", "status", "leave fixture", "stop", "reader", "share"] {
+        for command in [
+            "host",
+            "status",
+            "status --verbose",
+            "leave fixture",
+            "stop",
+            "reader",
+            "share",
+        ] {
             unknown(dir.spawn(command));
         }
     };

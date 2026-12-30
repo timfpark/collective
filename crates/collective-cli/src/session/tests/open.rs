@@ -55,6 +55,38 @@ fn verified(log: &str, root: &Cid, target: &str, length: usize, cached: bool) {
 }
 
 #[tokio::test]
+async fn verbose_follows_the_calling_prompt_not_other_clients_or_qualified_filenames() {
+    let mut objects = Objects::new();
+    let file = add(&mut objects, &File::inline(b"\0\xff").unwrap());
+    let root = directory(&mut objects, &[("--verbose", EntryKind::File, &file)]);
+    let expected = vec![root.clone(), file];
+    let recorded = publish(objects, move |peer| {
+        let dir = PrivateDir::new();
+        let mut reader = dir.spawn(&format!("{} --verbose", join(&root, "town", peer)));
+        let joined = reader.prompt();
+        assert!(
+            joined.contains("Try: open town/--verbose") && joined.contains("Checked the root CID")
+        );
+        let receipt = reader.at_prompt("open town/--verbose");
+        verified(&receipt, &root, "town/--verbose", 2, false);
+        assert!(receipt.contains("Checked raw bytes"));
+
+        let (out, log) = dir.spawn("open town/--verbose").finish_bytes(0);
+        assert_eq!(out, b"\0\xff");
+        verified(&log, &root, "town/--verbose", 2, true);
+        assert!(!log.contains("Checked raw bytes"));
+        let (names, log) = dir.spawn("ls --verbose town").finish(0);
+        assert_eq!(names, "--verbose\n");
+        assert!(log.contains("Entries: 1") && log.contains("0 peer requests"));
+        let (out, log) = dir.spawn("stop --verbose").finish(0);
+        assert!(out.starts_with("Stopped.") && log.contains("endpoints clear"));
+        assert_eq!(reader.finish_bytes(0).0, b"\0\xff");
+    })
+    .await;
+    assert_eq!(recorded, (1, expected));
+}
+
+#[tokio::test]
 async fn prompt_opens_relative_and_qualified_paths_against_the_same_edition() {
     let (root, objects) = snapshot();
     let page = child(&objects, &root, "page-07.txt");
@@ -72,8 +104,10 @@ async fn prompt_opens_relative_and_qualified_paths_against_the_same_edition() {
                 let target = format!("{alias}/{path}");
                 let first = reader.at_prompt(&format!("open {path}"));
                 verified(&first, &root, &target, len, false);
-                let cached = reader.at_prompt(&format!("open {target}"));
+                assert!(!first.contains("Checked raw bytes"));
+                let cached = reader.at_prompt(&format!("open --verbose {target}"));
                 verified(&cached, &root, &target, len, true);
+                assert!(cached.contains("Checked raw bytes") && cached.contains("required links"));
             }
             drop(reader.0.as_mut().unwrap().stdin.take());
             assert_eq!(reader.finish_bytes(0).0, b"1890\n1890\nunrelatedunrelated");
@@ -149,9 +183,12 @@ async fn prompt_and_shell_read_only_the_selected_path_and_reuse_it_offline() {
                 assert_eq!(out, data);
                 verified(&log, &edition, &target, data.len(), false);
             }
-            let (out, log) = client.spawn("open town/book/scan").finish_bytes(0);
+            let (out, log) = client
+                .spawn("open --verbose town/book/scan")
+                .finish_bytes(0);
             assert_eq!(out, scan);
             verified(&log, &edition, "town/book/scan", scan.len(), true);
+            assert!(log.contains("Checked raw bytes"));
         })
         .await;
         assert_eq!(recorded, (1, expected.clone()));
@@ -224,12 +261,13 @@ async fn one_shot_success_failure_and_interrupt_never_bind_or_replace_a_reader()
             client
                 .spawn(&format!("open {link}&net=tor town/page"))
                 .finish(2);
-            for _ in 0..2 {
+            for option in ["", "--verbose"] {
                 let (out, log) = client
-                    .spawn(&format!("open {link} town/page"))
+                    .spawn(&format!("open {option} {link} town/page"))
                     .finish_bytes(0);
                 assert_eq!(out, b"once\0\xff");
                 verified(&log, &edition, "town/page", out.len(), false);
+                assert_eq!(log.contains("Checked raw bytes"), !option.is_empty());
                 assert!(log.contains(if attached {
                     "Attached to host"
                 } else {
@@ -389,12 +427,14 @@ async fn failed_reads_emit_no_prefix_and_do_not_cache_a_corrupt_final_part() {
             let (out, log) = dir.spawn(&format!("open town/{path}")).finish_bytes(code);
             assert!(out.is_empty() && log.contains(message), "{log}");
             assert!(log.contains(&root.to_text()) && !log.contains("VERIFIED"));
-            let error = reader.at_prompt(&format!("open {path}"));
+            let error = reader.at_prompt(&format!("open --verbose {path}"));
             assert!(
                 error.contains(message) && error.contains(&format!("(exit {code})")),
                 "{error}"
             );
             assert!(error.contains(&format!("Edition: {root}")) && !error.contains("Not joined"));
+            assert!(!error.contains("VERIFIED") && !error.contains("Checked raw bytes"));
+            assert!(error.contains("No file bytes written"));
         }
         reader
             .0

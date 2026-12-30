@@ -44,8 +44,8 @@ beginning with `collective://public/`, exactly as printed.
    `~/collective` for `collective` below.
 2. Copy the publisher's one public link.
 3. Run `collective join '<link>'`, pasting the whole link between the
-   quotes. Leave it running. Look for `root verified`, `Reader only`,
-   `Donated: 0 B` and `Peer listener: none | Serving: nothing`.
+   quotes. Leave it running. Look for `Joined town`, `root verified`,
+   `Standalone reader`, `Donated: 0 B` and `No listener. Sharing nothing.`
 4. At that same `reader>` prompt, enter the command after `Try:`. Here
    it's `open town/page-07.txt`. The verified directory supplies the name.
 
@@ -53,14 +53,14 @@ You should see `1890`. Only those four digits and the newline go to
 standard output. Check that `Joined` and `VERIFIED` on standard error
 both show the full root content identifier from the link. Joining fetched
 only the root directory; opening fetched only the page, not `archive/`.
-Afterward, Ctrl-D leaves the reader. Ctrl-C in the publisher's terminal
-ends sharing.
+Afterward, type `leave town` or press Ctrl-D to close the reader.
+Ctrl-C in the publisher's terminal ends sharing.
 
-**Trying both roles on one account?** `Reader only` describes this join,
-not everything running on the account. If you're already sharing, the
-notice identifies the owner: `collective serve` in another terminal or
-the same foreground host. That separately confirmed share may be a
-different snapshot. [Check ownership and stop each role separately](#check-participation-and-stop-just-what-you-intend).
+**Trying both roles on one account?** You can read up to eight snapshots
+but share only one. `Separate confirmed share` means `collective serve`
+in another terminal or the same foreground host is already offering a
+snapshot. It may be a different one. Leaving a reader doesn't withdraw it.
+[Check ownership and stop each role separately](#check-participation-and-stop-just-what-you-intend).
 
 **For contributors:** Reproduce the walkthrough from the repository root:
 
@@ -68,16 +68,18 @@ different snapshot. [Check ownership and stop each role separately](#check-parti
 cargo test --locked -p collective-cli --test walkthrough
 ```
 
-`./tools/check` runs it on every pull request. This checks the actions,
-not human completion time. [Stage 4](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md#8-ease-of-use)
+`./tools/check` runs it on every pull request. The
+[transcript counts](../internal/README.md#walkthrough-evidence) measure
+actions and output, not human understanding or completion time.
+[Stage 4](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md#8-ease-of-use)
 remains inactive.
 
 ## Optional: try an outage after the first page
 
 Keep `reader>` open. Type `ls`, then `ls archive`. Leave
-`other.txt` unopened. Type `status`: the cache uses some of its 16 MiB
-limit, but you donated 0 B. There is no peer listener, announcement or
-share. Listing a file did not download its contents.
+`other.txt` unopened. Type `status --verbose`: the temporary cache uses
+some of its 16 MiB limit, but you donated 0 B. There is no peer listener,
+announcement or share. Listing a file did not download its contents.
 
 Ask the publisher to press Ctrl-C in the `serve` terminal. At the same
 `reader>` prompt, compare these results:
@@ -141,10 +143,18 @@ mkdir "$HOME/collective-preview" &&
 - `stop --recover-stale` (Linux and macOS): close all sessions and
   [clear confirmed-dead control sockets](#after-a-crash).
 
+**More detail is optional.** Try `collective help --verbose`,
+`collective status --verbose` or `collective open --verbose town/page-07.txt`.
+Use `--verbose` once per command. At `reader>`, omit `collective`.
+Starting `join --verbose` keeps the detail on at that prompt. A verbose
+host doesn't change what other terminals print. The option never
+confirms a share. To open a file named `--verbose`, use its joined path,
+for example `open town/--verbose` at the prompt.
+
 Shell help, version, listings, status, leave, unserve and stop write
 results to standard output. `serve` writes only the public link there,
 and `open` writes only file bytes there. Prompts, reader help, join details
-and diagnostics go to standard error. Normal completion exits `0`.
+and all extra diagnostics go to standard error. Normal completion exits `0`.
 Invalid input and unavailable commands exit `2`. If writing a result
 fails (exit `1`), check the destination and `collective status` before
 retrying.
@@ -172,7 +182,8 @@ data or permissions.
 Run `collective status` in a shell or type `status` at `reader>`. An idle
 foreground host is still running. Without a host, `join` and `serve` each
 own their session in a separate terminal. `Stopped` means neither a host
-nor a standalone session is running for this account.
+nor a standalone session is running for this account. Help and status
+never contact peers.
 
 `Serving: pending` means a separate `serve` request is not yet active.
 Joining cannot approve it. For an active share, compare the root on the
@@ -180,8 +191,9 @@ Joining cannot approve it. For an active share, compare the root on the
 confirmed snapshot is available to others, even if you joined a different
 one under the same name.
 
-`status` lists active readers by name. Each reader's count includes the
-objects it used that are still in memory. These counts can overlap: if
+`status` lists active readers by name and verified root. `status --verbose`
+adds occupied slots and cache use. Each reader's count includes the objects
+it used that are still in memory. These counts can overlap: if
 two readers use the same object, the **shared 16 MiB cache** counts it
 only once. A read can evict another reader's data, even its root. The
 name still works, but the reader may need its peer again. The cache
@@ -191,13 +203,14 @@ keeps no offline copies, donates 0 B and makes no announcements.
 | Action | What ends |
 | --- | --- |
 | `collective leave town` or `leave town` at `reader>` | Cancel that reader's reads. Discard its name, peer hint and any cached objects no other reader uses. The last leave ends standalone `join`, not a host or share. |
-| `collective unserve` from a shell | Close the public listener and connections and discard the snapshot. The reader can still use cached files. |
+| `collective unserve` from a shell | Close the public listener and discard the snapshot. Readers and a foreground host stay open. Other people may keep copies. |
 | Ctrl-C, termination (`SIGTERM`), terminal loss (`SIGHUP`) or owner exit | End just that standalone session, or **both roles** if this is the foreground host. Interruption exits `130`. Closing a client tab does not stop a host. |
 | `collective stop` | End this account's host or all its standalone sessions. Wait for work to end and connections to close. Already stopped is a successful no-op. |
 
-`status` and `leave` neither contact peers nor start a host. A wrong name
-or repeated `leave` reports `Not joined` (exit `1`) without changing
-anything. If local control is unsafe, stale or lost, expect
+`leave` and `unserve` report what remains running without contacting peers
+or starting a host. A wrong name or repeated `leave` reports `Not joined`
+(exit `1`) without changing anything. If local control is unsafe,
+stale or lost, expect
 `UNKNOWN: check the owning terminal` (exit `1`), **not** confirmation of
 shutdown. Check that terminal and `status` before retrying. The command
 will not take over a stale socket or replay a request.
@@ -217,8 +230,8 @@ owners to shut down and removes only private sockets it can prove are
 stale. If any check is uncertain, you still get
 `UNKNOWN: check the owning terminal` (exit `1`), even if other sessions
 stopped. Only an all-clear prints
-`Stopped. No peer listener. No automatic start.` (exit `0`).
-Repeating the command is safe. It doesn't restore sharing permission,
+`Stopped. No host, readers, shares or peer listener. No automatic start.`
+(exit `0`). Repeating the command is safe. It doesn't restore sharing permission,
 contact peers or change your files or editions.
 
 Collective finds the control directory for you. On Linux it's
@@ -286,7 +299,7 @@ only the root. No files, subdirectories or peer addresses are saved to disk.
 
 For a root that lists `page-07.txt`, look for `Try: open town/page-07.txt`
 at the prompt or `Try: collective open town/page-07.txt` in the shell.
-If the root lists no files, there is no `Try:` suggestion. No file
+If the root lists no files, `List:` suggests listing it instead. No file
 contents have been read yet. Joining never opens a peer listener,
 serves cached bytes, donates space, announces holdings or changes a separate
 share.
@@ -329,7 +342,7 @@ examples use `town` as the snapshot's local name (alias).
 | `join <link>` | Paste another public link here. Use the name printed by `join`. |
 | `ls [path]` | `ls` or `ls town` lists the root. `ls archive` or `ls town/archive` lists a directory. |
 | `open <path>` | `open page-07.txt` or `open town/page-07.txt` reads the same file. |
-| `status` | Check cache use and what this account is sharing. |
+| `status` | See readers and what this account is sharing. `status --verbose` adds cache use and slot counts. |
 | `leave <alias>` | `leave town` closes that reader. Ctrl-D closes all readers at this prompt, not a separate share. |
 
 **After adding another snapshot**, `ls` lists the joined names. Include
@@ -413,9 +426,10 @@ If all are still cached, the read works after the publisher stops.
 
 `open` checks the directories, file and all its data before writing any
 bytes. Standard output is the exact file, including binary data or an empty
-file, with no added newline. Standard error reports loopback or cache use
-and the edition. `VERIFIED` means the bytes match that root, not that the
-publisher is trusted, the edition is current or a durable copy exists.
+file, with no added newline. Standard error reports the verified path,
+full root, byte count and loopback or cache use. `--verbose` adds the
+checks performed. `VERIFIED` means the bytes match that root, not that
+the publisher is trusted, the edition is current or a durable copy exists.
 
 | Exit | What to check |
 | --- | --- |

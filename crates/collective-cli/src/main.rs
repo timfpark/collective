@@ -11,7 +11,7 @@ mod session;
 pub mod working_folder;
 
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::process::ExitCode;
 
@@ -20,60 +20,54 @@ use link::{LinkError, PublicLink};
 use session::{Action, Operation, Owner};
 
 const HELP: &str = "\
-collective - experimental preview (DRAFT PUBLIC)
+collective - DRAFT PUBLIC | Direct (loopback only; not anonymous)
+Usage: collective <command> [--verbose] [arguments]
 
-On Linux and macOS, you can read a frozen public snapshot on this machine
-or share one after you confirm. Your original files stay editable.
-You can't create a living collection or edit one in place. This preview has
-no versioned commits, revision history, publishing or durable backup.
-
-Usage: collective <command> [arguments]
-
+Read or share a frozen public snapshot on Linux or macOS:
+  join <public-link>        Browse a snapshot. At reader>, type 'help'.
+  ls <alias[/path]>         List a joined directory, e.g. collective ls town
+  open <alias>/<path>       Read a file, e.g. collective open town/page-07.txt
+  open <public-link> <path> Read once without joining
+  serve <directory>         Review and confirm a share for anyone on this machine
+  host                      Keep readers and a share in this foreground host
+  status                    See what's running and who owns it
+  leave <alias>             Close one reader, not a share
+  unserve                   Withdraw the share, not readers or the host
+  stop                      End all sessions for this account
+  stop --recover-stale      Stop all without prompting; clear proven stale sockets
   help, -h, --help          Show this help
   version, -V, --version    Print the version
 
-Sessions on Linux and macOS:
-  host                      Run a foreground host until Ctrl-C or stop
-  join <public-link>        Verify a snapshot; attach to host or stay at reader>
-  ls <alias[/path]>         List a joined directory without opening its children
-  open <public-link> <path> Read a file once without joining
-  open <alias>/<path>       Read a file from a joined snapshot
-  leave <alias>             Close only that reader, not a share
-  serve <directory>         Review and share one frozen public snapshot
-  unserve                   Withdraw the share without stopping a reader or host
-  status                    Show owners, reader cache and what others can fetch
-  stop                      End this account's host or standalone sessions
-  stop --recover-stale      Also clear confirmed-dead local control sockets
+Up to eight readers, one share per account. Ctrl-C ends what this terminal owns.
+Keep join or serve open unless a host owns it. Only your account controls it.
+Reading shares nothing and donates 0 B. Edit originals, not snapshots.
+Memory only. No commits, publishing, durable backup, private access or Tor.
+No background service starts automatically.
+Add --verbose for details on stderr, e.g. collective status --verbose
+";
 
-After a crash, 'collective stop --recover-stale' stops all sessions for
-this account (host, reader and share) without prompting. It leaves any
-uncertain socket in place and reports UNKNOWN. Plain stop never recovers.
-Linux looks in /run/user/<euid>/collective, using /tmp/collective-<euid>
-only if the runtime directory is absent. macOS uses the collective folder
-under the directory reported by '/usr/bin/getconf DARWIN_USER_TEMP_DIR'.
+const HELP_DETAILS: &str = "\
+Use the whole quoted link: collective join '<public-link>'
+Without a host, join and serve stay in separate terminals. With a host,
+closing the calling tab does NOT end a reader or share.
+Up to eight readers share a 16 MiB temporary cache. Use the exact name
+shown by join. Open writes only verified file bytes to stdout.
 
 Already sharing ./town? Edit the original files. In another terminal on
 the same account, run 'collective unserve', then 'collective serve ./town'.
-Review and confirm the snapshot, then send the new link. Old links do not
-follow changes. Serving again is not a commit and saves no past versions.
+Review and confirm, then send the new link. Old links do not follow changes.
+Serving again is not a commit and saves no past versions or durable backup.
 
-Reading donates 0 B and shares nothing. Snapshots and the temporary cache
-stay in memory only. No background service starts automatically.
-Direct loopback only. No private or Tor-only access.
-Anyone on this machine could read your share. Only your account controls it.
-Serving stays in the foreground unless an explicit host owns it.
-
-Open writes verified file bytes to stdout and diagnostics to stderr.
-Up to eight readers share a 16 MiB cache. Use the exact alias shown by join.
-At reader>, type 'help' for commands or 'ls' to list the joined root.
-Use 'join <link>' there to add another snapshot. Then 'ls' lists aliases.
-Include the alias in paths after adding a snapshot and always in a shell.
-Use 'status' or 'leave <alias>' at reader>. Ctrl-D closes all its readers.
-Ctrl-C ends what that terminal owns. No uninstall is needed to stop.
+After a crash, 'collective stop --recover-stale' leaves uncertain sockets
+in place and reports UNKNOWN. Plain stop never recovers stale sockets.
+Linux looks in /run/user/<euid>/collective, using /tmp/collective-<euid>
+only if the runtime directory is absent. macOS uses the collective folder
+under the directory reported by '/usr/bin/getconf DARWIN_USER_TEMP_DIR'.
 ";
 
 enum Command {
-    Print(&'static str),
+    Help,
+    Version,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Local(Operation<'static>),
 }
@@ -85,10 +79,11 @@ enum CommandError {
 
 const UNAVAILABLE: CommandError =
     CommandError::Usage("Not available in draft preview. No connection attempted.");
-const TOR_ONLY: CommandError =
-    CommandError::Usage("Tor-only input unsupported. No connection attempted.");
+const TOR_ONLY: CommandError = CommandError::Usage(
+    "Tor-only input unsupported. No connection attempted. Use a compatible client.",
+);
 const INVALID_LINK: CommandError = CommandError::Usage(
-    "Invalid link. Private or Tor-only input unsupported. No connection attempted.",
+    "Invalid link. Private or Tor-only input unsupported. No connection attempted. Copy the whole quoted public link or use a compatible client.",
 );
 const JOIN_USAGE: CommandError =
     CommandError::Usage("Expected 'collective join <public-link>'. No connection attempted.");
@@ -101,16 +96,28 @@ const OPEN_USAGE: CommandError = CommandError::Usage(
     "Expected 'collective open <public-link> <path>' or 'collective open <alias>/<path>'. No connection attempted.",
 );
 
+/// Only a complete token is an option. Never rewrite a link or a component
+/// of a qualified path, even when a file is named `--verbose`.
+fn take_verbose<T: AsRef<OsStr>>(args: &mut Vec<T>) -> Result<bool, &'static str> {
+    let count = args.len();
+    args.retain(|arg| arg.as_ref() != "--verbose");
+    match count - args.len() {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err("Use --verbose only once. No connection attempted."),
+    }
+}
+
 /// Validate the whole invocation before writing anything. Neither results nor
 /// diagnostics may include rejected arguments, which can contain private links.
-fn parse_command(args: impl ExactSizeIterator<Item = OsString>) -> Result<Command, CommandError> {
-    let mut args = args.peekable();
+fn parse_command(args: impl Iterator<Item = OsString>) -> Result<(Command, bool), CommandError> {
+    let mut args: Vec<_> = args.collect();
+    let verbose = take_verbose(&mut args).map_err(CommandError::Usage)?;
+    let mut args = args.into_iter().peekable();
     let command = args.next().ok_or(CommandError::Usage("Missing command."))?;
     let action = match command.to_str() {
-        Some("help" | "-h" | "--help") => Command::Print(HELP),
-        Some("version" | "-V" | "--version") => {
-            Command::Print(concat!("collective ", env!("CARGO_PKG_VERSION"), "\n"))
-        }
+        Some("help" | "-h" | "--help") => Command::Help,
+        Some("version" | "-V" | "--version") => Command::Version,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some("host") => Command::Local(Operation::Start(Owner::Host, &[])),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -139,7 +146,7 @@ fn parse_command(args: impl ExactSizeIterator<Item = OsString>) -> Result<Comman
         Some("host" | "serve" | "unserve" | "status" | "stop") => return Err(UNAVAILABLE),
         Some("--tor-only") => return Err(TOR_ONLY),
         Some(action @ ("join" | "open" | "ls" | "leave")) => {
-            return parse_reader(action, args);
+            return Ok((parse_reader(action, args)?, verbose));
         }
         Some("storage" | "pin" | "donation") => {
             return Err(UNAVAILABLE);
@@ -151,7 +158,7 @@ fn parse_command(args: impl ExactSizeIterator<Item = OsString>) -> Result<Comman
             "This command takes no additional arguments.",
         ));
     }
-    Ok(action)
+    Ok((action, verbose))
 }
 
 fn parse_reader(
@@ -209,7 +216,9 @@ fn parse_reader(
         (_, 0) => {
             let invalid = match action {
                 "leave" | "ls" => usage,
-                _ => CommandError::Usage("Invalid reader command. No connection attempted."),
+                _ => CommandError::Usage(
+                    "Invalid reader path. Use 'collective status' to check names. No connection attempted.",
+                ),
             };
             let action = target
                 .to_str()
@@ -225,9 +234,20 @@ fn parse_reader(
 
 fn main() -> io::Result<ExitCode> {
     match parse_command(env::args_os().skip(1)) {
-        Ok(Command::Print(text)) => write_output(text.as_bytes()),
+        Ok((Command::Help, verbose)) => {
+            let code = write_output(HELP.as_bytes())?;
+            if verbose && code == ExitCode::SUCCESS {
+                io::stderr().write_all(HELP_DETAILS.as_bytes())?;
+            }
+            Ok(code)
+        }
+        Ok((Command::Version, _)) => {
+            write_output(concat!("collective ", env!("CARGO_PKG_VERSION"), "\n").as_bytes())
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        Ok(Command::Local(command)) => finish_session(session::run(command)),
+        Ok((Command::Local(command), verbose)) => {
+            finish_session(session::run(command, verbose), verbose)
+        }
         Err(error) => command_error(error),
     }
 }
@@ -252,14 +272,11 @@ fn command_error(error: CommandError) -> io::Result<ExitCode> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn finish_session(result: Result<Option<Vec<u8>>, session::Error>) -> io::Result<ExitCode> {
-    let (code, message) = match result {
-        Ok(None) => return Ok(ExitCode::SUCCESS),
-        Ok(Some(bytes)) => return write_output(&bytes),
-        Err(error) => error.diagnostic(),
-    };
-    writeln!(io::stderr(), "{message}")?;
-    Ok(ExitCode::from(code))
+fn finish_session(result: Result<(), session::Error>, verbose: bool) -> io::Result<ExitCode> {
+    match result {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(error) => Ok(ExitCode::from(error.report(false, verbose)?)),
+    }
 }
 
 fn write_stdout(bytes: &[u8]) -> io::Result<()> {

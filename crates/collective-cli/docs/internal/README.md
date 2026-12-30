@@ -5,6 +5,13 @@ session setup. Keep these paths independent of storage, networking, host
 discovery and the simulator. Reject unexpected arguments before writing
 any result. Never echo rejected input, even in diagnostics.
 
+Shell and [prompt](../../src/session/prompt.rs) strip a single `--verbose`
+token before parsing the command. Keep it local to the caller, not in
+the control or peer protocols. A standalone prompt inherits its owner's
+setting. Send extra details to stderr, never into the requested result.
+Keep consent, privacy limits, verification and recovery instructions in
+the [short view](../../../../docs/adrs/0035-collection-cli.md#short-output-safe-decisions).
+
 The [public link codec](../../src/link.rs) shares one checked constructor
 between publishers and readers. Use `PublicLink` for both; never let a
 URL library normalize the input or resolve a hostname. The parser checks
@@ -188,11 +195,17 @@ release.
   globally and once for each reader that used it.
 - The [status reply](../../src/session/status.rs) reports counts, active
   aliases, roots and live cache usage separately from the share. Never
-  expose reader endpoints. Treat inconsistent details as unknown.
+  expose reader endpoints. Treat inconsistent details as unknown. Use
+  the same summary for the shell and prompt; only `--verbose` prints
+  the slot and cache accounting.
 - `leave` shuts down the exact binding, waits for its read guards to
   drain and releases its cache claims before slot reuse. Only the last
   standalone leave ends the owner. Check endpoint release under the
   account lock in that case. One-shot reads and sharing stay independent.
+- Report remaining roles from fresh local status, not the view before a
+  leave or withdrawal. A remotely stopped owner must acknowledge shutdown
+  without waiting for the account gate the caller holds. On a local
+  prompt exit or interruption, close first, then check independent roles.
 
 ## Sharing and withdrawal
 
@@ -250,6 +263,37 @@ release.
   hold confirmations and peer replies to check slot reuse and cache pressure.
 
 ## Walkthrough evidence
+
+Run the same preview task at `0e98bd6b7b23` (measurement only, unchanged
+CLI) and at this change. From each checkout:
+
+```sh
+cargo test --locked -p collective-cli --test walkthrough \
+  visitor_opens_the_suggested_page_in_four_actions -- --exact --nocapture
+```
+
+Until [#474](https://github.com/timfpark/collective/issues/474) and
+[#483](https://github.com/timfpark/collective/issues/483) provide task
+manifests and a runner, the installed-binary test counts the same
+**four visitor actions** in both runs: install, transfer one link, join,
+open. With synthetic files provided, the publisher separately installs,
+runs `serve` and confirms. Help and status come after the first verified
+page. Count stdout for reports, stderr for notices and reader help,
+including the next `reader>` prompt. Check the five file bytes separately.
+
+| Default output on macOS | Before (lines / bytes) | After (lines / bytes) |
+| --- | --- | --- |
+| Join | 7 / 374 | 6 / 305 |
+| Open | 3 / 201 | 3 / 201 |
+| Reader help | 10 / 559 | 7 / 423 |
+| Shell help | 50 / 2882 | 24 / 1466 |
+| Status: reading | 7 / 479 | 6 / 421 |
+| Status: sharing | 9 / 565 | 7 / 441 |
+| Status: stopped | 7 / 331 | 2 / 140 |
+
+These are isolated account directories, not a clean-machine qualification
+or a human trial. The port length can affect the sharing byte count.
+This does not compare single-reader and multi-reader behavior.
 
 The [four-step visit](../../tests/walkthrough.rs) uses the installed
 publisher's link unchanged. A second visit keeps its root but routes the

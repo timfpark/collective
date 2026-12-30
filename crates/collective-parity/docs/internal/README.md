@@ -77,7 +77,8 @@
   calls, transport counters and the reader's cache after each operation.
 - [Processes](../../tests/filesystem/standalone.rs): Wait for review,
   the public link and the reader prompt, not sleeps. Reuse the joined
-  reader across shell commands. Close stdin to leave, wait for `unserve`
+  reader across shell commands. Read cache usage from `status --verbose`
+  on stderr, not the default report. Close stdin to leave, wait for `unserve`
   and the publisher's exit before offline reads. A deadline, kill-on-drop
   children and scoped temporary directories bound cleanup. For
   [local coverage](../../../../docs/check-timing.md#measure-coverage-separately)

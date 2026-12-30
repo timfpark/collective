@@ -194,10 +194,16 @@ impl<'a> Account<'a> {
         relay: &Relay,
     ) {
         let traffic = relay.take(step);
-        let status = String::from_utf8(finish(self.spawn(&["status"])).await).unwrap();
+        let out = self
+            .spawn(&["status", "--verbose"])
+            .wait_with_output()
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let status = String::from_utf8(out.stderr).unwrap();
         let cache_bytes = status
             .lines()
-            .find_map(|s| s.strip_prefix("Cache: evictable RAM only | "))
+            .find_map(|s| s.strip_prefix("Cache: "))
             .and_then(|s| s.split_once(" B used"))
             .and_then(|(n, _)| n.parse().ok())
             .expect("missing reader cache usage");

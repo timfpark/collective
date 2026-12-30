@@ -198,14 +198,17 @@ impl PrivateDir {
 fn check_notice(notice: &str, root: &Cid, attached: bool, serving: bool) {
     for required in [
         "DRAFT PUBLIC",
-        "Direct (loopback only",
-        "Reader only: never serves its temporary RAM cache",
+        "Direct (loopback only; not anonymous)",
         "Donated: 0 B",
-        "Announcing: no",
+        if attached {
+            "Foreground host keeps this reader until 'collective leave town' or host exit."
+        } else {
+            "Standalone reader. To close it: 'leave town'."
+        },
     ] {
         assert!(notice.contains(required), "{notice}");
     }
-    assert!(notice.contains(&format!("Joined town at {root} (root verified)")));
+    assert!(notice.starts_with(&format!("Joined town at {root} (root verified)")));
     let prefix = if attached { "collective " } else { "" };
     assert!(notice.contains(&format!("Try: {prefix}open town/page-07.txt")));
     assert_eq!(notice.contains("reader>"), !attached);
@@ -215,10 +218,7 @@ fn check_notice(notice: &str, root: &Cid, attached: bool, serving: bool) {
     } else {
         assert!(!notice.contains("confirmed") && !notice.contains("unserve"));
     }
-    assert_eq!(
-        notice.contains("Peer listener: none | Serving: nothing"),
-        !serving
-    );
+    assert_eq!(notice.contains("No listener. Sharing nothing."), !serving);
     for hidden in ["archive", "1890", "fixture", "127.0.0.1", "collective://"] {
         assert!(!notice.contains(hidden));
     }
@@ -231,11 +231,11 @@ pub(super) fn check_existing_share(notice: &str, attached: bool) {
         ("'collective serve' in another terminal", "")
     };
     for field in [
-        "This account is already serving a separately confirmed snapshot.",
-        "It may not be the one you joined.",
-        &format!("Share owner: {owner}. Check with '{prefix}status'."),
-        &format!("'{prefix}leave town' closes the reader, not the share."),
-        "run 'collective unserve' in a shell",
+        "Separate confirmed share for anyone on this machine.",
+        &format!("It may differ; check '{prefix}status'."),
+        &format!("Share owner: {owner}."),
+        "Leaving does not withdraw it.",
+        "Ends on owner exit or 'collective unserve' in a shell",
     ] {
         assert!(notice.contains(field), "{notice}");
     }
@@ -255,12 +255,12 @@ async fn standalone_prompt_and_shell_dispatch_on_the_same_verified_reader() {
         for field in [
             "Standalone reader",
             &format!("Joined town at {root}"),
-            &format!("{root_bytes} B used / {STORE_BYTES} B limit"),
             "Network: Direct (loopback only; not anonymous)",
             "Peer listener: none | Serving: nothing",
         ] {
             assert!(status.contains(field), "{status}");
         }
+        assert!(dir.cache_report().contains(&format!("{root_bytes} B used / {STORE_BYTES} B limit")));
         assert!(!status.contains("page-07"));
         let (out, error) = dir.spawn(&join(&root, "Town", peer)).finish(1);
         assert!(out.is_empty() && error.contains("join <link>") && error.contains("reader>"));
@@ -276,11 +276,8 @@ async fn standalone_prompt_and_shell_dispatch_on_the_same_verified_reader() {
             .unwrap();
         let (out, log) = reader.finish(0);
         assert_eq!(out, format!("{status}1890\n"));
-        assert!(log.contains("Left town.") && log.contains("hints and cache claims discarded"));
-        assert!(
-            log.contains(&format!("{} (exit 3)", failure.trim())),
-            "{log}"
-        );
+        assert!(log.contains("Left town. Reader closed. No sessions running."));
+        assert!(log.contains(&format!("{} (exit 3)", failure.lines().next().unwrap())), "{log}");
         assert!(log.contains("Not joined") && log.contains("exit 1"));
         assert_eq!(log.matches("exit 2").count(), 3);
         assert_eq!(log.matches("Invalid reader input").count(), 2);
@@ -313,18 +310,19 @@ async fn prompt_help_and_usage_are_local_and_recoverable() {
             "ls [path]",
             "ls books",
             "open <path>",
-            "open page-07.txt",
             "open books/page-07.txt",
             "status",
-            "leave <alias>",
             "leave books",
             "Ctrl-D",
             "help",
-            "shell",
+            "--verbose",
         ] {
             assert!(help.contains(hint), "missing {hint:?} in {help}");
         }
         assert!(!help.contains("exit 2"));
+        let expanded = reader.at_prompt("help --verbose");
+        assert!(expanded.contains("shell") && expanded.contains("collective unserve"));
+        assert!(expanded.contains("collective stop"));
         for (command, hint) in [
             ("open", "Usage: open <path>"),
             ("not-for-display collective://private", "help"),
@@ -335,6 +333,8 @@ async fn prompt_help_and_usage_are_local_and_recoverable() {
             ("status not-for-display", "Usage: status"),
             ("help not-for-display", "Usage: help"),
             ("open ../not-for-display", "unsafe path"),
+            ("open --verbose --verbose", "once"),
+            ("open --verbose ../not-for-display", "unsafe path"),
             ("leave ../not-for-display", "Invalid reader alias"),
             ("help not-for-display extra --tor-only", "Tor-only"),
         ] {
@@ -343,9 +343,11 @@ async fn prompt_help_and_usage_are_local_and_recoverable() {
             assert!(!error.contains("not-for-display") && !error.contains("collective://"));
         }
         assert_eq!(dir.ok("status"), before);
-        assert!(reader.at_prompt("ls").contains(LOCAL));
-        let receipt = reader.at_prompt("open page-07.txt");
+        let listing = reader.at_prompt("ls --verbose");
+        assert!(listing.contains(LOCAL) && listing.contains("without opening children"));
+        let receipt = reader.at_prompt("open --verbose page-07.txt");
         assert!(receipt.contains(DIRECT) && receipt.contains("VERIFIED books/page-07.txt"));
+        assert!(receipt.contains("Checked raw bytes"));
         drop(reader.0.as_mut().unwrap().stdin.take());
         assert_eq!(reader.finish(0).0, format!("{ROOT_NAMES}1890\n"));
         dir.ok("stop");
@@ -368,9 +370,12 @@ async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_read
         let host = dir.spawn("host");
         dir.wait_status("Foreground host");
         let share = dir.start_listener();
-        let (out, notice) = dir.spawn(&join(&root, "town", peer)).finish(0);
+        let (out, notice) = dir
+            .spawn(&format!("--verbose {}", join(&root, "town", peer)))
+            .finish(0);
         assert!(out.is_empty());
         check_notice(&notice, &root, true, true);
+        assert!(notice.contains("Checked the root CID") && notice.contains("never served"));
         let cold = dir.ok("status");
         let mut connection = TcpStream::connect(share).unwrap();
         connection.set_read_timeout(Some(WAIT)).unwrap();
@@ -388,7 +393,9 @@ async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_read
         assert_eq!(dir.spawn("open town/page-07.txt").finish(0).0, "1890\n");
         let status = dir.ok("status");
         assert!(status.contains(ONE_READER) && status.contains("never served"));
-        assert!(status.contains("Serving: 1 snapshot (separately confirmed on this account)"));
+        assert!(
+            status.contains("Serving: 1 snapshot until 'collective unserve' or the host exits.")
+        );
         dir.ok("leave town");
         let status = dir.ok("status");
         assert!(status.contains(NO_READERS) && status.contains("Serving: 1 snapshot"));
@@ -429,7 +436,7 @@ async fn joining_does_not_confirm_a_pending_share_or_treat_a_lost_owner_as_absen
             drop(client.0.as_mut().unwrap().stdin.take());
             let (out, notice) = client.finish(0);
             assert!(out.is_empty());
-            assert!(notice.contains("Reader only: never serves its temporary RAM cache"));
+            assert!(notice.contains("Donated: 0 B") && notice.contains("root verified"));
             for report in [notice, dir.ok("status")] {
                 assert!(
                     report.contains("Peer listener: none | Serving: pending (separate 'serve'")
@@ -442,6 +449,8 @@ async fn joining_does_not_confirm_a_pending_share_or_treat_a_lost_owner_as_absen
             if let Some(host) = host {
                 host.crash();
             }
+            let role = if attached { "host" } else { "share" };
+            assert!(dir.0.join("a").join(role).join("control.sock").exists());
             unknown(dir.spawn("status"));
             unknown(dir.spawn(&command));
         }
@@ -663,16 +672,28 @@ async fn eof_interrupt_and_stop_close_an_idle_prompt_without_another_line() {
         let mut share = dir.spawn("share");
         dir.wait_status("Serving: 1 snapshot");
         for end in ["eof", "interrupt", "stop"] {
-            let mut reader = dir.spawn(&join(&root, "town", peer));
-            check_notice(&reader.prompt(), &root, false, true);
+            let command = join(&root, "town", peer);
+            let mut reader = if end == "interrupt" {
+                dir.spawn(&format!("--verbose {command}"))
+            } else {
+                dir.spawn(&command)
+            };
+            let notice = reader.prompt();
+            check_notice(&notice, &root, false, true);
+            assert_eq!(notice.contains("Checked the root CID"), end == "interrupt");
             match end {
                 "eof" => drop(reader.0.as_mut().unwrap().stdin.take()),
                 "interrupt" => reader.signal(Signal::INT),
                 _ => assert!(dir.ok("stop").starts_with("Stopped.")),
             }
-            let (out, _) = reader.finish(if end == "interrupt" { 130 } else { 0 });
+            let (out, log) = reader.finish(if end == "interrupt" { 130 } else { 0 });
             assert!(out.is_empty());
             if end != "stop" {
+                assert!(log.contains(
+                    "Standalone reader ended. Still serving 1 snapshot in the serve terminal."
+                ));
+                assert!(log.contains("collective unserve"));
+                assert_eq!(log.contains("Sessions discarded: 1"), end == "interrupt");
                 assert!(!share.exited());
                 let status = dir.ok("status");
                 assert!(status.contains(NO_READERS) && status.contains("Serving: 1 snapshot"));
@@ -707,7 +728,12 @@ async fn reject_the_whole_link_and_both_processes_privacy_policy_before_dialing(
             "not-for-display.collective-grant".into(),
             "not-for-display.collective-bundle".into(),
         ] {
-            for command in [format!("join {input}"), format!("open {input} page")] {
+            for command in [
+                format!("join {input}"),
+                format!("open {input} page"),
+                format!("join --verbose {input}"),
+                format!("open --verbose {input} page"),
+            ] {
                 let (out, err) = dir.spawn(&command).finish(2);
                 assert!(out.is_empty() && err.contains("No connection attempted"));
             }
@@ -732,6 +758,8 @@ async fn reject_the_whole_link_and_both_processes_privacy_policy_before_dialing(
             }
         }
         dir.spawn(&format!("join {public} --tor-only")).finish(2);
+        dir.spawn(&format!("join --verbose {public} --tor-only"))
+            .finish(2);
         dir.spawn_with_policy(&format!("join {public}"), true)
             .finish(2);
         dir.spawn_with_policy(&format!("open {public} page"), true)

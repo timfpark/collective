@@ -13,12 +13,12 @@ use collective_object::Cid;
 use tokio::sync::RwLockWriteGuard;
 use tokio::task::{spawn_blocking, yield_now};
 
-use super::{Error, Handlers, Sessions, Share, engine, prompt, tor_only};
+use super::{Error, Handlers, Owner, Sessions, Share, engine, prompt, status, tor_only};
 use crate::control::{Attachment, Confirmation, Prepared, Rejection, Reply};
 use crate::import::{self, Capture};
 use crate::link::{PublicLink, safe_alias};
 
-async fn review(path: &Path, attached: bool) -> Result<(String, Capture), Error> {
+async fn review(path: &Path, owner: Owner, verbose: bool) -> Result<(String, Capture), Error> {
     let path = path.to_owned();
     let capture = spawn_blocking(move || import::capture(&path))
         .await
@@ -31,25 +31,27 @@ async fn review(path: &Path, attached: bool) -> Result<(String, Capture), Error>
         .filter(|name| safe_alias(name))
         .unwrap_or("snapshot")
         .to_owned();
-    show(&capture, &name, attached).map_err(|_| Error::Output)?;
+    show(&capture, &name, owner, verbose).map_err(|_| Error::Output)?;
     if !prompt::confirmed().await? {
-        return Err(Error::Declined);
+        return Err(Error::Declined {
+            attached: owner == Owner::Host,
+        });
     }
     Ok((name, capture))
 }
 
-fn show(capture: &Capture, name: &str, attached: bool) -> io::Result<()> {
+fn show(capture: &Capture, name: &str, owner: Owner, verbose: bool) -> io::Result<()> {
     let mut err = io::stderr().lock();
-    let mode = if attached {
+    let mode = if owner == Owner::Host {
         "Attached to host"
     } else {
         "Standalone serve"
     };
     writeln!(
         err,
-        "DRAFT PUBLIC | {mode} | Network: Direct (loopback only; not anonymous)"
+        "Snapshot: {:?} | Link name: {name} | {mode}",
+        capture.path
     )?;
-    writeln!(err, "Snapshot: {:?} | Link name: {name}", capture.path)?;
     let mut files = 0;
     let mut total = 0;
     for (path, contents) in &capture.entries {
@@ -64,14 +66,26 @@ fn show(capture: &Capture, name: &str, attached: bool) -> io::Result<()> {
     }
     writeln!(
         err,
-        "Files: {files} | Size: {total} B (including hidden files)"
+        "Files: {files} | Size: {total} B (including hidden files). No live updates."
     )?;
+    if verbose {
+        writeln!(
+            err,
+            "Prepared {} objects in memory. Root: {}",
+            capture.snapshot.objects().len(),
+            capture.snapshot.root().cid()
+        )?;
+    }
     writeln!(
         err,
-        "Anyone on this machine could read it. No live updates. Others may keep copies."
+        "{} | Donated: 0 B\nAnyone on this machine could read it and keep copies.",
+        status::DIRECT
     )?;
-    if attached {
-        writeln!(err, "Closing this tab will NOT stop sharing.")?;
+    if owner == Owner::Host {
+        writeln!(
+            err,
+            "Confirm within 5 minutes. Closing this tab will NOT stop sharing."
+        )?;
         write!(
             err,
             "Share until 'collective unserve' or the foreground host exits? [y/N] "
@@ -79,7 +93,7 @@ fn show(capture: &Capture, name: &str, attached: bool) -> io::Result<()> {
     } else {
         write!(
             err,
-            "Share until 'collective unserve', 'collective stop', Ctrl-C here or this terminal closes? [y/N] "
+            "Share until 'collective unserve', Ctrl-C here or this terminal closes? [y/N] "
         )?;
     }
     err.flush()
@@ -91,9 +105,16 @@ pub(super) struct Pending {
     root: Cid,
 }
 
-pub(super) async fn attach(client: Attachment, path: &Path) -> Result<Pending, Error> {
+pub(super) async fn attach(
+    client: Attachment,
+    path: &Path,
+    verbose: bool,
+) -> Result<Pending, Error> {
     let mut reservation = client.reserve().await??;
-    let (name, capture) = match reservation.review(review(path, true)).await? {
+    let (name, capture) = match reservation
+        .review(review(path, Owner::Host, verbose))
+        .await?
+    {
         Ok(approved) => approved,
         Err(error) => {
             reservation.decline().await?;
@@ -123,9 +144,8 @@ impl Pending {
 fn output(link: &PublicLink) -> io::Result<Vec<u8>> {
     writeln!(
         io::stderr(),
-        "Serving {} at {}. No live updates. Use 'collective unserve' to withdraw.",
-        link.available_alias(&[]),
-        link.root()
+        "Serving {}. No live updates. To withdraw: collective unserve",
+        link.available_alias(&[])
     )?;
     Ok(format!("{link}\n").into_bytes())
 }
@@ -133,10 +153,10 @@ fn output(link: &PublicLink) -> io::Result<Vec<u8>> {
 impl<F: Handlers> Sessions<F> {
     pub(super) async fn serve(&self, path: &Path) -> Result<(), Error> {
         let slot = Self::reserve(&self.share)?;
-        let (name, capture) = review(path, false).await?;
+        let (name, capture) = review(path, self.owner, self.verbose).await?;
         drop(capture.entries);
         let ready = Ready::stage(None, name, capture.snapshot).await?;
-        let link = ready.listen(slot, false).await?;
+        let link = ready.listen(slot, self.owner, self.verbose).await?;
         if crate::write_output(&link)? != ExitCode::SUCCESS {
             return Err(Error::Output);
         }
@@ -165,7 +185,7 @@ impl<F: Handlers> Sessions<F> {
             Ready::stage(self.foreground.as_ref(), name, snapshot).await
         };
         Ok(match confirm.run(work).await? {
-            Ok(ready) => ready.listen(slot, true).await,
+            Ok(ready) => ready.listen(slot, self.owner, self.verbose).await,
             Err(reason) => Err(reason),
         })
     }
@@ -217,17 +237,26 @@ impl Ready {
         })
     }
 
-    async fn listen(self, mut slot: RwLockWriteGuard<'_, Option<Share>>, attached: bool) -> Reply {
+    async fn listen(
+        self,
+        mut slot: RwLockWriteGuard<'_, Option<Share>>,
+        owner: Owner,
+        verbose: bool,
+    ) -> Reply {
         let address = peer::start(&self.host).await?;
         let link =
             PublicLink::new(self.root, &self.name, address).map_err(|_| Rejection::Failed)?;
-        let receipt = if attached {
+        let receipt = if owner == Owner::Host {
             writeln!(
                 io::stderr(),
-                "Sharing confirmed: 1 snapshot | Direct (loopback only) | Stored: {} B",
-                self.bytes
+                "Sharing confirmed: 1 snapshot | {}",
+                status::DIRECT
             )
             .map_err(|_| Rejection::Failed)?;
+            if verbose {
+                writeln!(io::stderr(), "Stored: {} B", self.bytes)
+                    .map_err(|_| Rejection::Failed)?;
+            }
             link.to_string().into_bytes()
         } else {
             output(&link).map_err(|_| Rejection::Failed)?

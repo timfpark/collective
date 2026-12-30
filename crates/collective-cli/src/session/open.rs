@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 
 use super::{
     Action, Error, Handlers, Operation, Owner, Rejection, Response, Sessions, engine, reader,
+    status,
 };
 use crate::control::{Attachment, FileRead};
 use crate::link::PublicLink;
@@ -19,6 +20,7 @@ use crate::link::PublicLink;
 pub(super) async fn run(
     operation: &Operation<'_>,
     client: Option<(Attachment, Owner)>,
+    verbose: bool,
 ) -> Result<(), Error> {
     let (client, owner) = match client {
         Some(pair) => pair,
@@ -27,7 +29,7 @@ pub(super) async fn run(
                 return Err(Error::Unknown);
             };
             let read = once(None, link, path).await?;
-            return output(read, path, "Standalone").await;
+            return output(read, path, "Standalone, one read", verbose).await;
         }
     };
     let mode = match owner {
@@ -40,11 +42,11 @@ pub(super) async fn run(
             if read.root != *link.root() {
                 return Err(Error::Unknown);
             }
-            output(read, path, mode).await
+            output(read, path, "Attached to host, one read", verbose).await
         }
         Operation::Reader(Action::Open(target)) => {
             let read = client.open(target.as_bytes()).await??;
-            output(read, target, mode).await
+            output(read, target, mode, verbose).await
         }
         _ => Err(Error::Unknown),
     }
@@ -130,28 +132,37 @@ pub(super) async fn read(source: &mut reader::Source<'_>, root: &Cid, path: &str
     }
 }
 
-pub(super) async fn output(read: FileRead, target: &str, mode: &str) -> Result<(), Error> {
+pub(super) async fn output(
+    read: FileRead,
+    target: &str,
+    mode: &str,
+    verbose: bool,
+) -> Result<(), Error> {
     // The prompt has received the complete result; stdout may block.
     drop(read.delivery);
-    let source = if read.network {
-        "Network: Direct (loopback only; not anonymous)"
-    } else {
-        "Local cache; 0 peer requests"
-    };
-    writeln!(io::stderr(), "DRAFT PUBLIC | {mode} | {source}")?;
     let bytes = match read.bytes {
         Ok(bytes) => bytes,
         Err(reason) => {
-            writeln!(io::stderr(), "Edition: {}", read.root)?;
-            return Err(reason.into());
+            return Err(Error::Read {
+                reason,
+                root: read.root,
+                network: read.network,
+            });
         }
     };
     writeln!(
         io::stderr(),
-        "VERIFIED {target} against {} ({} B)",
+        "VERIFIED {target} against {} ({} B)\n{} | {mode}",
         read.root,
-        bytes.len()
+        bytes.len(),
+        status::source(read.network)
     )?;
+    if verbose {
+        writeln!(
+            io::stderr(),
+            "Checked raw bytes against each CID before decoding, then the path, required links and file data."
+        )?;
+    }
 
     // Like prompt stdin, a full output pipe must not block signals, stop or
     // runtime shutdown. The writer owns verified bytes, never session state.
