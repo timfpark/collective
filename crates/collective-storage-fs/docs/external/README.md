@@ -2,8 +2,10 @@
 
 The [public API](../../src/lib.rs) implements the
 [storage protection contract](../../../collective-storage/src/protection/mod.rs).
-It does not expose the [internal SQLite object layer](../internal/README.md#immutable-objects),
-implement `LocalStore` or certify a durable save.
+The [internal SQLite adapter](../internal/README.md#account-store) can
+reopen a cleanly closed inventory of objects, metadata and pins under two
+space limits. It is not a public `LocalStore` and does not yet recover
+interrupted writes or certify a saved edition.
 
 ## Open one generation
 

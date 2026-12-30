@@ -1,7 +1,8 @@
 //! Account storage for Linux and macOS (ADRs 0025, 0026 and 0031).
 //! Keep generation keys in the macOS Data Protection Keychain or an
 //! enrolled Linux KeePassXC FreeDesktop Secret Service.
-//! The SQLite object layer is internal. No `LocalStore` or save barrier yet.
+//! The internal SQLite adapter stages protected objects, metadata and pins
+//! under logical and physical limits. No public `LocalStore` or recovery yet.
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 

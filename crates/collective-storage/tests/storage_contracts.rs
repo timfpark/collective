@@ -574,6 +574,9 @@ fn pinned_objects_cannot_be_deleted_or_evicted_under_storage_pressure() {
     let pin_err = block_on_ready(store.delete_object(&cid_pinned)).unwrap_err();
     assert_eq!(pin_err, LocalStoreError::Pinned(cid_pinned.clone()));
     assert!(pin_err.is_pinned());
+    let other_pin = LocalStoreError::Pinned(cid_future_pin.clone());
+    assert_eq!(pin_err.to_string(), other_pin.to_string());
+    assert_eq!(format!("{pin_err:?}"), format!("{other_pin:?}"));
     assert_eq!(
         block_on_ready(store.get_object(&cid_pinned)).unwrap(),
         bytes_pinned

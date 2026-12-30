@@ -24,12 +24,15 @@ pub(crate) fn provider() -> MacKeychain {
 
 #[test]
 fn a_wrong_or_missing_item_never_reinitializes_the_database() {
-    use crate::objects::{ObjectStore, tests::with_account};
+    use crate::objects::{
+        ObjectStore,
+        tests::{LIMITS, with_account},
+    };
 
     with_account(|account, path| {
         let items = Arc::new(Mutex::new(Items::default()));
         let keychain = MacKeychain::connect(items.clone()).unwrap();
-        drop(ObjectStore::create_confirmed(account, &keychain).unwrap());
+        drop(ObjectStore::create_confirmed(account, &keychain, LIMITS).unwrap());
         let data = std::fs::read(path.join("data")).unwrap();
         let missing = provider();
         assert_eq!(
@@ -46,6 +49,42 @@ fn a_wrong_or_missing_item_never_reinitializes_the_database() {
         assert_eq!(items.lock().unwrap().entries.len(), 1);
         items.lock().unwrap().substitute = false;
         ObjectStore::open(account, &keychain).unwrap();
+    });
+}
+
+#[test]
+fn lease_loss_discards_the_live_batch_and_unavailable_custody_cannot_reopen_it() {
+    use crate::objects::{ObjectStore, tests};
+    use collective_storage::MetadataNamespace;
+
+    tests::with_account(|account, _| {
+        let items = Arc::new(Mutex::new(Items::default()));
+        let keychain = MacKeychain::connect(items.clone()).unwrap();
+        let mut store = ObjectStore::create_confirmed(account, &keychain, tests::LIMITS).unwrap();
+        let (cid, _) = tests::object(b"retained");
+        let ns = MetadataNamespace::from_static("sample");
+        store.pin_object(&cid).unwrap();
+        store
+            .put_metadata(&ns, b"k", Arc::from(&b"saved"[..]))
+            .unwrap();
+        store.flush().unwrap();
+        store.unpin_object(&cid).unwrap();
+        store.delete_metadata(&ns, b"k").unwrap();
+        items.lock().unwrap().reads.push_back(-25308);
+        assert_eq!(store.flush(), Err(ProtectionError::Locked.into()));
+        assert_eq!(store.storage_usage(), Err(ProtectionError::Locked.into()));
+        items.lock().unwrap().reads.push_back(-25291);
+        assert_eq!(
+            ObjectStore::open(account, &keychain).err(),
+            Some(ProtectionError::Unavailable.into())
+        );
+        let mut reopened = ObjectStore::open(account, &keychain).unwrap();
+        assert!(reopened.is_pinned(&cid).unwrap());
+        assert_eq!(
+            reopened.get_metadata(&ns, b"k").unwrap().unwrap().as_ref(),
+            b"saved"
+        );
+        assert_eq!(items.lock().unwrap().entries.len(), 1);
     });
 }
 
