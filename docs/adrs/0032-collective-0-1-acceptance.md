@@ -2,7 +2,7 @@
 title: Collective 0.1 and the two-computer acceptance contract
 description: What Sam and Maya must demonstrate with one blog, two clean computers and one collection URL.
 author: Collective contributors
-ms.date: 2026-12-29
+ms.date: 2026-12-30
 ms.topic: reference
 keywords:
   - adr
@@ -40,7 +40,11 @@ sets the acceptance criteria only. It records no passes, selects no
 algorithms and amends no earlier decision. Human review of this record
 does not authorize a lab, a new link, a listener or deployment.
 
-Status: Accepted
+Status: Accepted; amended 2026-12-30 by [ADR 0038](./0038-link-targets.md)
+
+*ADR 0038 names the reader's exact citation `link --snapshot`. The
+handoff still transfers only the collection link. Maya derives the
+snapshot citation locally.*
 
 ## Five different receipts
 
@@ -196,7 +200,7 @@ Sam   collective link blog                       -> U
 Maya  collective join --fixed '<U>'              -> blog at verified root R
 Maya  collective ls blog                         -> index.html, posts/
 Maya  collective open blog/posts/hello-world.html -> Hello again
-Maya  collective link --files blog               -> F
+Maya  collective link --snapshot blog            -> F
 Sam   collective unshare blog                    -> fresh fetch fails
 ```
 
@@ -226,7 +230,7 @@ Maya starts with an empty account and receives only U.
 Maya  collective join --fixed '<U>'               -> blog at R
 Maya  collective ls blog                          -> index.html, posts/
 Maya  collective open blog/posts/hello-world.html -> Hello again
-Maya  collective link --files blog                -> F
+Maya  collective link --snapshot blog             -> F
 Maya  collective pin add blog                     -> review R, cost; confirm
                                                   -> R retained here
 Sam   collective unshare blog                     -> uncached fetch fails
@@ -258,6 +262,7 @@ Jo retains P1 so availability does not depend on continued serving.
 
 ```text
 Jo    collective join --fixed '<U>'              -> P1
+Jo    collective link --snapshot blog            -> F
 Jo    collective pin add blog                    -> confirm P1
 Maya  collective join --follow '<U>'             -> P1
 Maya  collective open blog/posts/hello-world.html -> Hello
@@ -287,11 +292,11 @@ and a distinct newer candidate. Keep the publisher disconnected.
 ```text
 N     Save the M3 fixture, both releases and their citations. Close.
 N+1   Restore on a clean device under fresh local protection. Stay offline.
-N+1   collective open '<P1-files-link>' posts/hello-world.html -> Hello
-N+1   collective open '<P2-files-link>' posts/hello-world.html -> Hello again
+N+1   collective open '<P1-snapshot-link>' posts/hello-world.html -> Hello
+N+1   collective open '<P2-snapshot-link>' posts/hello-world.html -> Hello again
       Recheck the folder binding. Change the post to New and review it.
 N+1   collective commit "New edition"
-N+1   collective open '<P1-files-link>' posts/hello-world.html -> Hello
+N+1   collective open '<P1-snapshot-link>' posts/hello-world.html -> Hello
 ```
 
 [#570](https://github.com/timfpark/collective/issues/570) preserves the
