@@ -1,5 +1,4 @@
-//! The private directory is the local out-of-band channel. Only public
-//! fixtures cross it. Nothing in it is authority for an off-machine test.
+//! Private local file helpers and the loopback-only rehearsal permission.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -34,19 +33,27 @@ pub fn check_directory(dir: &Path) -> Result<()> {
 }
 
 pub fn read<T: DeserializeOwned>(dir: &Path, name: &str) -> Result<T> {
-    let path = dir.join(name);
-    let meta = fs::symlink_metadata(&path).map_err(|_| Rejected)?;
+    serde_json::from_slice(&read_bytes(dir, name)?).map_err(|_| Rejected)
+}
+
+pub fn read_bytes(dir: &Path, name: &str) -> Result<Vec<u8>> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(dir.join(name))
+        .map_err(|_| Rejected)?;
+    let meta = file.metadata().map_err(|_| Rejected)?;
     if !meta.is_file() || !private(&meta) || meta.len() > MAX_FILE {
         return Err(Rejected);
     }
     let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(MAX_FILE + 1).read_to_end(&mut bytes))
+    file.take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)
         .map_err(|_| Rejected)?;
     if bytes.len() as u64 > MAX_FILE {
         return Err(Rejected);
     }
-    serde_json::from_slice(&bytes).map_err(|_| Rejected)
+    Ok(bytes)
 }
 
 /// Publish only complete records. A second invocation cannot replace a
@@ -62,10 +69,14 @@ pub fn publish(dir: &Path, name: &str, value: &impl Serialize) -> Result<()> {
 
 pub async fn wait_for(dir: &Path, name: &str) -> Result<()> {
     let file = dir.join(name);
-    while !file.try_exists().map_err(|_| Rejected)? {
+    loop {
+        match fs::symlink_metadata(&file) {
+            Ok(meta) if meta.is_file() && private(&meta) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+            _ => return Err(Rejected),
+        }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    Ok(())
 }
 
 pub fn stop(dir: &Path) -> Result<()> {
@@ -82,6 +93,10 @@ pub fn stop(dir: &Path) -> Result<()> {
 }
 
 pub type Fingerprint = [u8; 32];
+
+pub fn sha256(bytes: &[u8]) -> Fingerprint {
+    digest(&SHA256, bytes).as_ref().try_into().expect("SHA-256")
+}
 
 pub fn build() -> Result<Fingerprint> {
     let mut binary =
@@ -114,7 +129,22 @@ pub struct Offer {
 
 impl Offer {
     pub fn server_name(key: &[u8]) -> Fingerprint {
-        digest(&SHA256, key).as_ref().try_into().expect("SHA-256")
+        sha256(key)
+    }
+
+    pub fn check_pair(responder: &Self, reader: &Self) -> Result<()> {
+        if responder.role != Role::Responder
+            || reader.role != Role::Reader
+            || responder.name != Self::server_name(&responder.key)
+            || responder.name == reader.name
+            || responder.key == reader.key
+            || responder.key == [0; 32]
+            || reader.key == [0; 32]
+            || reader.name == [0; 32]
+        {
+            return Err(Rejected);
+        }
+        Ok(())
     }
 }
 
@@ -143,17 +173,8 @@ impl Permit {
         }
         let responder: Offer = read(dir, "responder")?;
         let reader: Offer = read(dir, "reader")?;
-        if responder.role != Role::Responder
-            || reader.role != Role::Reader
-            || responder.build != build
-            || reader.build != build
-            || responder.name != Offer::server_name(&responder.key)
-            || responder.name == reader.name
-            || responder.key == reader.key
-            || responder.key == [0; 32]
-            || reader.key == [0; 32]
-            || reader.name == [0; 32]
-        {
+        Offer::check_pair(&responder, &reader)?;
+        if responder.build != build || reader.build != build {
             return Err(Rejected);
         }
         Ok(Self {

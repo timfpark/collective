@@ -459,10 +459,12 @@ dependencies = [
  "collective-tokio",
  "collective-transport",
  "futures-io",
+ "nix",
  "rcgen",
  "rustix",
  "serde",
  "serde_json",
+ "socket2",
  "tempfile",
  "tokio",
  "tokio-rustls",
@@ -1215,6 +1217,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

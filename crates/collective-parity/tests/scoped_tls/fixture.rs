@@ -24,9 +24,20 @@ pub struct Credential {
     pub permission: Permission,
 }
 
-struct KnownContacts(Vec<ContactBody>);
+struct KnownContacts(Vec<(ContactBody, Bytes)>);
 
 pub fn contacts(bodies: Vec<ContactBody>) -> ContactRoutes {
+    contacts_by_id(
+        bodies
+            .into_iter()
+            .enumerate()
+            .map(|(slot, body)| (body, Bytes::from(format!("contact-{slot}"))))
+            .collect(),
+    )
+}
+
+/// R1 can pin the checked handoff's digest instead of a process-local slot.
+pub fn contacts_by_id(bodies: Vec<(ContactBody, Bytes)>) -> ContactRoutes {
     ContactRoutes::new(
         RoutingPolicy::direct_only(),
         ContactLimits {
@@ -42,23 +53,21 @@ impl ContactVerifier for KnownContacts {
     fn active_key(&self, peer: &ScopedPeer, key: &[u8]) -> bool {
         self.0
             .iter()
-            .any(|b| peer == &b.subject && key == b.verification_key)
+            .any(|(b, _)| peer == &b.subject && key == b.verification_key)
     }
 
     fn adapter_matches(&self, peer: &ScopedPeer, endpoint: &ContactEndpoint) -> bool {
         self.0
             .iter()
-            .any(|b| peer == &b.subject && b.endpoints.contains(endpoint))
+            .any(|(b, _)| peer == &b.subject && b.endpoints.contains(endpoint))
     }
 
     fn verify_owner(&self, body: &ContactBody, evidence: &[u8]) -> Option<Bytes> {
         if evidence != b"fixture" {
             return None;
         }
-        // An immutable fixture slot identifies the entire checked body, not
-        // just its revision or the address shared by two successive contacts.
-        let slot = self.0.iter().position(|b| b == body)?;
-        Some(Bytes::from(format!("contact-{slot}")))
+        let (_, id) = self.0.iter().find(|(b, _)| b == body)?;
+        Some(id.clone())
     }
 
     fn independently_confirmed(
@@ -72,11 +81,15 @@ impl ContactVerifier for KnownContacts {
 }
 
 pub fn windows(clock: Arc<dyn Clock>) -> ClientWindows {
+    windows_for(clock, LIFETIME)
+}
+
+pub fn windows_for(clock: Arc<dyn Clock>, lifetime: DurationNs) -> ClientWindows {
     ClientWindows::new(
         clock,
         os_rng_source().unwrap().crypto_stream("parity reader"),
-        LIFETIME,
-        LIFETIME,
+        lifetime,
+        lifetime,
     )
 }
 

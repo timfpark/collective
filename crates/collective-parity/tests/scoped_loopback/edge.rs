@@ -1,5 +1,5 @@
-//! The only sockets are bound by LoopbackTcpListener. Pin its live descriptor
-//! in the dialer independently of the contact offered to the router.
+//! Pin the live descriptor independently of the contact offered to the
+//! router. Only the R1 example supplies a different, restricted TCP opener.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -14,8 +14,8 @@ use collective_runtime::{
 };
 use collective_transport::{
     AsyncRead, AsyncWrite, BoxAsyncStream, ClientIdentity, ClientWindow, ClientWindows,
-    ContactBody, ContactPurpose, ContactScope, ContactTimeNs, EndpointDescriptor, PeerId,
-    ScopedPeer, ServingRole, SessionStream, SessionTarget, SessionValidity, StreamDialer,
+    ContactBody, ContactEndpoint, ContactPurpose, ContactScope, ContactTimeNs, EndpointDescriptor,
+    PeerId, ScopedPeer, ServingRole, SessionStream, SessionTarget, SessionValidity, StreamDialer,
     StreamListener, TransportError, TransportKind, box_async_stream,
 };
 use rcgen::CertificateParams;
@@ -156,12 +156,46 @@ struct Selection {
     socket: Arc<Semaphore>,
 }
 
-#[derive(Default)]
 pub struct Dialer {
     allowed: Mutex<BTreeMap<EndpointDescriptor, Selection>>,
+    tcp: Box<dyn OpenTcp>,
+}
+
+pub(super) trait OpenTcp: Send + Sync {
+    fn open<'a>(
+        &'a self,
+        endpoint: &'a ContactEndpoint,
+        cancel: CancellationToken,
+        evidence: &'a Evidence,
+    ) -> BoxFuture<'a, Result<BoxAsyncStream, TransportError>>;
+}
+
+impl OpenTcp for LoopbackTcpDialer {
+    fn open<'a>(
+        &'a self,
+        endpoint: &'a ContactEndpoint,
+        cancel: CancellationToken,
+        evidence: &'a Evidence,
+    ) -> BoxFuture<'a, Result<BoxAsyncStream, TransportError>> {
+        evidence.counts.lock().unwrap().dials += 1;
+        self.dial(&endpoint.descriptor, cancel)
+    }
+}
+
+impl Default for Dialer {
+    fn default() -> Self {
+        Self::with_tcp(LoopbackTcpDialer)
+    }
 }
 
 impl Dialer {
+    pub(super) fn with_tcp(tcp: impl OpenTcp + 'static) -> Self {
+        Self {
+            allowed: Mutex::default(),
+            tcp: Box::new(tcp),
+        }
+    }
+
     pub fn select(&self, site: &Endpoint, validity: &SessionValidity) {
         self.select_client(
             site.client.clone(),
@@ -231,10 +265,13 @@ impl StreamDialer for Dialer {
             selected.validity.check()?;
             // An observer, not a queue: a second socket before the pool has
             // dropped the first is a test failure, not a wait or a retry.
-            let socket = selected.socket.try_acquire_owned().unwrap();
-            selected.evidence.counts.lock().unwrap().dials += 1;
-            let tcp = LoopbackTcpDialer
-                .dial(&selected.client.identities.descriptor, cancel.clone())
+            let socket = selected
+                .socket
+                .try_acquire_owned()
+                .map_err(|_| TransportError::Rejected)?;
+            let tcp = self
+                .tcp
+                .open(&target.endpoint, cancel.clone(), &selected.evidence)
                 .await?;
             selected.evidence.counts.lock().unwrap().connected += 1;
             let bound = selected

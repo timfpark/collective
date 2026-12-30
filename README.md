@@ -114,7 +114,9 @@ checks loopback TCP object exchange and compares verified filesystem reads
 in simulation with separate `collective` processes on one machine.
 Separate tests use temporary identities to check TLS authentication in
 memory and verify that a peer move ends HTTP connection reuse over
-loopback TCP. The `collective` preview remains plaintext.
+loopback TCP. The [R1 lab example](./crates/collective-parity/docs/external/r1.md)
+has separate, restricted LAN commands for a future supervised test. The
+`collective` preview remains plaintext and loopback-only.
 The [account storage library](./crates/collective-storage-fs/README.md)
 encrypts local records, checks private file access and can keep storage
 keys in the [macOS Data Protection Keychain](./platform/macos/README.md)
@@ -129,7 +131,7 @@ still keeps objects in memory.
 The [public object and history formats](./spec/README.md#check-the-frozen-public-formats)
 are frozen and available in the format library. The preview still uses drafts.
 Non-loopback TCP, Tor, production disk storage, durable filesystem
-editions and filesystem mounts are not yet built. The
+editions and filesystem mounts are not yet available in `collective`. The
 [architecture decision records](./docs/adrs/README.md) track the choices we
 make, the alternatives we consider, and the trade-offs we accept along the way.
 

@@ -37,9 +37,11 @@ tokio-util = { workspace = true, features = ["compat"] }
 collective-fs = { path = "../collective-fs" }
 collective-sim = { path = "../collective-sim" }
 futures-io = { workspace = true }
+nix = { workspace = true, features = ["net", "poll"] }
 rustix.workspace = true
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
+socket2 = { workspace = true, features = ["all"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["process", "signal"] }
 

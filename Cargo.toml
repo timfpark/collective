@@ -70,6 +70,7 @@ serde_json = { version = "1", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.10", default-features = false }
 sha2-11 = { package = "sha2", version = "0.11", default-features = false, features = ["zeroize"] }
 signal-hook = { version = "0.4", default-features = false }
+socket2 = { version = "0.6", default-features = false }
 subtle = { version = "2.6", default-features = false }
 swift-bridge = { version = "0.1.59", default-features = false }
 swift-bridge-build = { version = "0.1.59", default-features = false }

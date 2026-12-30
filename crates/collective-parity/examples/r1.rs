@@ -1,4 +1,4 @@
-//! ADR 0020 R1a. Dev-only, one computer, no LAN adapter or authorization.
+//! ADR 0020 R1a. Dev-only loopback rehearsal and separately gated LAN roles.
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "../tests/r1/main.rs"]
@@ -12,7 +12,7 @@ async fn main() -> ExitCode {
     match lab::run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("R1 loopback stopped: {error:?}");
+            eprintln!("R1 stopped: {error:?}");
             ExitCode::FAILURE
         }
     }
@@ -20,6 +20,6 @@ async fn main() -> ExitCode {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn main() -> ExitCode {
-    eprintln!("R1 rehearsal requires macOS or Linux");
+    eprintln!("R1 requires macOS or Linux");
     ExitCode::FAILURE
 }
