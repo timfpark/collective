@@ -34,6 +34,8 @@ defaults.
   `crash_host` discards them. `restart_host` returns a new context.
   `depart_host` is permanent.
 - [`store`](../../src/store.rs): `SimLocalStore` implements `LocalStore`.
+  The default verifies draft CIDs. For a public v1 trace, register the
+  host with `HostConfig::with_storage_policy(FormatPolicy::DurableOnly)`.
   Call `flush` to make changes survive a crash and `usage_snapshot` to
   compare live and durable bytes. Use `inject_next_io_error` or
   `corrupt_stored_object` to test recovery.

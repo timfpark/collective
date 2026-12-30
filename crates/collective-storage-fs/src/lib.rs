@@ -19,6 +19,8 @@ mod secret_service;
 #[cfg(target_os = "macos")]
 pub use keychain::{MacKeychain, MacKeychainError};
 pub use keys::{GenerationKey, SodiumProtection};
+#[cfg(feature = "parity-harness")]
+pub use objects::parity_harness;
 pub use objects::{FsLocalStore, Limits, RetentionSource};
 pub use private::PrivateDirectory;
 pub use protection::VerifiedInventory;

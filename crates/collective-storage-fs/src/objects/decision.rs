@@ -236,6 +236,8 @@ impl Head {
         bytes.extend(id.store);
         bytes.extend(id.generation);
         bytes.extend_from_slice(&sealed);
+        #[cfg(feature = "parity-harness")]
+        super::cuts::sealed(&sealed);
 
         let mut file = dir.create_file(SWITCH).map_err(io_error)?;
         cut!(BeforeMarkerWrite);

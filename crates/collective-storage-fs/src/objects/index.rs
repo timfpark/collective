@@ -248,6 +248,11 @@ impl Index {
         root.extend(self.revision.to_be_bytes());
         root.extend_from_slice(&proof);
         root.extend_from_slice(&sealed);
+        #[cfg(feature = "parity-harness")]
+        {
+            super::cuts::sealed(&sealed);
+            super::cuts::sealed(&root);
+        }
         Ok(root.into())
     }
 

@@ -3,20 +3,24 @@
 
 macro_rules! cut {
     ($point:ident) => {
-        #[cfg(test)]
-        crate::objects::fault::hit(crate::objects::fault::Point::$point)?;
+        #[cfg(any(test, feature = "parity-harness"))]
+        crate::objects::cuts::hit(crate::objects::cuts::Point::$point)?;
     };
 }
 
 mod adapter;
 mod batch;
 mod capacity;
+#[cfg(any(test, feature = "parity-harness"))]
+mod cuts;
 mod database;
 mod decision;
 #[cfg(test)]
 mod fault;
 mod gc;
 mod index;
+#[cfg(feature = "parity-harness")]
+pub mod parity_harness;
 mod recovery;
 #[cfg(test)]
 pub(crate) mod tests;

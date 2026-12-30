@@ -266,6 +266,19 @@ pub(crate) struct Keys {
 }
 
 impl Keys {
+    #[cfg(feature = "parity-harness")]
+    pub(crate) fn fingerprints(
+        &self,
+        out: &mut Vec<crate::parity_harness::Fingerprint>,
+    ) -> Result<()> {
+        self.material.with(|keys| {
+            for key in keys {
+                out.extend(crate::parity_harness::Fingerprint::forms(key)?);
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn check_access(&self) -> Result<()> {
         (self.access)(&self.material)
     }
