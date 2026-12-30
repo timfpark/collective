@@ -92,6 +92,8 @@ These commands produce separate reports, never inputs to `compare`:
   an index on the same ordered data leaves.
   Use [`--case parallel`](./filesystem-parallel.md) in `filesystem-experiment`
   to overlap independent index requests without changing the layout.
+  Use [`--case batch`](./filesystem-batch.md) to compare those schedules
+  with one bounded request for up to four missing pages.
   The separate [Full and protected runs](./filesystem-experiment.md#full-and-protected-runs)
   cover both sweeps, the composition, directories and all five filesystem
   shard factors.

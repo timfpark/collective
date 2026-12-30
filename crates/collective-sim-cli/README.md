@@ -49,6 +49,8 @@ checks ordered directories with both inline and indexed files. The
 those directories and data cuts fixed while files grow and shrink.
 The [page read trial](./docs/external/filesystem-parallel.md) compares
 one and four concurrent requests for the same objects. The
+[batch trial](./docs/external/filesystem-batch.md) sends several missing
+page identifiers in one simulated request on that same archive. The
 [filesystem shard experiment](./docs/external/filesystem-shards.md) measures
 how many bytes and how much time it takes to preserve those edits. A
 separate [local benchmark](./docs/external/filesystem-benchmark.md) checks

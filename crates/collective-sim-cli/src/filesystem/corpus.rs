@@ -79,6 +79,7 @@ pub(crate) enum Case {
     Catalogs,
     Manifests,
     Parallel,
+    Batch,
 }
 
 impl Case {
@@ -107,6 +108,7 @@ impl Case {
             Self::Catalogs => "catalogs",
             Self::Manifests => "manifests",
             Self::Parallel => "parallel",
+            Self::Batch => "batch",
         }
     }
 }
@@ -279,7 +281,7 @@ impl Workload {
             Case::Combined => combined::populate(&mut w)?,
             Case::Catalogs => catalogs::populate(&mut w)?,
             Case::Manifests => manifests::populate(&mut w)?,
-            Case::Parallel => parallel::populate(&mut w)?,
+            Case::Parallel | Case::Batch => parallel::populate(&mut w)?,
         }
         w.schedule(case)?;
         Ok(w)
@@ -296,7 +298,7 @@ impl Workload {
         if case == Case::Manifests {
             return manifests::schedule(self, &mut rng);
         }
-        if case == Case::Parallel {
+        if matches!(case, Case::Parallel | Case::Batch) {
             return parallel::schedule(self);
         }
         for (target, checkpoint) in self.checkpoints.iter().enumerate() {
@@ -532,7 +534,7 @@ impl Corpus {
             Case::Combined => ready(combined::check(&workload))?,
             Case::Catalogs => ready(catalogs::check(&workload))?,
             Case::Manifests => ready(manifests::check(&workload))?,
-            Case::Parallel => vec![ready(combined::replayed(
+            Case::Parallel | Case::Batch => vec![ready(combined::replayed(
                 case,
                 graph::Profile::Ordered(manifests::Manifest::Indexed),
                 &workload,

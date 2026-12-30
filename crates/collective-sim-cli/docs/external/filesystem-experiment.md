@@ -25,7 +25,8 @@ The [personal web cases](#personal-web) use the same flat control.
 These and [`combined`](#combined-public-tree) report `control` and
 `profiles` under each `layouts[]` entry instead of once.
 [`parallel`](./filesystem-parallel.md) shares one ordered/anchored
-`control` between two request schedules in `arms[]`.
+`control` between two request schedules in `arms[]`. [`batch`](./filesystem-batch.md)
+adds a third schedule on the same pages.
 
 ## Pairing the observations
 
@@ -40,7 +41,7 @@ version and `link_profile_sha256`. Pair by profile, seed, `target_index`
 and `phase`. Never combine direct and simulated Tor. On each `broadband`
 profile one publisher holds the verified objects. The reader knows only
 that publisher. There is no background traffic. Only the personal web cases,
-`combined`, `catalogs`, `manifests` and `parallel` inject faults. In `catalogs`
+`combined`, `catalogs`, `manifests`, `parallel` and `batch` inject faults. In `catalogs`
 the publisher has only directory metadata.
 Each seed runs twice, requiring identical trace fingerprints and results.
 Only the first run counts.
@@ -70,7 +71,8 @@ does not model CPU or disk costs. Use the [local benchmark](./filesystem-benchma
 to cross-check the sizing and file index layouts on real hardware.
 
 - `lookup_cids` includes local hits. `requested_cids` includes every
-  `GetObject` attempt, including retries. `round_trips` counts completed
+  requested object, including retries. In `batch`, see `calls` for the
+  actual grouping. `round_trips` counts completed
   payload replies, even if the reader rejected their bytes.
 - `metadata_bytes` counts verified directory and file objects less inline
   content, including local hits. `metadata_reply_bytes` counts actual
