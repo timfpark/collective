@@ -23,8 +23,9 @@ object keys on output.
    holders before starting background replication.
 4. Follow the [Stage 2 lifecycle and observer](./stage2.md) through the last
    virtual instant, then the [scoring and comparison path](./scoring.md).
-   The optional [traffic experiment](../external/traffic-experiment.md)
-   uses the same path and checks the result against an unmetered replay.
+   The optional [traffic](../external/traffic-experiment.md) and
+   [storage](../external/storage-experiment.md) experiments use the same
+   path and check the result against an unmetered replay.
 
 ## Read a library citation
 

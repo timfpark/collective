@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::json::JsonValue;
 use crate::stage2::{
-    EditionRetirementTelemetry, SeedStage2Telemetry, WireByteSplit,
+    DurableStorageTimeline, EditionRetirementTelemetry, SeedStage2Telemetry, WireByteSplit,
     fold_outstanding_orphaned_objects,
 };
 
@@ -288,6 +288,25 @@ impl SeedHostingCost {
         RatioPairU128::new(self.window_durable_byte_ns, self.window_u_corpus_byte_ns)
     }
 
+    /// Check both (durable, useful) byte-nanosecond integrals before reporting
+    /// a storage breakdown. Equal rounded ratios could hide double counting.
+    pub(crate) fn reconcile_storage_windows(
+        &self,
+        timeline: &DurableStorageTimeline,
+        warmup: (u128, u128),
+        measured: (u128, u128),
+    ) -> Result<(), ScorecardError> {
+        let initial = timeline.integrate_range(0, timeline.t_warm_ns);
+        let window = (self.window_durable_byte_ns, self.window_u_corpus_byte_ns);
+        if warmup != initial || measured != window {
+            return Err(ScorecardError::new(format!(
+                "storage attribution mismatch (durable, useful byte-ns): \
+                 warmup {warmup:?} vs {initial:?}, measurement {measured:?} vs {window:?}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Exact integer ratio for `traffic_gb_per_useful_gb` (`(tx + rx) / U_corpus`).
     #[must_use]
     pub const fn traffic_ratio_pair(&self) -> RatioPairU128 {
@@ -442,7 +461,6 @@ impl SeedHostingCost {
     }
 
     /// Return `storage_gb_per_useful_gb`.
-    #[cfg(test)]
     #[must_use]
     pub fn storage_gb_per_useful_gb(&self) -> f64 {
         self.storage_ratio_pair()

@@ -13,6 +13,80 @@ use crate::harness::{
 };
 
 #[test]
+fn storage_experiment_reconciles_hosts_and_both_profiles_with_the_ordinary_scorecard() {
+    let dir = TempTestDir::new("storage-experiment");
+    let run = |args: &[&str]| {
+        let path = dir.path("report.json");
+        let output = Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args(args)
+            .args(["--seeds=1000", "--output"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_compare_succeeded(args[0], &output);
+        TestJson::parse_and_assert_canonical_key_order(&fs::read_to_string(path).unwrap())
+    };
+    let experiment = run(&["storage-experiment"]);
+    let report = experiment.obj();
+    let scenario = report["scenario"].as_str();
+    let scorecard = run(&["smoke", "--scenario", scenario]);
+    let provenance = scorecard.obj()["provenance"].obj();
+    assert_eq!(
+        report["scenario_manifest_sha256"],
+        provenance["scenario_manifests_sha256"].obj()[scenario]
+    );
+    assert_eq!(report["runs"].arr().len(), 2);
+    let components = [
+        "current_content_byte_ns",
+        "history_only_content_byte_ns",
+        "framing_links_indexes_byte_ns",
+        "local_metadata_byte_ns",
+        "unreclaimed_byte_ns",
+        "unknown_byte_ns",
+    ];
+    for (run, profile) in report["runs"].arr().iter().zip(["direct", "tor"]) {
+        let run = run.obj();
+        assert_eq!(run["profile"].as_str(), profile);
+        assert_eq!(
+            run["link_profile_sha256"],
+            provenance["link_profiles_sha256"].obj()[profile]
+        );
+        let control = scorecard.obj()["scenarios"].obj()[scenario].obj()[profile].obj();
+        assert_eq!(
+            run["trace_fingerprint"],
+            control["trace_fingerprints"].obj()["1000"]
+        );
+        for period in ["warmup", "measurement"] {
+            let window = run[period].obj();
+            let aggregate = window["aggregate"].obj();
+            let hosts = window["per_host"].obj();
+            for host in hosts.values() {
+                let sum: u128 = components.iter().map(|&k| host.obj()[k].as_u128()).sum();
+                assert_eq!(sum, host.obj()["durable_byte_ns"].as_u128());
+            }
+            for key in components.into_iter().chain(["durable_byte_ns"]) {
+                let sum: u128 = hosts.values().map(|h| h.obj()[key].as_u128()).sum();
+                assert_eq!(sum, aggregate[key].as_u128());
+            }
+        }
+        let metric = control["dimensions"].obj()["hosting_cost"].obj()["metrics"].obj()
+            ["storage_gb_per_useful_gb"].obj();
+        let pair = metric["per_seed_byte_ns"].arr()[0].arr();
+        let measured = run["measurement"].obj();
+        assert_eq!(measured["aggregate"].obj()["durable_byte_ns"], pair[0]);
+        assert_eq!(measured["u_corpus_byte_ns"], pair[1]);
+        assert_eq!(run["storage_gb_per_useful_gb"], metric["median"]);
+    }
+    assert_eq!(
+        run_cli(&["storage-experiment", "--seeds=90000"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
 fn replica_experiment_replays_the_control_and_reconciles_sparse_holder_changes() {
     let dir = TempTestDir::new("replica-experiment");
     let run = |diagnostics| {

@@ -3,6 +3,7 @@
 //! `ActiveEdition`), and `SamplingLocalStore` wrapper (ADR 0008).
 
 pub(crate) mod replicas;
+pub(crate) mod storage;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
@@ -195,6 +196,7 @@ struct Stage2ObserverState {
     editions: Vec<ActiveEdition>,
     storage_samples: Vec<DurableStorageSample>,
     replicas: Option<replicas::Capture>,
+    storage_breakdown: Option<storage::Capture>,
     // Warmup convergence tracking
     replication_enabled: bool,
     k_target: usize,
@@ -253,7 +255,6 @@ impl Stage2ObserverState {
     /// metadata, corrupt bytes, and unreclaimed orphans. Only the last sample
     /// at one instant contributes to the next nonzero time interval.
     fn record_storage_sample_locked(&mut self, at_ns: u64) {
-        self.record_replicas(at_ns);
         let mut total_durable = 0u64;
         let mut total_obj = 0u64;
         let mut total_meta = 0u64;
@@ -283,9 +284,15 @@ impl Stage2ObserverState {
             && last.at_ns == at_ns
         {
             *last = sample;
-            return;
+        } else {
+            self.storage_samples.push(sample);
         }
-        self.storage_samples.push(sample);
+        self.record_diagnostics_locked(at_ns);
+    }
+
+    fn record_diagnostics_locked(&mut self, at_ns: u64) {
+        self.record_replicas(at_ns);
+        self.record_storage_breakdown(at_ns);
     }
 
     fn snapshot_community_wire_locked(&self) -> WireByteSplit {
@@ -481,6 +488,7 @@ impl Stage2Observer {
                 editions: Vec::new(),
                 storage_samples: Vec::new(),
                 replicas: None,
+                storage_breakdown: None,
                 replication_enabled,
                 k_target,
                 warmup_convergence_deadline_ns,
@@ -639,7 +647,7 @@ impl Stage2Observer {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
         if let Some(ed) = state.editions.get_mut(edition_index) {
             ed.retired = true;
-            state.record_replicas(at_ns);
+            state.record_diagnostics_locked(at_ns);
         }
     }
 
@@ -653,6 +661,8 @@ impl Stage2Observer {
 
     pub(crate) fn record_retirement_telemetry(&self, telemetry: EditionRetirementTelemetry) {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
+        // A host can drop its tracked root after its last retirement flush.
+        state.record_storage_breakdown(telemetry.t_retire_ns);
         state.retirements.push(telemetry);
     }
 
@@ -719,7 +729,7 @@ impl Stage2Observer {
     pub(crate) fn on_host_slept(&self, host_id: HostId, at_ns: u64) {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
         state.sleeping_hosts.insert(host_id);
-        state.record_replicas(at_ns);
+        state.record_diagnostics_locked(at_ns);
         state.sleep_started_at.insert(host_id, at_ns);
         state.sleep_outages.total_sleep_events =
             state.sleep_outages.total_sleep_events.saturating_add(1);
@@ -728,7 +738,7 @@ impl Stage2Observer {
     pub(crate) fn on_host_woke(&self, host_id: HostId, at_ns: u64) {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
         state.sleeping_hosts.remove(&host_id);
-        state.record_replicas(at_ns);
+        state.record_diagnostics_locked(at_ns);
         if let Some(started) = state.sleep_started_at.remove(&host_id) {
             let delta = at_ns.saturating_sub(started);
             let entry = state

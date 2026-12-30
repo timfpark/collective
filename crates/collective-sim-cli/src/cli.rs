@@ -83,6 +83,10 @@ pub enum CliCommand {
         output: Option<PathBuf>,
         diagnostics: bool,
     },
+    StorageExperiment {
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
     TrafficExperiment {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
@@ -234,6 +238,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli reconnect-experiment [--audit] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli transfer-experiment [--pipeline] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli replica-experiment [--diagnostics] [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli storage-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli traffic-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli shard-experiment <smoke|full|holdout> --vary <factor> --output <json> [--jobs <n>] [--target-bytes <n>] [--scenario <name>]... [--seeds <list>] [--shape <deep|wide>]\n  \
      collective-sim-cli recovery-experiment <smoke|full|holdout> --output <json> [--k <sources>] [--m <parity>] [--hot-replicas <n>] [--boundary-tier <off|coded|full>] [--jobs <n>] [--scenario <name>]... [--seeds <list>]\n  \
@@ -278,6 +283,7 @@ pub fn usage_text() -> &'static str {
        --pipeline                 Also test two concurrent providers (transfer-experiment only)\n  \
        replica-experiment         Measure whole-DAG copies and availability on the Stage 2 smoke control\n  \
        --diagnostics              Include bounded synthetic host/CID changes in replica-experiment JSON\n  \
+       storage-experiment         Break down Stage 2 smoke durable byte-time by content and retention\n  \
        traffic-experiment         Attribute Stage 2 smoke traffic by initiating work and charged interface\n  \
        --seeds <list>             Subset of 1000..=1004 (default: all five)\n  \
        --output <json>            Save the fixture and replay-checked observations\n\n\
@@ -371,6 +377,7 @@ where
         | "bootstrap-experiment"
         | "reconnect-experiment"
         | "replica-experiment"
+        | "storage-experiment"
         | "traffic-experiment"
         | "transfer-experiment") => parse_fixture_args(cmd, &items[1..]),
         "shard-experiment" | "recovery-experiment" => ExperimentArgs::parse(&items[0], &items[1..]),
@@ -378,7 +385,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'traffic-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -515,6 +522,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             diagnostics,
         },
         "bootstrap-experiment" => CliCommand::BootstrapExperiment { seeds, output },
+        "storage-experiment" => CliCommand::StorageExperiment { seeds, output },
         "traffic-experiment" => CliCommand::TrafficExperiment { seeds, output },
         "reconnect-experiment" => CliCommand::ReconnectExperiment {
             seeds,

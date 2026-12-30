@@ -58,6 +58,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`traffic-experiment`](./traffic-experiment.md) separates reads, placement,
   edits, maintenance, discovery and inventory in the Stage 2 smoke workload.
   Compare bytes sent with the bandwidth charged to honest hosts.
+- [`storage-experiment`](./storage-experiment.md) shows how much durable
+  storage goes to current content, older editions and overhead on each
+  simulated disk and across the community.
 - [`bootstrap-experiment`](./bootstrap-experiment.md) compares how often
   readers verify a page after publisher loss. Its separate
   [acceptance gate](./bootstrap-experiment.md#freeze-and-check-the-candidate)
