@@ -2,7 +2,7 @@
 title: Browsing multiple joined collections
 description: How to compare public snapshots without changing what you share or which edition a path selects.
 author: Collective contributors
-ms.date: 2026-12-28
+ms.date: 2026-12-30
 ms.topic: reference
 keywords:
   - adr
@@ -38,7 +38,12 @@ addresses only, with 0 B donated. No persistent joins, new link or object
 formats, mounts, private authoring or wider network access.
 
 Status: Accepted; amends
-[ADR 0019](./0019-cli-sessions-and-hosting-consent.md)
+[ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
+amended 2026-12-30 by [ADR 0034](./0034-collection-cli.md)
+
+*ADR 0034 adds `join --as` and local `rename` and shortens default
+notices. It preserves the snapshot binding, navigation from `[/] reader>`,
+independent `leave` and resource limits here. It adds no subscription.*
 
 ## Comparing two pages
 
