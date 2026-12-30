@@ -21,7 +21,7 @@ use collective_sim::{
 };
 use collective_transport::{Bytes, OperationId, PeerId, TransportError};
 
-pub(crate) use report::execute;
+pub(crate) use report::{Batch, execute};
 
 const MAX_ATTEMPTS: usize = 65_536;
 

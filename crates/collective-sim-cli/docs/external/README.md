@@ -61,6 +61,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`storage-experiment`](./storage-experiment.md) shows how much durable
   storage goes to current content, older editions and overhead on each
   simulated disk and across the community.
+- [`publication-experiment`](./publication-experiment.md) compares two
+  approved blog releases with and without a separate history of local saves.
+  It checks what readers can see and measures storage, recovery and traffic.
 - [`bootstrap-experiment`](./bootstrap-experiment.md) compares how often
   readers verify a page after publisher loss. Its separate
   [acceptance gate](./bootstrap-experiment.md#freeze-and-check-the-candidate)

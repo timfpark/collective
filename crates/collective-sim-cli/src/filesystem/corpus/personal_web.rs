@@ -15,7 +15,7 @@ use super::{
 };
 
 const POST: &str = "blog/posts/hello-world.html";
-const INDEX: &str = "blog/index.html";
+pub(super) const INDEX: &str = "blog/index.html";
 const INTRO: &str = "<h1>Our visit to the coast</h1>\n";
 const ALBUM: &str = "photos/coast";
 const COVER: &str = "photos/coast/cover.jpg";
@@ -78,7 +78,7 @@ pub(super) fn schedule(tiny: bool) -> Json {
     ])
 }
 
-pub(super) fn generate(mut w: Workload, tiny: bool) -> Result<Workload, Error> {
+pub(super) fn blog(w: &mut Workload, tiny: bool) -> Result<[usize; 7], Error> {
     let blog = w.add(
         "blog",
         Import(vec![
@@ -110,11 +110,18 @@ pub(super) fn generate(mut w: Workload, tiny: bool) -> Result<Workload, Error> {
         Change(first, splice(POST, INTRO.len() + year, 1, "6")),
     )?;
 
+    Ok([blog, corrected, both, back, undo, first, alternate])
+}
+
+pub(super) fn photo(tiny: bool, i: usize) -> (&'static str, super::Source) {
     let sizes = photo_sizes(tiny);
-    let photo = |i: usize| {
-        let path = PHOTOS[i].as_str();
-        (path, Stream(path, sizes[i % sizes.len()]))
-    };
+    let path = PHOTOS[i].as_str();
+    (path, Stream(path, sizes[i % sizes.len()]))
+}
+
+pub(super) fn generate(mut w: Workload, tiny: bool) -> Result<Workload, Error> {
+    let [blog, corrected, both, back, undo, first, alternate] = blog(&mut w, tiny)?;
+    let photo = |i| photo(tiny, i);
     let width = if tiny { 33 } else { 256 };
     let album = w.add("album", Import((0..width).map(photo).collect()))?;
     let original = PHOTOS[32].as_str();

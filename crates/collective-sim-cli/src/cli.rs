@@ -92,6 +92,9 @@ pub enum CliCommand {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
     },
+    PublicationExperiment {
+        output: Option<PathBuf>,
+    },
     CalendarExperiment(calendar::Args),
     ShardExperiment(Box<ExperimentArgs>),
     Compare(CompareArgs),
@@ -242,6 +245,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli replica-experiment [--diagnostics] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli storage-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli traffic-experiment [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli publication-experiment [--output <json>]\n  \
      collective-sim-cli calendar-experiment --run-dir <dir> [--seeds <list>] [--partition <I/N> | --check]\n  \
      collective-sim-cli shard-experiment <smoke|full|holdout> --vary <factor> --output <json> [--jobs <n>] [--target-bytes <n>] [--scenario <name>]... [--seeds <list>] [--shape <deep|wide>]\n  \
      collective-sim-cli recovery-experiment <smoke|full|holdout> --output <json> [--k <sources>] [--m <parity>] [--hot-replicas <n>] [--boundary-tier <off|coded|full>] [--jobs <n>] [--scenario <name>]... [--seeds <list>]\n  \
@@ -289,6 +293,7 @@ pub fn usage_text() -> &'static str {
        --diagnostics              Include bounded synthetic host/CID changes in replica-experiment JSON\n  \
        storage-experiment         Break down Stage 2 smoke durable byte-time by content and retention\n  \
        traffic-experiment         Attribute Stage 2 smoke traffic by initiating work and charged interface\n  \
+       publication-experiment     Compare separate and public-only blog histories (fixed 20 pairs; no --seeds)\n  \
        --seeds <list>             Subset of 1000..=1004 (default: all five)\n  \
        --output <json>            Save the fixture and replay-checked observations\n\n\
      Calendar experiment (90 virtual days, outside the scorecard):\n  \
@@ -389,13 +394,14 @@ where
         | "replica-experiment"
         | "storage-experiment"
         | "traffic-experiment"
+        | "publication-experiment"
         | "transfer-experiment") => parse_fixture_args(cmd, &items[1..]),
         "shard-experiment" | "recovery-experiment" => ExperimentArgs::parse(&items[0], &items[1..]),
         "compare" => parse_compare_args(&items[1..]),
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'publication-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -480,8 +486,8 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                     },
                 );
             }
-            "--seeds" if command == "filesystem-corpus" => {
-                return Err(CliError::new("filesystem-corpus uses fixed seeds"));
+            "--seeds" if matches!(command, "filesystem-corpus" | "publication-experiment") => {
+                return Err(CliError::new(format!("{command} uses fixed seeds")));
             }
             "--audit" if command == "reconnect-experiment" && inline.is_none() => {
                 if audit {
@@ -527,6 +533,9 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             case: case.unwrap_or(Case::Quick),
             output,
         });
+    }
+    if command == "publication-experiment" {
+        return Ok(CliCommand::PublicationExperiment { output });
     }
     if diagnostics && output.is_none() {
         return Err(CliError::new("--diagnostics requires --output"));

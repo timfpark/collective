@@ -150,6 +150,18 @@ take the first timestamp only after the application reader returns a
 verified window. Check the whole result against the oracle before giving
 credit. Local hits need no simulated time estimate.
 
+The [publication trial](../../src/filesystem/corpus/publication/mod.rs)
+uses just the generated blog and one photo. [Freeze](../../src/filesystem/corpus/publication/fixture.rs)
+the reviewed imports and forbidden IDs before either arm. Keep the
+[folder and release tips](../../src/filesystem/corpus/publication/history.rs)
+disjoint. [Readers](../../src/filesystem/corpus/publication/network.rs)
+follow verified links, not the driver's expected inventory. Check the
+whole history before displaying a publication number. The separate
+probe client knows private IDs; neither reader does. [Storage](../../src/filesystem/corpus/publication/storage.rs)
+samples the same store before and after retirement. See the
+[trial limits](../external/publication-experiment.md) and
+[failure tests](../../src/filesystem/corpus/publication/tests.rs).
+
 The [history case](../../src/filesystem/corpus/history.rs) derives required
 pairs from the workload, not successful builds. Give the fresh writer only
 the final rows and the editor only the prior graph and operation. Check every

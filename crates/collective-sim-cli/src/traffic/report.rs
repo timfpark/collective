@@ -307,6 +307,77 @@ impl Summary {
     }
 }
 
+/// One isolated series of completed calls, including any retries. Unlike the
+/// Stage 2 runner, the caller supplies the work boundary and all peers are honest.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Batch {
+    pub requests: u64,
+    pub wire: Wire,
+    pub failed: usize,
+    pub retries: usize,
+    pub details: Json,
+}
+
+impl Probe {
+    pub(crate) fn finish_batch(
+        &self,
+        before: &NetworkTelemetrySnapshot,
+        after: &NetworkTelemetrySnapshot,
+    ) -> Result<Batch, RunError> {
+        let mut ledger = std::mem::take(&mut *self.ledger());
+        ledger.cut();
+        if ledger.overflow || !ledger.meters.is_empty() {
+            return Err(RunError::new("incomplete traffic batch"));
+        }
+        let mut summary = Summary::default();
+        let mut calls = BTreeSet::new();
+        let mut counts = BTreeMap::<HostId, u64>::new();
+        for attempt in &ledger.attempts {
+            *counts.entry(attempt.caller).or_default() += 1;
+            if let Some(s) = attempt.last {
+                if s.caller != attempt.caller || !calls.insert(s.call_id) {
+                    return Err(RunError::new("inconsistent traffic batch call identity"));
+                }
+                summary.add(s.caller, true, attempt, s.caller_wire);
+                summary.add(s.responder, true, attempt, s.responder_wire);
+            }
+        }
+        for (&id, end) in &after.per_host {
+            let start = before.host(id).cloned().unwrap_or_default();
+            let billed = summary.hosts.entry(id).or_default().total();
+            if start.tx_bytes + billed.tx_bytes != end.tx_bytes
+                || start.rx_bytes + billed.rx_bytes != end.rx_bytes
+                || start.requests_sent + counts.remove(&id).unwrap_or_default() != end.requests_sent
+            {
+                return Err(RunError::new(format!(
+                    "unreconciled batch traffic for {id}"
+                )));
+            }
+        }
+        if !counts.is_empty()
+            || before.total_tx_bytes() + summary.total.all.tx_bytes != after.total_tx_bytes()
+            || before.total_rx_bytes() + summary.total.all.rx_bytes != after.total_rx_bytes()
+        {
+            return Err(RunError::new("unreconciled traffic batch"));
+        }
+        let attempts = &ledger.attempts;
+        Ok(Batch {
+            requests: attempts.len() as u64,
+            wire: summary.total.all,
+            failed: attempts.iter().filter(|a| a.outcome.failed()).count(),
+            retries: attempts.iter().filter(|a| a.retry_of.is_some()).count(),
+            details: object([
+                ("attempts", Attempt::counts(attempts)),
+                ("total", summary.total.json()),
+                ("control", summary.control.json()),
+                ("payload", summary.payload.json()),
+                ("failed", summary.failed.json()),
+                ("retry", summary.retry.json()),
+            ]),
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Report {
     whole: Summary,
