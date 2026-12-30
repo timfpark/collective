@@ -50,7 +50,7 @@
 - [Controller](../../tests/r1/main.rs): The [dev-only example](../../examples/r1.rs)
   starts its own `responder` and `reader` commands. Wait for complete offers,
   not a guessed port. Bound both children, reap them and remove the
-  temporary directory. No code here enables a LAN route.
+  temporary directory. The controller cannot start a LAN role.
 - [Preflight](../../tests/r1/preflight.rs): Only public test
   material crosses the private directory. Pin both offers and the local
   executable in a one-use loopback fixture. The responder signs the
@@ -65,6 +65,34 @@
   Non-loopback addresses are data only. Check zero HTTP writes and bytes
   on rejection, including after TCP connects. Follow the
   [runbook](../external/r1.md#human-merge-gate) on every changed head.
+
+## R1 supervised LAN roles
+
+**Not authorized.** Use the [private checklist and exact commands](../external/r1.md#private-lan-plan-for-234-blocked)
+only after the separate decision in #234. For this change, review the
+[local evidence](../external/r1.md#human-merge-gate) on the exact head.
+
+- [Approval](../../tests/r1/exchange/lan/approval.rs): Compare the
+  [clean build revision](../../build.rs), local executable digest and
+  platform with the plan. Each signature covers the plan; the reader
+  also signs the Mac introduction. The private record pins all three
+  files. Its digest identifies the approved contact in both live proofs.
+- [Foreground roles](../../tests/r1/exchange/lan.rs): Keep keys in memory.
+  After offline preflight each terminal must confirm a fresh challenge.
+  Only the signed reader release can unlock the Mac bind. Hand back the
+  signed Mac release **after** listening, never a guessed readiness delay.
+  `stop` is local: tell the other operator to stop independently.
+- [TCP edge](../../tests/r1/exchange/lan/network.rs): Recheck and consume
+  authority before binding. Require the interface index and exact address,
+  no gateway and one port. Close on first accept, even for a wrong source.
+  Meter both directions **below** TLS. The default scoped dialer still
+  opens only loopback. Both paths use the same proofs, HTTP pool, handler
+  and teardown checks.
+- [Cases](../../tests/r1/exchange/lan/tests.rs): Use independent private
+  directories and a recording double. Only it substitutes numeric loopback
+  sockets for the planned route. Check zero opens on late refusal, zero
+  HTTP on wrong peers, the TLS cap and release of listeners and permits.
+  Neither these cases nor the dry run are two-machine evidence.
 
 ## Filesystem comparison
 

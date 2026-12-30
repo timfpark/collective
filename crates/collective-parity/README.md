@@ -18,8 +18,10 @@ Integration tests check [scoped peer authentication](../../docs/adrs/0022-peer-s
 in memory and [HTTP connection reuse and retirement](./docs/external/README.md#scoped-tls-and-http-on-loopback)
 over loopback TCP with temporary TLS identities and fixed public test bytes.
 The [R1 example](./docs/external/r1.md) rehearses that read in two processes
-on one computer. Neither the default harness nor the shipped CLI includes
-the test binding.
+on one computer. Separate lab commands require a one-use authorization
+and both operators to release a Linux-to-Mac connection. The trial remains
+blocked. Neither the default harness nor the shipped CLI includes the test
+binding or LAN adapter.
 
 - [Running the checks](./docs/external/README.md)
 - [Wiring and cleanup](./docs/internal/README.md)

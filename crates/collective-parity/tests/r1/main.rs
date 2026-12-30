@@ -1,5 +1,5 @@
 //! The two roles prepare independently, offline, then wait for an explicit
-//! release. The automatic controller uses exactly those same two commands.
+//! release. The automatic controller knows only the loopback commands.
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
@@ -58,7 +58,8 @@ pub async fn run() -> Result<()> {
             return dry_run(build()?).await;
         }
         eprintln!(
-            "usage: r1 dry-run | (responder|reader|prepare-loopback|preflight|start-loopback|stop) DIR"
+            "usage: r1 dry-run | (responder|reader|prepare-loopback|preflight|start-loopback|stop) DIR\n\
+             separate supervised #234 only: r1 (lan-responder|lan-reader|lan-preflight) DIR"
         );
         return Err(Rejected);
     };
@@ -72,6 +73,9 @@ pub async fn run() -> Result<()> {
     }
     let build = build()?;
     match command {
+        "lan-responder" | "lan-reader" | "lan-preflight" => {
+            exchange::lan::run(command, dir, build).await?;
+        }
         "prepare-loopback" => {
             Permit::prepare(dir, build)?;
             println!("R1 rehearsal permission created; offline only");
@@ -104,6 +108,14 @@ fn release(dir: &Path, build: Fingerprint) -> Result<()> {
 }
 
 async fn bounded(dir: &Path, work: impl Future<Output = Result<()>>) -> Result<()> {
+    bounded_for(dir, LIFETIME, work).await
+}
+
+async fn bounded_for(
+    dir: &Path,
+    lifetime: Duration,
+    work: impl Future<Output = Result<()>>,
+) -> Result<()> {
     tokio::select! {
         biased;
         signal = tokio::signal::ctrl_c() => {
@@ -112,7 +124,7 @@ async fn bounded(dir: &Path, work: impl Future<Output = Result<()>>) -> Result<(
             Err(Cancelled)
         }
         stop = wait_for(dir, "stop") => stop.and(Err(Cancelled)),
-        () = tokio::time::sleep(LIFETIME) => Err(TimedOut),
+        () = tokio::time::sleep(lifetime) => Err(TimedOut),
         result = work => result,
     }
 }

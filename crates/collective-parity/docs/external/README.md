@@ -70,11 +70,17 @@ On macOS or Linux with cached dependencies, run:
 cargo run --locked --offline -p collective-parity --example r1 -- dry-run
 ```
 
-The [R1 operator runbook](./r1.md) covers the separate `responder` and
-`reader` commands, offline preflight, limits, stop procedure and human
-review. Both processes run on **one computer**. This example cannot
-contact the other computer or authorize [#234](https://github.com/timfpark/collective/issues/234).
-The no-argument draft exchange below is not an R1 test.
+The [R1 operator runbook](./r1.md) covers `responder` and `reader` on
+**one computer**. `dry-run` and `start-loopback` can only release that
+rehearsal. The no-argument draft exchange below is not an R1 test.
+
+**Stop at loopback in development and CI.** The separate
+[LAN checklist and commands](./r1.md#private-lan-plan-for-234-blocked)
+cover `lan-responder` on macOS, `lan-reader` on Linux, `lan-preflight`,
+both manual releases and local `stop`. Never reuse a rehearsal permission.
+[Review the exact head and evidence](./r1.md#human-merge-gate) before
+merge. Even after merge, [#234](https://github.com/timfpark/collective/issues/234)
+remains blocked pending separate human authorization.
 
 ## Verified filesystem reads
 

@@ -2,21 +2,22 @@
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::ops::Range;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, ready};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use collective_http::{HttpPeerTransport, LoopbackTcpListener, serve_connection};
-use collective_runtime::{Clock, DurationNs, Semaphore, TaskGroup};
+use collective_runtime::{Clock, DurationNs, InstantNs, Semaphore, TaskGroup};
 use collective_tokio::{TokioClock, TokioTaskSpawner};
 use collective_transport::{
     AsyncRead, AsyncWrite, BoxAsyncStream, ClientIdentity, ClientRole, ClientWindow, ClientWindows,
     ContactBody, ContactEndpoint, ContactPurpose, ContactRoutes, ContactScope, ContactTimeNs,
-    Freshness, PeerId, Permission, ReachabilityMode, RoutingPolicy, ScopedPeer, ServingRole,
-    SessionAcceptor, SessionPolicy, SessionRoute, StreamListener, TransportError, TransportRouter,
-    box_async_stream,
+    EndpointDescriptor, Freshness, PeerId, Permission, ReachabilityMode, RoutingPolicy, ScopedPeer,
+    ServingRole, SessionAcceptor, SessionPolicy, SessionRoute, StreamListener, TransportError,
+    TransportRouter, box_async_stream,
 };
 use rcgen::CertificateParams;
 use tokio::runtime::Handle;
@@ -31,6 +32,8 @@ use super::fixture::{self, Credential, OPEN, REPLY, Sign};
 use super::preflight::{Fingerprint, Offer, Permit, Ready, now, publish, read, wait_for};
 use super::{Result, Role, tls};
 use TransportError::{Rejected, TimedOut};
+
+pub(super) mod lan;
 
 #[cfg(test)]
 mod tests;
@@ -59,7 +62,7 @@ pub(super) struct Run {
     role: Role,
     clock: Arc<TokioClock>,
     tasks: TaskGroup,
-    listener: Option<Weak<LoopbackTcpListener>>,
+    listener: Option<Weak<dyn Send + Sync>>,
     socket: Arc<Semaphore>,
     slots: Semaphore,
     evidence: Evidence,
@@ -81,14 +84,27 @@ impl Run {
     }
 
     fn prepare(&self, dir: &Path, build: Fingerprint) -> Result<Prepared> {
-        let (credential, sign) =
-            fixture::credential(self.clock.now().saturating_add(fixture::LIFETIME));
+        let server = match self.role {
+            Role::Reader => Some(read(dir, "responder")?),
+            Role::Responder => None,
+        };
+        let prepared = self.identity(build, server.as_ref(), fixture::LIFETIME)?;
+        publish(dir, self.role.name(), &prepared.own)?;
+        Ok(prepared)
+    }
+
+    fn identity(
+        &self,
+        build: Fingerprint,
+        server: Option<&Offer>,
+        lifetime: DurationNs,
+    ) -> Result<Prepared> {
+        let (credential, sign) = fixture::credential(self.clock.now().saturating_add(lifetime));
         let reader = match self.role {
             Role::Responder => None,
             Role::Reader => {
-                let server: Offer = read(dir, "responder")?;
-                let mut windows = fixture::windows(self.clock.clone());
-                let window = windows.reader(b"r1", &peer(&server));
+                let mut windows = fixture::windows_for(self.clock.clone(), lifetime);
+                let window = windows.reader(b"r1", &peer(server.ok_or(Rejected)?));
                 Some((windows, window))
             }
         };
@@ -111,7 +127,6 @@ impl Run {
                 .try_into()
                 .map_err(|_| Rejected)?,
         };
-        publish(dir, self.role.name(), &own)?;
         Ok(Prepared { own, sign, reader })
     }
 
@@ -138,18 +153,28 @@ impl Run {
         .map_err(|_| TimedOut)?
     }
 
-    fn select(&self, permit: &Permit, endpoint: ContactEndpoint) -> Result<Selection> {
-        let server = peer(&permit.responder);
+    fn select(
+        &self,
+        responder: &Offer,
+        reader: &Offer,
+        period: Range<u64>,
+        endpoint: ContactEndpoint,
+        approval: Option<Fingerprint>,
+    ) -> Result<Selection> {
+        let server = peer(responder);
         let body = ContactBody {
             purpose: ContactPurpose::Contact,
             subject: server.clone(),
-            verification_key: permit.responder.key.to_vec().into(),
+            verification_key: responder.key.to_vec().into(),
             revision: 1,
-            issued_at: ContactTimeNs(DurationNs::from_secs(permit.start).as_nanos()),
-            expires_at: ContactTimeNs(DurationNs::from_secs(permit.end).as_nanos()),
+            issued_at: ContactTimeNs(DurationNs::from_secs(period.start).as_nanos()),
+            expires_at: ContactTimeNs(DurationNs::from_secs(period.end).as_nanos()),
             endpoints: vec![endpoint.clone()],
         };
-        let mut contacts = fixture::contacts(vec![body.clone()]);
+        let mut contacts = match approval {
+            Some(pin) => fixture::contacts_by_id(vec![(body.clone(), pin.to_vec().into())]),
+            None => fixture::contacts(vec![body.clone()]),
+        };
         let time = Freshness::Trusted(ContactTimeNs(
             now()?.as_nanos().try_into().map_err(|_| Rejected)?,
         ));
@@ -169,12 +194,12 @@ impl Run {
         let identities = Arc::new(Identities {
             server,
             descriptor: endpoint.descriptor,
-            serving: credential(&permit.responder),
+            serving: credential(responder),
             client: ClientIdentity {
                 role: ClientRole::Reader,
-                peer_id: PeerId::new(permit.reader.name.to_vec()),
+                peer_id: PeerId::new(reader.name.to_vec()),
             },
-            caller: Some(credential(&permit.reader)),
+            caller: Some(credential(reader)),
         });
         Ok(Selection {
             identities,
@@ -195,9 +220,34 @@ impl Run {
         if Permit::released(dir, &permit.reader)? != *permit {
             return Err(Rejected);
         }
-        let selected = self.select(permit, ready.endpoint(permit)?)?;
-        let config = tls::client(Arc::new(DefaultTimeProvider), ready.root.into())?;
-        let dialer = Dialer::default();
+        let selected = self.select(
+            &permit.responder,
+            &permit.reader,
+            permit.start..permit.end,
+            ready.endpoint(permit)?,
+            None,
+        )?;
+        self.call(
+            selected,
+            ready.root,
+            sign,
+            window,
+            Dialer::default(),
+            || permit.remaining().map(drop),
+        )
+        .await
+    }
+
+    async fn call(
+        &mut self,
+        selected: Selection,
+        root: Vec<u8>,
+        sign: Sign,
+        window: &ClientWindow,
+        dialer: Dialer,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<()> {
+        let config = tls::client(Arc::new(DefaultTimeProvider), root.into())?;
         dialer.select_client(
             Client {
                 tls: Arc::new(config),
@@ -216,15 +266,15 @@ impl Run {
         let http = Arc::new(HttpPeerTransport::new(dialer, self.clock.clone(), 1, 1));
         http.register_session_dialer(&router, self.tasks.handle())
             .map_err(|_| Rejected)?;
-        permit.remaining()?;
-        let start = Instant::now();
+        check()?;
+        let start = self.clock.now();
         let session = router
             .open_session(
                 &selected.route,
                 0,
                 window,
                 &SessionPolicy::new(selected.identities),
-                self.clock.now().saturating_add(OPEN),
+                start.saturating_add(OPEN),
                 &self.tasks.cancellation_token(),
             )
             .await?;
@@ -233,70 +283,99 @@ impl Run {
         {
             return Err(Rejected);
         }
-        self.authenticated = Some(start.elapsed());
-        permit.remaining()?;
+        self.authenticated = Some(self.clock.now().saturating_duration_since(start).to_std());
+        check()?;
         if conformance::read(&session).await? != REPLY {
             return Err(TransportError::MalformedResponse);
         }
         Ok(())
     }
 
-    async fn respond(&mut self, dir: &Path, permit: &Permit, sign: Sign) -> Result<()> {
+    fn issue(
+        &self,
+        descriptor: EndpointDescriptor,
+        period: Range<u64>,
+    ) -> Result<(Vec<u8>, tls::Server)> {
+        let remaining = Duration::from_secs(period.end)
+            .checked_sub(now()?)
+            .ok_or(Rejected)?;
         let until = self
             .clock
             .now()
-            .saturating_add(DurationNs::saturating_from_std(permit.remaining()?));
+            .saturating_add(DurationNs::saturating_from_std(remaining));
+        let mut leaf =
+            CertificateParams::new(vec![tls::SERVICE.to_owned()]).map_err(|_| Rejected)?;
+        leaf.not_before = (UNIX_EPOCH + Duration::from_secs(period.start)).into();
+        leaf.not_after = (UNIX_EPOCH + Duration::from_secs(period.end)).into();
+        let (root, tls) =
+            tls::issue_server(Arc::new(DefaultTimeProvider), descriptor, leaf, until)?;
+        Ok((root.to_vec(), tls))
+    }
+
+    fn track_listener<T: Send + Sync + 'static>(&mut self, listener: &Arc<T>) {
+        let weak = Arc::downgrade(listener);
+        self.listener = Some(weak);
+    }
+
+    async fn respond(&mut self, dir: &Path, permit: &Permit, sign: Sign) -> Result<()> {
+        permit.remaining()?;
         let tcp = Arc::new(LoopbackTcpListener::bind(Ipv4Addr::LOCALHOST.into()).await?);
-        self.listener = Some(Arc::downgrade(&tcp));
+        self.track_listener(&tcp);
         let SocketAddr::V4(address) = tcp.local_addr() else {
             return Err(Rejected);
         };
         let descriptor = tcp.local_endpoints().pop().ok_or(Rejected)?;
-        let mut leaf =
-            CertificateParams::new(vec![tls::SERVICE.to_owned()]).map_err(|_| Rejected)?;
-        leaf.not_before = (UNIX_EPOCH + Duration::from_secs(permit.start)).into();
-        leaf.not_after = (UNIX_EPOCH + Duration::from_secs(permit.end)).into();
-        let (root, tls) =
-            tls::issue_server(Arc::new(DefaultTimeProvider), descriptor, leaf, until)?;
+        let (root, tls) = self.issue(descriptor, permit.start..permit.end)?;
         let ready = Ready::new(
             address,
-            root.to_vec(),
+            root,
             tls.endpoint.adapter_id.as_ref().ok_or(Rejected)?.to_vec(),
             permit,
             &sign,
         )?;
-        let selected = self.select(permit, ready.endpoint(permit)?)?;
-        let listener = SessionAcceptor::new(
-            selected.route.clone(),
-            0,
-            SessionPolicy::new(selected.identities.clone()),
+        let selected = self.select(
+            &permit.responder,
+            &permit.reader,
+            permit.start..permit.end,
+            ready.endpoint(permit)?,
+            None,
         )?;
-        let server = Server {
-            tls,
-            listener: listener.clone(),
-            identities: selected.identities,
-            sign,
-        };
+        let server = selected.server(tls, sign)?;
         publish(dir, "ready", &ready)?;
-        let cancel = self.tasks.cancellation_token();
-        let stream = listener
+        let stream = server
+            .listener
             .validity()
-            .guard(tcp.accept(cancel.clone()))
+            .guard(tcp.accept(self.tasks.cancellation_token()))
             .await?
             .ok_or(Rejected)?;
+        let start = self.clock.now();
         drop(tcp);
-        let start = Instant::now();
+        self.evidence.counts.lock().unwrap().accepts += 1;
+        self.serve(server, stream.into_stream(), start, || {
+            permit.remaining().map(drop)
+        })
+        .await
+    }
+
+    async fn serve(
+        &mut self,
+        server: Server,
+        stream: BoxAsyncStream,
+        start: InstantNs,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<()> {
+        let cancel = self.tasks.cancellation_token();
         let _socket = self
             .socket
             .clone()
             .try_acquire_owned()
             .map_err(|_| Rejected)?;
-        self.evidence.counts.lock().unwrap().accepts += 1;
+        check()?;
         let incoming = server
             .accept_with(
-                stream.into_stream().compat(),
+                stream.compat(),
                 self.clock.as_ref(),
-                self.clock.now().saturating_add(OPEN).min(until),
+                start.saturating_add(OPEN).min(server.tls.valid_until),
                 cancel.clone(),
                 |io| {
                     box_async_stream(OneReply {
@@ -311,10 +390,10 @@ impl Run {
         if incoming.accepted.peer_id() != Some(caller) {
             return Err(Rejected);
         }
-        self.authenticated = Some(start.elapsed());
-        permit.remaining()?;
+        self.authenticated = Some(self.clock.now().saturating_duration_since(start).to_std());
+        check()?;
         let handler = PublicRead {
-            listener,
+            listener: server.listener,
             caller: Some(caller.clone()),
             evidence: self.evidence.clone(),
         };
@@ -357,7 +436,7 @@ impl Run {
         };
         println!(
             "role={} destination={destination} dials={} accepts={} listeners={} connected={} auth_us={auth} \
-             request_bytes={} reply_bytes={} write_attempts={} verified={} cancelled={} timeout={} \
+             request_bytes={} reply_bytes={} write_attempts={} dispatches={} verified={} cancelled={} timeout={} \
              retries={} listener_released={listener} connection_released={connection} permits_released={permits}",
             self.role.name(),
             counts.dials,
@@ -367,12 +446,29 @@ impl Run {
             counts.request_bytes,
             counts.reply_bytes,
             counts.write_attempts,
+            counts.dispatches,
             result.is_ok(),
             result == Err(TransportError::Cancelled),
             result == Err(TimedOut),
             counts.dials.saturating_sub(1),
         );
         result
+    }
+}
+
+impl Selection {
+    fn server(&self, tls: tls::Server, sign: Sign) -> Result<Server> {
+        let listener = SessionAcceptor::new(
+            self.route.clone(),
+            0,
+            SessionPolicy::new(self.identities.clone()),
+        )?;
+        Ok(Server {
+            tls,
+            listener,
+            identities: self.identities.clone(),
+            sign,
+        })
     }
 }
 
