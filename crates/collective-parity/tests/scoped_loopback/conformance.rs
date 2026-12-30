@@ -38,6 +38,7 @@ pub enum Case {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub dials: usize,
+    pub connected: usize,
     pub accepts: usize,
     pub write_attempts: usize,
     pub request_bytes: usize,
@@ -68,6 +69,7 @@ impl Evidence {
         let counts = std::mem::take(&mut *self.counts.lock().unwrap());
         eprintln!("{step:?}: {counts:?}");
         assert_eq!(counts.dials, connections, "unexpected dial");
+        assert_eq!(counts.connected, connections, "unexpected TCP connection");
         assert_eq!(counts.accepts, connections, "unexpected accept");
         assert_eq!(counts.dispatches, calls, "handler dispatches");
         if calls == 0 {

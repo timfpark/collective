@@ -10,7 +10,7 @@ use std::task::{Context, Poll, ready};
 
 use collective_http::{LoopbackTcpDialer, LoopbackTcpListener};
 use collective_runtime::{
-    BoxFuture, CancellationToken, Clock, DropGuard, ManualClock, OwnedSemaphorePermit, Semaphore,
+    BoxFuture, CancellationToken, Clock, ManualClock, OwnedSemaphorePermit, Semaphore,
 };
 use collective_transport::{
     AsyncRead, AsyncWrite, BoxAsyncStream, ClientIdentity, ClientWindow, ClientWindows,
@@ -163,13 +163,28 @@ pub struct Dialer {
 
 impl Dialer {
     pub fn select(&self, site: &Endpoint, validity: &SessionValidity) {
+        self.select_client(
+            site.client.clone(),
+            validity.clone(),
+            site.evidence.clone(),
+            site.socket.clone(),
+        );
+    }
+
+    pub fn select_client(
+        &self,
+        client: Client,
+        validity: SessionValidity,
+        evidence: Evidence,
+        socket: Arc<Semaphore>,
+    ) {
         self.allowed.lock().unwrap().insert(
-            site.client.identities.descriptor.clone(),
+            client.identities.descriptor.clone(),
             Selection {
-                client: site.client.clone(),
-                validity: validity.clone(),
-                evidence: site.evidence.clone(),
-                socket: site.socket.clone(),
+                client,
+                validity,
+                evidence,
+                socket,
             },
         );
     }
@@ -221,15 +236,19 @@ impl StreamDialer for Dialer {
             let tcp = LoopbackTcpDialer
                 .dial(&selected.client.identities.descriptor, cancel.clone())
                 .await?;
+            selected.evidence.counts.lock().unwrap().connected += 1;
             let bound = selected
                 .client
                 .connect(tcp.compat(), target, identity, &selected.validity, cancel)
                 .await?;
+            // The HTTP channel now owns disconnect notification. A local
+            // close after a complete reply retires it via SessionCall; a
+            // stream drop guard here would cancel that final result early.
+            let _ = bound.close.disarm();
             Ok(SessionStream {
                 stream: box_async_stream(Measured {
                     io: box_async_stream(bound.io.compat()),
                     evidence: selected.evidence,
-                    _close: bound.close,
                     _socket: socket,
                 }),
                 binding: bound.channel,
@@ -244,7 +263,6 @@ impl StreamDialer for Dialer {
 struct Measured {
     io: BoxAsyncStream,
     evidence: Evidence,
-    _close: DropGuard,
     _socket: OwnedSemaphorePermit,
 }
 

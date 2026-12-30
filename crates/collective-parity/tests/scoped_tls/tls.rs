@@ -70,57 +70,72 @@ fn endpoint(
 pub fn issue(
     clock: Arc<impl Clock + Debug + 'static>,
     descriptor: EndpointDescriptor,
-    mut leaf: CertificateParams,
+    leaf: CertificateParams,
 ) -> (ClientConfig, Server) {
+    let time = Arc::new(TestTime(clock));
+    let lifetime = leaf.not_after.unix_timestamp() - epoch();
+    let valid_until = InstantNs::ZERO.saturating_add(DurationNs::from_secs(lifetime.max(0) as u64));
+    let (root, server) = issue_server(time.clone(), descriptor, leaf, valid_until).unwrap();
+    (client(time, root).unwrap(), server)
+}
+
+/// Only the public test root needs to cross the process boundary.
+pub fn issue_server(
+    time: Arc<dyn TimeProvider>,
+    descriptor: EndpointDescriptor,
+    mut leaf: CertificateParams,
+    valid_until: InstantNs,
+) -> Result<(CertificateDer<'static>, Server), TransportError> {
+    let failed = |_| TransportError::Rejected;
     let mut ca = CertificateParams::default();
     ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     ca.key_usages = vec![KeyUsagePurpose::KeyCertSign];
-    let issuer = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
-    let key = KeyPair::generate().unwrap();
+    let issuer =
+        CertifiedIssuer::self_signed(ca, KeyPair::generate().map_err(failed)?).map_err(failed)?;
+    let key = KeyPair::generate().map_err(failed)?;
     leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    let certificate = leaf.signed_by(&key, &issuer).unwrap();
-    let endpoint = endpoint(descriptor, certificate.der()).unwrap();
-    // The fixture knows the exact issued leaf. Cap the session as well as
-    // letting rustls validate the certificate during the handshake.
-    let lifetime = leaf.not_after.unix_timestamp() - epoch();
-    let valid_until = InstantNs::ZERO.saturating_add(DurationNs::from_secs(lifetime.max(0) as u64));
-
-    let time = Arc::new(TestTime(clock));
-    let provider = Arc::new(default_provider());
-    let mut roots = RootCertStore::empty();
-    roots.add(issuer.der().clone()).unwrap();
-    let mut client = ClientConfig::builder_with_details(provider.clone(), time.clone())
+    let certificate = leaf.signed_by(&key, &issuer).map_err(failed)?;
+    let endpoint = endpoint(descriptor, certificate.der())?;
+    let mut server = ServerConfig::builder_with_details(Arc::new(default_provider()), time)
         .with_protocol_versions(&[&TLS13])
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    client.alpn_protocols = vec![ALPN.to_vec()];
-    client.resumption = Resumption::disabled();
-    client.enable_early_data = false;
-
-    let mut server = ServerConfig::builder_with_details(provider, time)
-        .with_protocol_versions(&[&TLS13])
-        .unwrap()
+        .map_err(|_| TransportError::Rejected)?
         .with_no_client_auth()
         .with_single_cert(
             vec![certificate.der().clone()],
             PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
         )
-        .unwrap();
+        .map_err(|_| TransportError::Rejected)?;
     server.alpn_protocols = vec![ALPN.to_vec()];
     server.session_storage = Arc::new(NoServerSessionStorage {});
     server.send_tls13_tickets = 0;
     server.max_early_data_size = 0;
     server.send_half_rtt_data = false;
     let tls = TlsAcceptor::from(Arc::new(server));
-    (
-        client,
+    Ok((
+        issuer.der().clone(),
         Server {
             tls,
             endpoint,
             valid_until,
         },
-    )
+    ))
+}
+
+pub fn client(
+    time: Arc<dyn TimeProvider>,
+    root: CertificateDer<'static>,
+) -> Result<ClientConfig, TransportError> {
+    let mut roots = RootCertStore::empty();
+    roots.add(root).map_err(|_| TransportError::Rejected)?;
+    let mut client = ClientConfig::builder_with_details(Arc::new(default_provider()), time)
+        .with_protocol_versions(&[&TLS13])
+        .map_err(|_| TransportError::Rejected)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    client.alpn_protocols = vec![ALPN.to_vec()];
+    client.resumption = Resumption::disabled();
+    client.enable_early_data = false;
+    Ok(client)
 }
 
 pub fn failure(error: io::Error) -> TransportError {

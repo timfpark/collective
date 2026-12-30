@@ -241,6 +241,20 @@ impl Server {
         deadline: InstantNs,
         cancel: CancellationToken,
     ) -> Result<Incoming, TransportError> {
+        self.accept_with(io, clock, deadline, cancel, std::convert::identity)
+            .await
+    }
+
+    /// Observe only application I/O. The confirmation byte still goes
+    /// directly to the same TLS connection, outside the HTTP counters.
+    pub async fn accept_with<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+        &self,
+        io: S,
+        clock: &dyn Clock,
+        deadline: InstantNs,
+        cancel: CancellationToken,
+        observe: impl FnOnce(BoxAsyncStream) -> BoxAsyncStream,
+    ) -> Result<Incoming, TransportError> {
         let target = self.listener.target();
         let client = &self.identities.client;
         self.identities.check(target, client)?;
@@ -273,9 +287,9 @@ impl Server {
                 caller_proof,
             };
             let io = Confirming(Arc::new(Mutex::new(box_async_stream(io.compat()))));
-            let accepted =
-                AcceptedStream::new(box_async_stream(io.clone()), TransportKind::DirectTcp)
-                    .authenticate(&self.listener, client.clone(), &channel, &proofs)?;
+            let application = observe(box_async_stream(io.clone()));
+            let accepted = AcceptedStream::new(application, TransportKind::DirectTcp)
+                .authenticate(&self.listener, client.clone(), &channel, &proofs)?;
             let context = accepted.peer_context(cancel);
             let session = context.admitted_by(&self.listener)?;
             // Don't let the dialer write a request while the caller's

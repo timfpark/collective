@@ -17,7 +17,9 @@ The harness invokes the CLI instead of depending on its crate
 Integration tests check [scoped peer authentication](../../docs/adrs/0022-peer-session-authentication.md)
 in memory and [HTTP connection reuse and retirement](./docs/external/README.md#scoped-tls-and-http-on-loopback)
 over loopback TCP with temporary TLS identities and fixed public test bytes.
-Neither executable includes the test binding.
+The [R1 example](./docs/external/r1.md) rehearses that read in two processes
+on one computer. Neither the default harness nor the shipped CLI includes
+the test binding.
 
 - [Running the checks](./docs/external/README.md)
 - [Wiring and cleanup](./docs/internal/README.md)

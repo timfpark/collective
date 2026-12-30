@@ -62,6 +62,20 @@ Recheck a changed head. Never include keys, proofs or captures.
 [The separate lab hold](../../../../docs/adrs/0022-peer-session-authentication.md#review-and-evidence-still-required)
 remains in force: a local pass does not authorize off-machine testing.
 
+## Two-process direct TLS rehearsal
+
+On macOS or Linux with cached dependencies, run:
+
+```sh
+cargo run --locked --offline -p collective-parity --example r1 -- dry-run
+```
+
+The [R1 operator runbook](./r1.md) covers the separate `responder` and
+`reader` commands, offline preflight, limits, stop procedure and human
+review. Both processes run on **one computer**. This example cannot
+contact the other computer or authorize [#234](https://github.com/timfpark/collective/issues/234).
+The no-argument draft exchange below is not an R1 test.
+
 ## Verified filesystem reads
 
 On Linux or macOS, run this from the repository root:

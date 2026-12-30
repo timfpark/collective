@@ -3,8 +3,9 @@
 ## Isolated TLS binding
 
 - [TLS edge](../../tests/scoped_tls/tls.rs): The isolated target supplies
-  only Tokio duplex streams. Both targets check the chain, service name
-  and time against a fresh test root and injected clock.
+  only Tokio duplex streams. Both test targets check the chain, service
+  name and time against a fresh test root and injected clock. The R1
+  example builds the same configurations separately with system time.
   Match the leaf public key to the selected
   adapter key. Require a full TLS 1.3 handshake and the test protocol.
   No early data, tickets or resumption.
@@ -43,6 +44,27 @@
   of TLS for [#252](https://github.com/timfpark/collective/issues/252).
   The real timeout bounds the entire case even when the contact clock
   stands still. Follow the [review gate](../external/README.md#scoped-tls-and-http-on-loopback).
+
+## R1 rehearsal
+
+- [Controller](../../tests/r1/main.rs): The [dev-only example](../../examples/r1.rs)
+  starts its own `responder` and `reader` commands. Wait for complete offers,
+  not a guessed port. Bound both children, reap them and remove the
+  temporary directory. No code here enables a LAN route.
+- [Preflight](../../tests/r1/preflight.rs): Only public test
+  material crosses the private directory. Pin both offers and the local
+  executable in a one-use loopback fixture. The responder signs the
+  assigned port, root and adapter key with both offers and the exact
+  permission window. This local handoff is not a contact wire format.
+- [Exchange](../../tests/r1/exchange.rs): Reuse the scoped binding,
+  HTTP pool and `PublicRead`. Measure above TLS, outside the confirmation
+  byte. Close at the first response flush. The HTTP channel owns outbound
+  disconnect notification so retiring the socket cannot cancel a complete
+  reply. Keep the accepting guard through the flush.
+- [Refusal and cleanup checks](../../tests/r1/exchange/tests.rs):
+  Non-loopback addresses are data only. Check zero HTTP writes and bytes
+  on rejection, including after TCP connects. Follow the
+  [runbook](../external/r1.md#human-merge-gate) on every changed head.
 
 ## Filesystem comparison
 
