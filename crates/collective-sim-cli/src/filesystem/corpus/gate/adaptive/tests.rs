@@ -155,6 +155,80 @@ fn one_serial_violation_or_history_difference_overrides_retrieval_and_factor_win
 }
 
 #[test]
+fn relative_reduction_matches_scaled_units_for_duration_and_scalar_primaries() {
+    let mut batches = [synthetic("full"), synthetic("locked"), synthetic("unseen")];
+    let direct = batches[0].networks.get_mut("direct").unwrap();
+    direct.pairs.insert(
+        "chunk-target",
+        vec![[Some(20_000_000), Some(18_000_000)]; 20],
+    );
+    direct.pairs.insert(
+        "inline-cutoff",
+        vec![[Some(5_000_000), Some(4_000_000)]; 20],
+    );
+    direct
+        .pairs
+        .insert("parallel", vec![[Some(50_000_000), Some(45_000_000)]; 20]);
+    direct
+        .pairs
+        .insert("chunker", vec![[Some(4096), Some(3072)]; 20]);
+    direct.pairs.insert("batch", vec![[Some(40), Some(10)]; 20]);
+
+    let report = verdict::render(&Json::Null, &batches, Json::Null).unwrap();
+    let primaries = field(&report, "primaries").unwrap();
+    for (name, expected_delta, expected_reduction) in [
+        ("chunk-target", -2.0, 0.1),
+        ("inline-cutoff", -1.0, 0.2),
+        ("parallel", -5.0, 0.1),
+        ("chunker", -1024.0, 0.25),
+        ("batch", -30.0, 0.75),
+    ] {
+        let cell = field(
+            field(
+                field(field(primaries, name).unwrap(), "batches").unwrap(),
+                "full",
+            )
+            .unwrap(),
+            "direct",
+        )
+        .unwrap();
+        let delta = field(cell, "median_delta_raw").unwrap().as_f64().unwrap();
+        let reduction = field(cell, "relative_reduction").unwrap().as_f64().unwrap();
+        assert!(
+            (delta - expected_delta).abs() < 1e-12,
+            "{name}: expected median_delta_raw {expected_delta}, got {delta}"
+        );
+        assert!(
+            (reduction - expected_reduction).abs() < 1e-12,
+            "{name}: expected relative_reduction {expected_reduction}, got {reduction}"
+        );
+    }
+
+    // Zero baseline median yields null relative_reduction instead of NaN/inf.
+    batches[0]
+        .networks
+        .get_mut("direct")
+        .unwrap()
+        .pairs
+        .insert("batch", vec![[Some(0), Some(0)]; 20]);
+    let zero_report = verdict::render(&Json::Null, &batches, Json::Null).unwrap();
+    let zero_cell = field(
+        field(
+            field(
+                field(field(&zero_report, "primaries").unwrap(), "batch").unwrap(),
+                "batches",
+            )
+            .unwrap(),
+            "full",
+        )
+        .unwrap(),
+        "direct",
+    )
+    .unwrap();
+    assert_eq!(field(zero_cell, "relative_reduction").unwrap(), &Json::Null);
+}
+
+#[test]
 fn measured_serial_gap_and_listing_limits_are_per_target_and_not_waves() {
     let case = Case::Combined;
     let mut w = Workload::default();

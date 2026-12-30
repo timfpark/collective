@@ -156,6 +156,11 @@ impl Primary {
         };
         let median = checks.median_delta_raw;
         let baseline = nearest_rank_u64(&control, 50).ok_or("empty primary")?;
+        let scaled_baseline = match self.raw {
+            RawMetricKind::DurationNsMs => baseline as f64 / 1_000_000.0,
+            RawMetricKind::DurationNsSecs => baseline as f64 / 1_000_000_000.0,
+            _ => baseline as f64,
+        };
         Ok(Some(Cell {
             class,
             median,
@@ -166,7 +171,7 @@ impl Primary {
                 ("median_delta_raw", Json::float(median)),
                 (
                     "relative_reduction",
-                    Json::opt_float((baseline != 0).then(|| -median / baseline as f64)),
+                    Json::opt_float((baseline != 0).then(|| -median / scaled_baseline)),
                 ),
                 (
                     "ci95",
