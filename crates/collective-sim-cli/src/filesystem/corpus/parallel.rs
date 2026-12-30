@@ -1,4 +1,4 @@
-//! FSX-16: freeze the questions before building the ordered/anchored graph.
+//! FSX-16/17: freeze the questions before building the ordered/anchored graph.
 //! Only the fault injector and post-read audit may consult the complete proof.
 
 use collective_fs::draft::catalog::PAGE_SIZE;
@@ -120,8 +120,10 @@ impl FaultPoint {
 impl Request {
     pub(super) fn fault_point(&self, case: Case) -> FaultPoint {
         match (case, &self.op, self.fault) {
-            (Case::Parallel, Op::Lookup, Some(Fault::DropOnce)) => FaultPoint::LeftNeighbor,
-            (Case::Parallel, Op::Range(..), Some(_)) => FaultPoint::LastIndex,
+            (Case::Parallel | Case::Batch, Op::Lookup, Some(Fault::DropOnce)) => {
+                FaultPoint::LeftNeighbor
+            }
+            (Case::Parallel | Case::Batch, Op::Range(..), Some(_)) => FaultPoint::LastIndex,
             _ => FaultPoint::Last,
         }
     }

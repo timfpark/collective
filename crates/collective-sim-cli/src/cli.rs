@@ -227,7 +227,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-corpus [--case <quick|personal-web-tiny|personal-web|edits|parts|million|history|fill|chunks|hybrid|sizes|trees|combined|catalogs|manifests>] [--output <json>]\n  \
      collective-sim-cli filesystem-benchmark --case <sizes|trees|quick|million> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--output <json>]\n  \
-     collective-sim-cli filesystem-experiment [--case <quick|personal-web-tiny|personal-web|edits|parts|million|sizes|trees|combined|catalogs|manifests|parallel>] [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli filesystem-experiment [--case <quick|personal-web-tiny|personal-web|edits|parts|million|sizes|trees|combined|catalogs|manifests|parallel|batch>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-experiment full --output <json> [--raw-dir <dir>]\n  \
      collective-sim-cli filesystem-experiment holdout --frozen-full <json> --extra-seeds <list> --output <json> [--raw-dir <dir>] [--jobs <n>]\n  \
      collective-sim-cli filesystem-shard-experiment --vary <chunk-target|chunker|inline-cutoff|file-index|directory> [--seeds <list>] [--output <json>]\n  \
@@ -273,7 +273,7 @@ pub fn usage_text() -> &'static str {
      Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
        library-replay             Verify public and keyed library citations\n  \
        filesystem-read            List, open and reread a verified file\n  \
-       filesystem-experiment      Measure cold, after-listing and retained reads; --case parallel compares one vs four concurrent index page requests\n  \
+       filesystem-experiment      Measure cold, after-listing and retained reads; --case parallel compares one vs four concurrent index page requests; --case batch adds bounded multi-get\n  \
        filesystem-shard-experiment Compare one public layout choice on fixed full-copy shard placement\n  \
        directory-experiment       Compare directory proofs, listings and edits\n  \
        --layout <name>            Run flat, ordered, prefix or all layouts (default: flat and ordered)\n  \
@@ -444,6 +444,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                     "catalogs" if command != "directory-experiment" => Case::Catalogs,
                     "manifests" if command != "directory-experiment" => Case::Manifests,
                     "parallel" if command == "filesystem-experiment" => Case::Parallel,
+                    "batch" if command == "filesystem-experiment" => Case::Batch,
                     "million" => Case::Million,
                     "history" if command == "filesystem-corpus" => Case::History,
                     "fill" if command == "filesystem-corpus" => Case::Fill,

@@ -156,33 +156,33 @@ impl ReadLog {
         reader: &HostContext,
         transport: TransportKind,
     ) -> Result<Vec<Cid>, Error> {
-        Ok(self
-            .take_calls(reader, transport)?
+        self.take_calls(reader, transport)?
             .into_iter()
-            .map(|(_, cid)| cid)
-            .collect())
+            .map(|call| {
+                if call.op != OP_GET_OBJECT {
+                    return Err(format!("unexpected read operation: {}", call.op).into());
+                }
+                Ok(GetObjectRequest::decode(&call.payload)?.into_cid())
+            })
+            .collect()
     }
 
     fn take_calls(
         &self,
         reader: &HostContext,
         transport: TransportKind,
-    ) -> Result<Vec<(FaultCallContext, Cid)>, Error> {
+    ) -> Result<Vec<FaultCallContext>, Error> {
         let calls = std::mem::take(&mut *self.calls.lock().expect("call log poisoned"));
-        let mut requests = Vec::new();
-        for call in calls {
+        for call in &calls {
             if call.from_host != reader.host_id()
                 || call.to_host != self.publisher
                 || call.kind != CallKind::Request
-                || call.op != OP_GET_OBJECT
                 || call.transport != transport
             {
                 return Err(format!("unexpected call: {} over {}", call.op, call.transport).into());
             }
-            let cid = GetObjectRequest::decode(&call.payload)?.into_cid();
-            requests.push((call, cid));
         }
-        Ok(requests)
+        Ok(calls)
     }
 }
 

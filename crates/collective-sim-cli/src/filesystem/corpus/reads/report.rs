@@ -7,11 +7,12 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
+use collective_host::OP_GET_OBJECT;
 use collective_sim::Simulator;
-use collective_transport::DEFAULT_CALL_TIMEOUT;
+use collective_transport::{DEFAULT_CALL_TIMEOUT, TransportError};
 
 use super::audit::ColdChecks;
-use super::pages::{MAX_WIDTH, Metrics, WORKING_BYTES, Width};
+use super::pages::{IN_FLIGHT_BYTES, MAX_WIDTH, Metrics, Schedule, WORKING_BYTES, wire};
 use super::{Answer, CACHE_NAME, Error, Fault, PHASES, Plan, RETRIES, Run, Sample, run};
 use crate::experiment::object;
 use crate::filesystem::corpus::{Case, Corpus, PUBLISHER_BUDGET, Report, Workload, sizes};
@@ -47,7 +48,7 @@ fn costs(samples: &[&Sample]) -> Json {
         .as_f64()
         .filter(|_| useful > 0)
         .map(|n| n * 1e9);
-    let requests = sum(|s| s.requests.len() as u64);
+    let requests = sum(Sample::network_calls);
     let metadata_rx = sum(|s| s.metadata_reply_bytes);
     let mut result = object([
         (
@@ -82,6 +83,7 @@ fn costs(samples: &[&Sample]) -> Json {
             | Case::Catalogs
             | Case::Manifests
             | Case::Parallel
+            | Case::Batch
             | Case::PersonalWeb { .. }
     ) && let Json::Object(fields) = &mut result
     {
@@ -95,6 +97,7 @@ fn costs(samples: &[&Sample]) -> Json {
                 | Case::Catalogs
                 | Case::Manifests
                 | Case::Parallel
+                | Case::Batch
                 | Case::PersonalWeb { .. }
         ) {
             let directory = sum(|s| s.directory_requests);
@@ -106,7 +109,7 @@ fn costs(samples: &[&Sample]) -> Json {
         }
         if matches!(
             samples[0].case,
-            Case::Catalogs | Case::Manifests | Case::Parallel
+            Case::Catalogs | Case::Manifests | Case::Parallel | Case::Batch
         ) {
             fields.extend([
                 (
@@ -180,7 +183,7 @@ fn page_costs(samples: &[&Sample], fields: &mut BTreeMap<String, Json>) {
     };
     let calls = || pages().flat_map(|m| &m.calls);
     let peak = |f: fn(&Metrics) -> u64| Json::opt_uint(pages().map(f).max());
-    let publisher_tx = calls().map(|c| c.publisher_tx).sum::<u64>();
+    let publisher_tx = pages().map(Metrics::publisher_tx).sum::<u64>();
     let sent = publisher_tx + calls().map(|c| c.request_bytes).sum::<u64>();
     let useful = samples
         .iter()
@@ -194,6 +197,61 @@ fn page_costs(samples: &[&Sample], fields: &mut BTreeMap<String, Json>) {
         .sum();
     let cancelled = pages().map(|m| m.cancelled.len() as u64).sum();
     let late = calls().filter(|c| c.late).count() as u64;
+    if samples[0].case == Case::Batch {
+        let framing = calls()
+            .filter(|c| c.receipt.is_some())
+            .map(|c| c.reply_bytes - c.raw_reply_bytes())
+            .sum();
+        let missing = calls()
+            .filter_map(|c| c.receipt.as_ref())
+            .flat_map(|r| &r.items)
+            .filter(|(_, item)| *item == wire::Item::Missing)
+            .count()
+            + calls()
+                .filter(|c| c.outcome == Err(TransportError::NotFound))
+                .count();
+        fields.extend([
+            (
+                "object_attempts".into(),
+                Json::uint(calls().map(|c| c.cids.len() as u64).sum()),
+            ),
+            (
+                "batch_calls".into(),
+                Json::uint(calls().filter(|c| c.cids.len() > 1).count() as u64),
+            ),
+            (
+                "transport_failures".into(),
+                Json::uint(calls().filter(|c| c.outcome.is_err()).count() as u64),
+            ),
+            ("missing_items".into(), Json::uint(missing as u64)),
+            (
+                "deferred_items".into(),
+                Json::uint(pages().map(Metrics::deferred_items).sum()),
+            ),
+            (
+                "retry_sent_bytes".into(),
+                Json::uint(
+                    calls()
+                        .filter(|c| c.attempt > 1)
+                        .map(|c| c.request_bytes + c.publisher_tx)
+                        .sum(),
+                ),
+            ),
+            (
+                "raw_reply_bytes".into(),
+                Json::uint(calls().map(|c| c.raw_reply_bytes()).sum()),
+            ),
+            ("reply_framing_bytes".into(), Json::uint(framing)),
+            (
+                "peak_objects_in_flight".into(),
+                peak(|m| m.peak_objects as u64),
+            ),
+            (
+                "peak_staged_bytes".into(),
+                peak(|m| m.peak_staged_bytes as u64),
+            ),
+        ]);
+    }
     fields.extend([
         ("network_calls".into(), Json::uint(calls().count() as u64)),
         (
@@ -327,10 +385,9 @@ fn observation(sample: &Sample) -> Json {
     if let Some(pages) = &sample.pages
         && let Json::Object(fields) = &mut result
     {
-        let calls = pages.calls.iter().zip(&sample.requests).map(|(call, cid)| {
-            object([
+        let calls = pages.calls.iter().map(|call| {
+            let mut fields = BTreeMap::from([
                 ("call_id", Json::uint(call.id)),
-                ("cid", Json::string(cid.to_text())),
                 ("start_ns", Json::uint(call.start_ns)),
                 ("end_ns", Json::uint(call.end_ns)),
                 ("issued_at_end", Json::uint(call.issued_at_end as u64)),
@@ -345,7 +402,43 @@ fn observation(sample: &Sample) -> Json {
                         .err()
                         .map_or(Json::Null, |e| Json::string(e.to_string())),
                 ),
-            ])
+            ]);
+            if let [cid] = &call.cids[..] {
+                fields.insert("cid", Json::string(cid.to_text()));
+            }
+            if sample.case == Case::Batch {
+                let op = if call.cids.len() > 1 {
+                    wire::GET_MANY
+                } else {
+                    OP_GET_OBJECT
+                };
+                fields.extend([
+                    ("operation", Json::string(op.as_str())),
+                    ("cids", cids(&call.cids)),
+                    ("attempt", Json::uint(call.attempt)),
+                    ("raw_reply_bytes", Json::uint(call.raw_reply_bytes())),
+                ]);
+                if let Some(hash) = &call.request_sha256 {
+                    fields.insert("request_sha256", Json::string(hash));
+                }
+                if let Some(reply) = &call.receipt {
+                    fields.insert("reply_sha256", Json::string(&reply.sha256));
+                    let items = reply.items.iter().map(|(cid, item)| {
+                        let (status, bytes) = match item {
+                            wire::Item::Raw(n) => ("raw", *n),
+                            wire::Item::Missing => ("not_found", 0),
+                            wire::Item::Deferred => ("deferred", 0),
+                        };
+                        object([
+                            ("cid", Json::string(cid.to_text())),
+                            ("status", Json::string(status)),
+                            ("raw_bytes", Json::uint(bytes as u64)),
+                        ])
+                    });
+                    fields.insert("reply_items", Json::Array(items.collect()));
+                }
+            }
+            Json::Object(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())
         });
         fields.extend([
             ("reader_cids".into(), cids(&pages.consumed)),
@@ -441,6 +534,22 @@ pub(super) fn profile(
             latency(50),
             latency(95)
         )?;
+        if (*phase, *kind) == ("one_shot", "listing_257") && plan.targets[0].case == Case::Batch {
+            for ((seed, _), sample) in runs.iter().zip(&group.samples) {
+                let pages = sample
+                    .pages
+                    .as_ref()
+                    .ok_or("missing primary page measurements")?;
+                let sent = sample.request_bytes + pages.publisher_tx();
+                writeln!(
+                    text,
+                    "  {name} seed {seed}: {} lookups, {} calls, {} dependent waves, {sent} B sent",
+                    sample.lookups.len(),
+                    sample.network_calls(),
+                    pages.waves
+                )?;
+            }
+        }
     }
     Ok(object([
         ("link_profile_sha256", Json::string(hash)),
@@ -455,7 +564,7 @@ fn paired(
     links: &Links,
     text: &mut String,
     mut cold: Option<&mut ColdChecks>,
-    width: Option<Width>,
+    schedule: Option<Schedule>,
 ) -> Result<Json, Error> {
     let mut profiles = BTreeMap::new();
     writeln!(
@@ -473,7 +582,7 @@ fn paired(
                     &config,
                     transport,
                     plan,
-                    width,
+                    schedule,
                 )
                 .map_err(|e| format!("{name} / seed {seed}: {e}"))
             };
@@ -523,7 +632,7 @@ pub(in crate::filesystem::corpus) fn measure(
         Case::Combined => "composition only, not single-factor evidence",
         Case::Catalogs => "directory layouts over matched public files",
         Case::Manifests => "file manifests over matched Gear leaves",
-        Case::Parallel => "bounded page requests on one ordered/anchored archive",
+        Case::Parallel | Case::Batch => "bounded page requests on one ordered/anchored archive",
         Case::Trees => "file trees",
         Case::Sizes => "inline cutoffs and chunk targets",
         _ => "flat control",
@@ -537,7 +646,7 @@ pub(in crate::filesystem::corpus) fn measure(
     if matches!(case, Case::Sizes | Case::Catalogs | Case::Manifests) {
         results.push(("combined_inputs", sizes::combined_inputs(&controls)?));
     }
-    if case == Case::Parallel {
+    if matches!(case, Case::Parallel | Case::Batch) {
         let [control] = controls
             .try_into()
             .map_err(|_| "expected one page trial layout")?;
@@ -551,30 +660,74 @@ pub(in crate::filesystem::corpus) fn measure(
             .iter()
             .position(|target| target.kind() == "listing_257")
             .ok_or("missing 257-name listing")?;
+        let mut primary = object([
+            ("phase", Json::string("one_shot")),
+            ("operation", Json::string("listing_257")),
+            ("target_index", Json::uint(primary as u64)),
+            (
+                "metric",
+                Json::string(if case == Case::Batch {
+                    "network_calls"
+                } else {
+                    "latency_ns"
+                }),
+            ),
+        ]);
+        if case == Case::Batch
+            && let Json::Object(fields) = &mut primary
+        {
+            fields.extend([
+                ("control".into(), Json::string("parallel")),
+                ("candidate".into(), Json::string("batch")),
+            ]);
+            results.extend([
+                ("max_objects_in_flight", Json::uint(MAX_WIDTH as u64)),
+                ("max_objects_per_request", Json::uint(MAX_WIDTH as u64)),
+                ("max_request_bytes", Json::uint(wire::REQUEST_LIMIT as u64)),
+                (
+                    "max_response_bytes",
+                    Json::uint(wire::RESPONSE_LIMIT as u64),
+                ),
+                ("in_flight_limit_bytes", Json::uint(IN_FLIGHT_BYTES as u64)),
+            ]);
+        }
         let mut arms = Vec::new();
-        for width in [Width::One, Width::Four] {
-            writeln!(text, "Single-CID requests, width {}", width as usize)?;
-            arms.push(object([
-                ("width", Json::uint(width as u64)),
+        for (schedule, name) in [
+            (Schedule::Serial, "serial"),
+            (Schedule::Parallel, "parallel"),
+            (Schedule::Batch, "batch"),
+        ] {
+            if schedule == Schedule::Batch && case != Case::Batch {
+                continue;
+            }
+            if case == Case::Batch {
+                writeln!(
+                    text,
+                    "{name}, width {} (primary: cold listing_257 network calls)",
+                    schedule.width()
+                )?;
+            } else {
+                writeln!(text, "Single-CID requests, width {}", schedule.width())?;
+            }
+            let mut arm = object([
+                ("width", Json::uint(schedule.width() as u64)),
                 (
                     "profiles",
-                    paired(&plan, seeds, links, &mut text, None, Some(width))?,
+                    paired(&plan, seeds, links, &mut text, None, Some(schedule))?,
                 ),
-            ]));
+            ]);
+            if case == Case::Batch
+                && let Json::Object(fields) = &mut arm
+            {
+                fields.insert("schedule".into(), Json::string(name));
+            }
+            arms.push(arm);
         }
         results.extend([
             ("control", control.report.json),
             ("max_concurrent_requests", Json::uint(MAX_WIDTH as u64)),
             ("working_set_limit_bytes", Json::uint(WORKING_BYTES as u64)),
-            (
-                "primary",
-                object([
-                    ("phase", Json::string("one_shot")),
-                    ("operation", Json::string("listing_257")),
-                    ("target_index", Json::uint(primary as u64)),
-                    ("metric", Json::string("latency_ns")),
-                ]),
-            ),
+            ("primary", primary),
             ("arms", Json::Array(arms)),
         ]);
     } else if matches!(

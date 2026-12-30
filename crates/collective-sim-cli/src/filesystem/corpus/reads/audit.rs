@@ -13,8 +13,8 @@ use collective_object::{Cid, ObjectRef};
 use collective_transport::TransportError;
 
 use super::{
-    Answer, Error, Fault, Graph, Objects, Op, Plan, RETRIES, Request, Run, Sample, Session, Target,
-    Trial, Width,
+    Answer, Error, Fault, Graph, Objects, Op, Plan, RETRIES, Request, Run, Sample, Schedule,
+    Session, Target, Trial,
 };
 use crate::filesystem::corpus::combined;
 use crate::filesystem::corpus::graph::{FileLayout, Profile, reader_answer};
@@ -288,14 +288,19 @@ impl Session {
         };
         let elapsed_ns = self.reader.clock().now().as_nanos() - start_ns;
         let after = transport.telemetry();
-        let calls = self.log.take_calls(&self.ctx, self.transport)?;
-        let (lookups, pages) = if let Some(trial) = trial {
+        let (lookups, requests, pages) = if let Some(trial) = trial {
+            let calls = self.log.take_calls(&self.ctx, self.transport)?;
             let (lookups, metrics) = trial.finish(&calls)?;
-            (lookups, Some(metrics))
+            let requests = metrics
+                .calls
+                .iter()
+                .flat_map(|c| c.cids.iter().cloned())
+                .collect();
+            (lookups, requests, Some(metrics))
         } else {
-            (self.log.take_lookups(), None)
+            let requests = self.log.take_requests(&self.ctx, self.transport)?;
+            (self.log.take_lookups(), requests, None)
         };
-        let requests: Vec<_> = calls.into_iter().map(|(_, cid)| cid).collect();
         if retained && (before != after || !requests.is_empty() || result.is_err()) {
             return Err("fully retained operation failed or used the network".into());
         }
@@ -393,10 +398,23 @@ impl Session {
         if fault == Some(Fault::Corrupt) && sample.corrupt_rejections != 1 {
             return Err("corrupt archive reply was not rejected exactly once".into());
         }
+        let mut expected_retries = sample.pages.as_ref().map_or(0, |p| p.deferred_items());
         if fault == Some(Fault::DropOnce) {
             let dropped = access.fault_cid(target)?;
+            // Losing a request loses every item on it, not just the CID
+            // selected by the fault schedule.
+            expected_retries += match &sample.pages {
+                Some(m) => m
+                    .calls
+                    .iter()
+                    .find(|c| c.cids.contains(dropped) && c.outcome.is_err())
+                    .ok_or("missing dropped request")?
+                    .cids
+                    .len() as u64,
+                None => 1,
+            };
             if sample.failure.is_some()
-                || sample.retries != 1
+                || sample.retries != expected_retries
                 || !lookups.iter().any(|l| &l.cid == dropped && l.attempts == 2)
             {
                 return Err("dropped archive request did not complete on its single retry".into());
@@ -407,7 +425,7 @@ impl Session {
             let failed = lookups.iter().filter(|l| l.raw.is_none()).count();
             if sample.failure.is_some() != (rejected || fault == Some(Fault::Interrupt))
                 || failed != pages.cancelled.len() + usize::from(rejected)
-                || sample.retries != u64::from(fault == Some(Fault::DropOnce))
+                || sample.retries != expected_retries
             {
                 return Err("unexpected scheduled read outcome".into());
             }
@@ -415,11 +433,11 @@ impl Session {
         if store.live_object_cids() != held || store.durable_object_cids() != held {
             return Err("reader retained more or less than the verified path".into());
         }
-        if after.requests_sent - before.requests_sent != sample.requests.len() as u64
+        if after.requests_sent - before.requests_sent != sample.network_calls()
             || after.requests_failed - before.requests_failed + sample.round_trips
-                != sample.requests.len() as u64
+                != sample.network_calls()
         {
-            return Err("GetObject trace disagrees with transport counters".into());
+            return Err("request trace disagrees with transport counters".into());
         }
         Ok(sample)
     }
@@ -601,7 +619,10 @@ impl Sample {
         if !access.cids.starts_with(path) || (self.failure.is_none() && *path != access.cids) {
             return Err("unexpected lookup path".into());
         }
-        let serial = self.pages.as_ref().is_none_or(|m| m.width == Width::One);
+        let serial = self
+            .pages
+            .as_ref()
+            .is_none_or(|m| m.schedule == Schedule::Serial);
         let mut positions = BTreeMap::new();
         if let Some(pages) = &self.pages {
             positions.extend(access.cids.iter().enumerate().map(|(i, cid)| (cid, i)));
@@ -616,6 +637,29 @@ impl Sample {
                 return Err(
                     "page log disagrees with verified traversal or transport totals".into(),
                 );
+            }
+            // Charge the frame once, not once per item. Neither data objects
+            // nor requests crossing a directory/file boundary may be batched.
+            for call in &pages.calls {
+                let first = *positions
+                    .get(&call.cids[0])
+                    .ok_or("unrelated page request")?;
+                if call.cids.len() > 1
+                    && call.cids.iter().any(|cid| {
+                        positions.get(cid).is_none_or(|&i| {
+                            i >= access.metadata_count
+                                || (i < access.directory_count) != (first < access.directory_count)
+                        })
+                    })
+                {
+                    return Err("batch outside one metadata frontier".into());
+                }
+                self.directory_requests += u64::from(first < access.directory_count);
+                if first < access.metadata_count {
+                    self.metadata_requests += 1;
+                    self.metadata_request_bytes += call.request_bytes;
+                    self.metadata_reply_bytes += call.reply_bytes;
+                }
             }
         }
         let mut calls = self.requests.iter();
@@ -664,10 +708,10 @@ impl Sample {
             }
             self.local_hits += telemetry.local_hits;
             self.corrupt_rejections += telemetry.corrupt_rejections;
-            if i < access.directory_count {
+            if self.pages.is_none() && i < access.directory_count {
                 self.directory_requests += lookup.attempts;
             }
-            if i < access.metadata_count {
+            if self.pages.is_none() && i < access.metadata_count {
                 self.metadata_requests += lookup.attempts;
                 self.metadata_request_bytes += lookup.request_bytes;
                 self.metadata_reply_bytes += lookup.reply_bytes;

@@ -240,6 +240,16 @@ and `report::page_costs` for FSX-17/18: reconcile actual attempts with
 the hook and both senders. Never use per-lookup host deltas on overlapping
 calls or count a wave as one object.
 
+For [FSX-17](../external/filesystem-batch.md), use `Schedule::Batch` on
+the same plan. The [collector](../../src/filesystem/corpus/reads/pages/batch.rs)
+sees only eligible host cache misses from one reader and peer. Close it
+before sending, so a retry is a single get. Keep the [frames and publisher](../../src/filesystem/corpus/reads/pages/wire.rs)
+inside the simulation. Check the complete reply set before returning raw
+slices to the original host futures for verification. Count physical calls
+and sender bytes once, but audit every CID against its admitted wave.
+The [wire tests](../../src/filesystem/corpus/reads/pages/tests.rs) exercise
+both byte limits without relying on a particular page layout.
+
 The [report](../../src/filesystem/corpus/reads/report.rs) keeps the
 priming list separate from each target. See the [failure tests](../../src/filesystem/corpus/reads/tests.rs)
 and [cross-process comparison](../../tests/sim_cli_e2e/filesystem_read.rs)

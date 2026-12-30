@@ -80,7 +80,7 @@ fn width_one_preserves_the_original_serial_trace_paths_and_charges() {
         &HostConfig::new(PUBLISHER_BUDGET),
         TransportKind::Sim,
         &plan,
-        Some(Width::One),
+        Some(Schedule::Serial),
     )
     .unwrap();
     for visit in &mut scheduled.visits {
@@ -98,6 +98,46 @@ fn width_one_preserves_the_original_serial_trace_paths_and_charges() {
     }
     assert_eq!(original.trace, scheduled.trace);
     assert_eq!(original.visits, scheduled.visits);
+}
+
+#[test]
+fn batch_excludes_cached_siblings_when_finishing_a_partial_listing() {
+    use crate::filesystem::corpus::Corpus;
+
+    let mut w = Workload::default();
+    let target = w.add("wide", Origin::Catalog(257)).unwrap();
+    for op in [Op::List(Some(32)), Op::List(None)] {
+        w.requests.push(Request {
+            target,
+            path: String::new(),
+            expected: w.checkpoints[target].image.answer("", &op).unwrap(),
+            op,
+            fault: None,
+        });
+    }
+    let corpus = Corpus::checked(Case::Batch, w).unwrap();
+    let [control] = corpus.controls.try_into().ok().unwrap();
+    let mut plan = Plan::new(Case::Batch, corpus.requests, control.graphs).unwrap();
+    plan.targets[1].parent_listing = 0; // Prime only the first window.
+    let run = run(
+        &mut Simulator::with_seed(1000),
+        &HostConfig::new(PUBLISHER_BUDGET),
+        TransportKind::Sim,
+        &Arc::new(plan),
+        Some(Schedule::Batch),
+    )
+    .unwrap();
+    let visit = &run.visits[1];
+    let first = visit.cold_list.as_ref().unwrap();
+    let full = visit.after_listing.as_ref().unwrap();
+    assert_eq!(full.local_hits, 3);
+    assert!(full.requests.iter().all(|cid| !first.lookups.contains(cid)));
+    let calls = &full.pages.as_ref().unwrap().calls;
+    assert_eq!(
+        calls.iter().map(|c| c.cids.len()).collect::<Vec<_>>(),
+        [1, 3, 4, 1]
+    );
+    assert_eq!(visit.repeat.as_ref().unwrap().network_calls(), 0);
 }
 
 #[test]

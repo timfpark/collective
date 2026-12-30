@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use collective_host::{CachePolicy, GetObjectRequest, OP_GET_OBJECT};
+use collective_host::CachePolicy;
 use collective_object::Cid;
 use collective_runtime::CancellationToken;
 use collective_sim::{
@@ -26,7 +26,7 @@ use super::identity::Nodes;
 use super::{Answer, Case, Error, Fault, Op, READER_BUDGET, Request, WINDOW};
 use crate::filesystem::{ReadLog, Session, host};
 use audit::Access;
-use pages::{Trial, Width};
+use pages::{Schedule, Trial, wire};
 pub(crate) use report::execute;
 pub(super) use report::measure;
 
@@ -49,7 +49,7 @@ struct Target {
 
 impl Target {
     fn kind(&self) -> &'static str {
-        if self.case == Case::Parallel {
+        if matches!(self.case, Case::Parallel | Case::Batch) {
             match (&self.request.op, &self.request.expected, self.request.fault) {
                 (Op::List(None), Answer::Listing(257, _), _) => return "listing_257",
                 (Op::List(None), Answer::Listing(1, _), _) => return "one_object",
@@ -159,6 +159,14 @@ struct Sample {
     pages: Option<pages::Metrics>,
 }
 
+impl Sample {
+    fn network_calls(&self) -> u64 {
+        self.pages
+            .as_ref()
+            .map_or(self.requests.len(), |m| m.calls.len()) as u64
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Visit {
     one_shot: Option<Sample>,
@@ -223,10 +231,14 @@ struct ObjectFault {
 impl NetworkFaultHook for ObjectFault {
     fn on_call(&self, call: &FaultCallContext) -> FaultDecision {
         if call.from_host == self.reader
-            && call.op == OP_GET_OBJECT
-            && GetObjectRequest::decode(&call.payload).is_ok_and(|r| r.cid() == &self.cid)
+            && wire::requested(&call.op, &call.payload).is_ok_and(|cids| cids.contains(&self.cid))
         {
             FaultDecision::Inject(match self.fault {
+                // Only the publisher can withhold or damage one item without
+                // replacing the rest of a real multi-object reply.
+                Fault::Missing | Fault::Corrupt if call.op == wire::GET_MANY => {
+                    return FaultDecision::PassThrough;
+                }
                 Fault::Missing => SimFaultAction::Fail(TransportError::NotFound),
                 Fault::Corrupt => SimFaultAction::bit_flip(0, 1),
                 Fault::DropOnce if self.dropped.swap(true, Ordering::SeqCst) => {
@@ -249,7 +261,7 @@ fn run(
     config: &HostConfig,
     transport: TransportKind,
     plan: &Arc<Plan>,
-    width: Option<Width>,
+    schedule: Option<Schedule>,
 ) -> Result<Run, Error> {
     let source = sim.add_host(config.clone())?;
     let publisher = host(&source, RETRIES, CACHE)?;
@@ -261,7 +273,7 @@ fn run(
         }
         store.flush().await
     })??;
-    if !source.register_handler(publisher.peer_handler()) {
+    if schedule != Some(Schedule::Batch) && !source.register_handler(publisher.peer_handler()) {
         return Err("could not register archive publisher".into());
     }
     let log = Arc::new(ReadLog::new(source.host_id()));
@@ -284,28 +296,35 @@ fn run(
             visits.push(Visit::default());
             continue;
         };
-        let trial = width.map(Trial::new);
+        let trial = schedule.map(Trial::new);
         let cold = session(sim, trial.as_ref())?;
         let browse = session(sim, trial.as_ref())?;
         let ids = [cold.ctx.host_id(), browse.ctx.host_id()];
-        let hook = if let Some(fault) = target.request.fault {
-            Some(
-                sim.add_fault_hook(Arc::new(ObjectFault {
-                    reader: ids[0],
-                    cid: access.fault_cid(target)?.clone(),
-                    fault,
-                    dropped: AtomicBool::new(false),
-                    interrupt: trial
-                        .as_ref()
-                        .map(|t| t.interrupt.clone())
-                        .unwrap_or_default(),
-                })),
-            )
+        let fault = if let Some(fault) = target.request.fault {
+            Some(Arc::new(ObjectFault {
+                reader: ids[0],
+                cid: access.fault_cid(target)?.clone(),
+                fault,
+                dropped: AtomicBool::new(false),
+                interrupt: trial
+                    .as_ref()
+                    .map(|t| t.interrupt.clone())
+                    .unwrap_or_default(),
+            }))
         } else {
             None
         };
+        if schedule == Some(Schedule::Batch)
+            && !source.register_handler(Arc::new(wire::Publisher {
+                host: publisher.peer_handler(),
+                fault: fault.clone(),
+            }))
+        {
+            return Err("could not register batch publisher".into());
+        }
+        let hook = fault.map(|f| sim.add_fault_hook(f));
         let data = Arc::clone(plan);
-        let before_tx = width.map(|_| source.transport().telemetry().tx_bytes);
+        let before_tx = schedule.map(|_| source.transport().telemetry().tx_bytes);
         let result = sim.block_on(async move {
             let result = visit(&data, index, &cold, &browse, trial.as_ref()).await;
             cold.reader.shutdown();
@@ -329,7 +348,7 @@ fn run(
                     .as_ref()
                     .and_then(|s| s.pages.as_ref())
                     .ok_or("missing scheduled read observation")?;
-                sent += metrics.calls.iter().map(|c| c.publisher_tx).sum::<u64>();
+                sent += metrics.publisher_tx();
             }
             if source.transport().telemetry().tx_bytes - before_tx != sent {
                 return Err("page ledger disagrees with publisher traffic".into());
