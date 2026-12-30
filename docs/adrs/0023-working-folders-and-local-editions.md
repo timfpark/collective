@@ -2,7 +2,7 @@
 title: Working folders and local editions
 description: How to start a collection in an ordinary folder, save corrections offline and read earlier editions without replacing files.
 author: Collective contributors
-ms.date: 2026-12-29
+ms.date: 2026-12-30
 ms.topic: reference
 keywords:
   - adr
@@ -46,12 +46,18 @@ and Tor-only inputs before dialing.
 Status: Accepted; amends
 [ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
 amended 2026-12-27 by [ADR 0027](./0027-durable-public-object-profile.md);
-amended 2026-12-29 by [ADR 0033](./0033-public-releases-and-local-history.md)
+amended 2026-12-29 by [ADR 0033](./0033-public-releases-and-local-history.md);
+amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md)
 
 *The folder still has one local history. Under ADR 0033, publication
 consumes a separate pending public commit, never the folder tip. A
 separate grant can offer that release and its public proofs. Neither
 form of `serve` below gains permission to serve commits or history.*
+
+*ADR 0035 keeps whole-folder saves as the default. Later `--only` and
+`--choose` select changes for one complete local edition, not a staging
+area or a publication filter. `share --edition` is the preferred spelling
+of `serve --edition`.*
 
 ## A volunteer's first correction
 
