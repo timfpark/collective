@@ -4,7 +4,7 @@ const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { isDeepStrictEqual } = require("node:util");
-const { read, render, validate } = require("./index");
+const { label, read, render, validate } = require("./index");
 
 const gap = (metric, reason, status = "missing") => ({ metric, scope: "workspace", status, reason });
 const count = (metric, value) => ({ metric, scope: "workspace", status: "ok", unit: "count", value });
@@ -196,6 +196,11 @@ function publish(env) {
   if ((env.DX_CHECK === "success") !== (local.outcome.status === "ok")) {
     throw new Error("unexpected check outcome");
   }
+  const cacheKey = env.DX_CARGO_CACHE_KEY;
+  if (cacheKey) {
+    if (!label(cacheKey)) throw new Error("invalid Cargo cache key");
+    local.environment.target_origin = local.environment.target_origin === "existing" ? "restored" : "unknown";
+  }
   const jobs = optional("Actions jobs", () => json(path.join(tmp, "dx-jobs.json"), 2 ** 21).jobs);
   const marks = {
     start: optional("start clock", () => json(path.join(tmp, "dx-start"), 512)),
@@ -215,6 +220,7 @@ function publish(env) {
   console.log(text);
   const details = record.samples.map((s) => `${s.metric} [${s.scope}] ${s.status}: ` +
     (s.status === "ok" ? `${s.value}${s.total === undefined ? "" : `/${s.total}`} ${s.unit}` : s.reason));
+  if (cacheKey) details.push(`Matched Cargo cache: ${cacheKey}`);
   fs.writeFileSync(path.join(dir, record.evidence), [text, "", ...details, ""].join("\n"), { flag: "wx" });
   fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `### Repository check timing\n\n\`\`\`text\n${text}\n\`\`\`\n`);
 }

@@ -452,6 +452,10 @@ describe("tools/check PR smoke runtime budget integration", () => {
           smokeAndCompare[0].includes("--output"),
         "first invocation should be unfiltered smoke writing candidate output"
       );
+      const smoke = smokeAndCompare[0];
+      const jobs = smoke.indexOf("--jobs");
+      assert.ok(jobs > smoke.indexOf("smoke"), "pass the worker count to the simulator, not Cargo");
+      assert.equal(smoke[jobs + 1], String(Math.min(8, os.availableParallelism())));
       assert.ok(
         smokeAndCompare[1].includes("compare") &&
           smokeAndCompare[1].includes("scorecard/baselines/smoke.json") &&

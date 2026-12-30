@@ -27,8 +27,11 @@ clock and forwards command output while the original shell script runs.
   with its strict or edge configuration, package and feature selection.
 - `test.total` is one `cargo test --locked`, after Clippy. `test.build`
   comes from Cargo's outer test-profile `Finished` line. This is not a
-  clean build. `test.execution` starts at the first test binary and ends
-  at the first `Doc-tests` marker or at exit if there are no doctests.
+  clean build. Tests inherit the [dev profile](../Cargo.toml), which
+  optimizes `sha2` 0.10 for object IDs and simulation traces while keeping
+  workspace code unoptimized. `test.execution` starts at the first test
+  binary and ends at the first `Doc-tests` marker or at exit if there
+  are no doctests.
   `test.doctests` covers that marker to exit. `test.first_to_exit` spans
   both intervals.
 - `test.suite` ranks package and target by the test harness's own time.
@@ -37,7 +40,10 @@ clock and forwards command output while the original shell script runs.
   test's `cargo build --locked -p collective-cli --bin collective`, not
   part of the outer test build.
 - `smoke.compare` uses the [existing 120-second timer](../tools/run-within-budget)
-  around smoke and comparison together. `history.check` is separate.
+  around smoke and comparison together. Check recipe 2 runs independent
+  simulations in parallel on up to eight available CPUs. Each simulation
+  stays single-threaded. Timing comparisons start a new window rather than
+  mixing in serial runs from recipe 1. `history.check` is separate.
 
 Only `ok` observations on successful checks are candidates for comparison.
 Failed runs keep their elapsed time **for diagnosis only**. Look at
@@ -66,9 +72,18 @@ cannot be stored as bounded identifiers get stable digests instead.
 ## Read a CI check
 
 The [Linux job](../.github/workflows/ci.yml) runs the same check once.
-It uses a temporary Cargo home with the
-[Microsoft crates.io proxy](../.github/cargo-proxy.toml), leaving local
-Cargo settings alone. Its Actions summary separates these elapsed times:
+Only successful pushes to `main` populate the compiled dependency cache.
+The key covers the runner OS and architecture, Rust toolchain, dev
+container, registry configuration, manifests and lockfile. Each container
+starts with a fresh Cargo home at the same path and uses the
+[Microsoft crates.io proxy](../.github/cargo-proxy.toml).
+
+The cache excludes `collective-*` workspace builds, incremental state and
+timing records. A miss runs the full check from scratch. On a hit,
+`details.txt` includes the key and `environment.target_origin` is `restored`
+when the check sees the build directory. Restored and cold runs have
+separate timing windows. Cache transfer time belongs to the job, not the
+check or container setup. The Actions summary separates these elapsed times:
 
 - `ci.queue` is job creation to runner start, not the time waiting for
   review. Missing Actions metadata leaves a gap.

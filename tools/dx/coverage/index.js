@@ -134,7 +134,7 @@ function collect(metadata, scope, diff, run, cost) {
   const record = validate({
     ...metadata, base: diff.base, invocation: "coverage", evidence: `${metadata.run}.txt`,
     recipe: {
-      ...metadata.recipe, name: "coverage", members: "non-isolated",
+      ...metadata.recipe, name: "coverage", version: 1, members: "non-isolated",
       instrumentation: tool ? `cargo-llvm-cov-${tool}` : "cargo-llvm-cov",
     },
     environment: {
