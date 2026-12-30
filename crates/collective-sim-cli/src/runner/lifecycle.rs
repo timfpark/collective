@@ -552,6 +552,7 @@ pub(super) fn schedule_edits(
                     );
                     return;
                 }
+                obs_edits.on_root_tracked(commit_at_ns);
                 if edit_spec.announce {
                     let announce_host = Arc::clone(&prepared.editor_host);
                     let announce_root_cid = advertised_root;

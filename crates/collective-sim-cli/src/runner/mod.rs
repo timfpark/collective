@@ -36,7 +36,7 @@ use crate::scorecard::{
     SeedDurability, SeedEditCost, SeedHostingCost, SeedOpeningSpeed, SeedRunResult,
     SeedSafetyInvariants,
 };
-use crate::stage2::{SamplingLocalStore, Stage2Observer, WeakStage2Observer, replicas};
+use crate::stage2::{SamplingLocalStore, Stage2Observer, WeakStage2Observer, replicas, storage};
 use crate::suite::run_parallel_tasks;
 use crate::traffic::{Origin, Probe};
 
@@ -178,6 +178,7 @@ struct HostileHostInstance {
 pub(crate) enum Experiment<'a> {
     Shards(&'a Trial),
     Replicas(&'a mut replicas::Report),
+    Storage(&'a mut storage::Report),
     Traffic(&'a Probe),
 }
 
@@ -189,11 +190,12 @@ pub(super) fn run_single_seed_inner(
     experiment: Option<Experiment<'_>>,
     #[cfg(test)] force_noop_edit: bool,
 ) -> Result<SeedRunResult, RunError> {
-    let (trial, replica_report, traffic) = match experiment {
-        Some(Experiment::Shards(trial)) => (Some(trial), None, None),
-        Some(Experiment::Replicas(report)) => (None, Some(report), None),
-        Some(Experiment::Traffic(probe)) => (None, None, Some(probe)),
-        None => (None, None, None),
+    let (trial, replica_report, storage_report, traffic) = match experiment {
+        Some(Experiment::Shards(trial)) => (Some(trial), None, None, None),
+        Some(Experiment::Replicas(report)) => (None, Some(report), None, None),
+        Some(Experiment::Storage(report)) => (None, None, Some(report), None),
+        Some(Experiment::Traffic(probe)) => (None, None, None, Some(probe)),
+        None => (None, None, None, None),
     };
     let mut sim_cfg = SimConfig::new(seed)
         .with_tie_breaking(manifest.tie_breaking)
@@ -424,6 +426,9 @@ pub(super) fn run_single_seed_inner(
             })?;
         }
         honest_hosts.push(host);
+    }
+    if storage_report.is_some() {
+        observer.observe_storage(manifest, &honest_hosts)?;
     }
 
     let mut hostile_hosts: Vec<Arc<Host>> = Vec::with_capacity(hostile_contexts.len());
@@ -762,6 +767,9 @@ pub(super) fn run_single_seed_inner(
         .map_err(|err| RunError::new(format!("stage2 finalize failed: {err}")))?;
     if let Some(report) = replica_report {
         *report = observer.take_replica_report()?;
+    }
+    if let Some(report) = storage_report {
+        *report = observer.take_storage_report()?;
     }
 
     // Aggregate total honest network telemetry across all honest hosts

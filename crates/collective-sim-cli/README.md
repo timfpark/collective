@@ -20,6 +20,7 @@ hosting cost, and edit cost against
 baselines, and records scorecard milestones. Opt-in
 [public and keyed library reads](./docs/external/README.md#replay-the-library-fixtures),
 [traffic attribution](./docs/external/traffic-experiment.md),
+[durable storage breakdowns](./docs/external/storage-experiment.md),
 [first-peer searches](./docs/external/bootstrap-experiment.md),
 [verified reconnects and scoped traffic audits](./docs/external/reconnect-experiment.md),
 [filesystem reads](./docs/external/filesystem-read.md),

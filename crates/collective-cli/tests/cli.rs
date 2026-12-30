@@ -10,14 +10,22 @@ mod profile;
 
 const BIN: &str = env!("CARGO_BIN_EXE_collective");
 
-// Hold the write lock while copying a freshly created executable and the read
-// lock around every child spawn so concurrent Linux forks cannot inherit the
-// writable descriptor and trigger `ETXTBSY`.
+// Hold the write lock while copying a freshly created executable or closing a
+// test pipe's read end, and the read lock around every child spawn, so
+// concurrent spawns cannot inherit a transient descriptor (triggering Linux
+// `ETXTBSY` or keeping a broken-pipe test's read end alive before `CLOEXEC`).
 static SPAWN_LOCK: RwLock<()> = RwLock::new(());
 
 fn copy_executable(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> io::Result<u64> {
     let _guard = SPAWN_LOCK.write().unwrap_or_else(PoisonError::into_inner);
     fs::copy(source, destination)
+}
+
+fn closed_pipe_writer() -> io::Result<io::PipeWriter> {
+    let _guard = SPAWN_LOCK.write().unwrap_or_else(PoisonError::into_inner);
+    let (reader, writer) = io::pipe()?;
+    drop(reader);
+    Ok(writer)
 }
 
 fn run_command(command: &mut Command) -> io::Result<Output> {
@@ -295,8 +303,7 @@ fn an_unknown_hash_is_unverifiable_not_a_malformed_link() {
 
 #[test]
 fn failed_output_reports_the_destination_error() {
-    let (reader, writer) = io::pipe().unwrap();
-    drop(reader);
+    let writer = closed_pipe_writer().unwrap();
     let output = run_command(profile::command(BIN).arg("--version").stdout(writer)).unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(

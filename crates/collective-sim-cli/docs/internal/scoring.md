@@ -12,6 +12,10 @@ and ratios before converting to display units.
 | [Hosting cost](../../src/scorecard/hosting_cost.rs) | Stage 2: integrate durable and useful bytes over virtual time. |
 | [Edit cost](../../src/scorecard/edit_cost.rs) | Edits: changed objects, transmitted bytes, and time to verified durable copies. |
 
+The [storage diagnostic](./stage2.md#observe-the-whole-dag-control)
+checks the exact durable and useful byte-nanoseconds separately, not
+just their ratio. Keep its per-host rows out of the ordinary scorecard.
+
 ## Compare paired seeds
 
 - [`compare`](../../src/compare/mod.rs) shares

@@ -26,6 +26,17 @@ and drains events **through** each repair deadline before scoring that wave.
 
 ## Observe the whole-DAG control
 
+[`storage-experiment`](../external/storage-experiment.md) keeps the
+[last charges per disk](../../src/stage2/observer/storage.rs), not object
+histories. Charge the preceding interval before replacing a snapshot.
+Use the driver's uncompressed leaf lengths and exact edition paths,
+not a payload parser on the blind host. Physical retirement and logical
+grace are separate. Refresh volunteer annotations after the editor
+tracks the new root and after retirement drops tracking, even without
+another flush. The [report](../../src/stage2/observer/storage/report.rs)
+reconciles both windows with [hosting cost](../../src/scorecard/hosting_cost.rs).
+See the [draw, lifecycle and retirement tests](../../src/stage2/observer/storage/tests.rs).
+
 [`replica-experiment`](../external/replica-experiment.md) uses the locked
 smoke DAG, not shard placement. [`Timeline`](../../src/stage2/observer/replicas.rs)
 samples existing storage boundaries plus sleep, wake and retirement.

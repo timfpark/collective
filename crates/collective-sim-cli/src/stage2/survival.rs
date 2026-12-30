@@ -96,7 +96,10 @@ pub(super) fn reconcile_outstanding_orphaned_bytes(
     total
 }
 
-fn collect_local_reachable_cids(store: &SimLocalStore, roots: &BTreeSet<Cid>) -> BTreeSet<Cid> {
+pub(super) fn collect_local_reachable_cids(
+    store: &SimLocalStore,
+    roots: &BTreeSet<Cid>,
+) -> BTreeSet<Cid> {
     let mut visited = BTreeSet::new();
     let mut queue = VecDeque::new();
     for root in roots {
