@@ -6,6 +6,7 @@ mod pages;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use collective_fs::EntityError;
 use collective_fs::draft::catalog::Layout;
 use collective_fs::draft::directory::{Directory, DirectoryEntry, EntryKind};
 use collective_fs::draft::file::{Data, File, FilePart, FileSchema, MAX_DATA_BYTES};
@@ -40,6 +41,14 @@ pub(super) enum Profile {
     Trees(Option<Grouping>),
     Combined(Layout, Manifest),
     Catalog(Layout),
+    #[cfg(feature = "compression-trial")]
+    Compression(super::compression::Codec),
+}
+
+impl From<Layout> for Profile {
+    fn from(layout: Layout) -> Self {
+        Self::Catalog(layout)
+    }
 }
 
 impl Profile {
@@ -60,12 +69,16 @@ impl Profile {
             }
             Self::Combined(layout, manifest) => manifest.id(layout),
             Self::Catalog(layout) => directories::history::policy(layout),
+            #[cfg(feature = "compression-trial")]
+            Self::Compression(codec) => format!("dpc2-flat-4k-fixed-1mib-{}-v1", codec.name()),
         }
     }
 
     pub fn target(self) -> usize {
         match self {
             Self::Flat | Self::Catalog(_) => MAX_DATA_BYTES,
+            #[cfg(feature = "compression-trial")]
+            Self::Compression(_) => MAX_DATA_BYTES,
             Self::Fixed(p) | Self::Local(p) => MAX_DATA_BYTES * usize::from(p) / 100,
             Self::Chunks(policy) | Self::Sizes(policy, _) => policy.target(),
             Self::Trees(_) => trees::LEAF_BYTES,
@@ -85,8 +98,38 @@ impl Profile {
     pub fn catalog_layout(self) -> Option<Layout> {
         match self {
             Self::Combined(layout, _) | Self::Catalog(layout) => Some(layout),
+            #[cfg(feature = "compression-trial")]
+            Self::Compression(_) => Some(Layout::Flat),
             _ => None,
         }
+    }
+
+    pub fn decode_file(self, child: &ObjectRef, raw: &[u8]) -> Result<File, EntityError> {
+        #[cfg(feature = "compression-trial")]
+        if let Self::Compression(codec) = self {
+            return codec.file(child, raw);
+        }
+        self.file_schema().decode(child, raw, DRAFT)
+    }
+
+    pub fn decode_part(self, part: &FilePart, raw: &[u8]) -> Result<Data, EntityError> {
+        #[cfg(feature = "compression-trial")]
+        if let Self::Compression(codec) = self {
+            let data = codec.data(&part.child, raw)?;
+            return part.check_length(data);
+        }
+        part.decode_data(raw, DRAFT)
+    }
+
+    pub fn stored_body(self, cid: &Cid, raw: &[u8], logical: u64) -> Result<u64, Error> {
+        #[cfg(feature = "compression-trial")]
+        if let Self::Compression(codec) = self {
+            return codec.stored_body(cid, raw, logical);
+        }
+        if logical > raw.len() as u64 {
+            return Err(format!("payload exceeds uncompressed object {cid}").into());
+        }
+        Ok(logical)
     }
 
     pub fn chunk_policy(self) -> Option<chunks::Policy> {
@@ -237,7 +280,10 @@ impl FileLayout {
 impl<P> Graph<P> {
     /// Follow only verified links, not the writer's allocation list. Old roots
     /// and temporary batches can share the store without entering the comparison.
-    pub fn reachable(profile: P, root: ObjectRef, mut store: Objects) -> Result<Self, Error> {
+    pub fn reachable(profile: P, root: ObjectRef, mut store: Objects) -> Result<Self, Error>
+    where
+        P: Copy + Into<Profile>,
+    {
         if !root.is_public() {
             return Err("the public corpus requires a plaintext root".into());
         }
@@ -247,6 +293,11 @@ impl<P> Graph<P> {
             CompressionCodec::NONE,
             EncryptionCodec::NONE,
         )?;
+        let bounds = match profile.into() {
+            #[cfg(feature = "compression-trial")]
+            Profile::Compression(_) => super::compression::BOUNDS,
+            _ => ObjectBounds::DRAFT_DEFAULT,
+        };
         let mut objects = Objects::new();
         let mut pending = vec![root.cid().clone()];
         while let Some(cid) = pending.pop() {
@@ -256,13 +307,19 @@ impl<P> Graph<P> {
             let bytes = store
                 .remove(&cid)
                 .ok_or_else(|| format!("missing reachable object {cid}"))?;
-            let envelope =
-                verify_and_decode_envelope(&cid, &bytes, &ObjectBounds::DRAFT_DEFAULT, DRAFT)?;
+            let envelope = verify_and_decode_envelope(&cid, &bytes, &bounds, DRAFT)?;
             let (header, _) = decode_payload_codec_header(envelope.payload_section())?;
+            let supported = match profile.into() {
+                #[cfg(feature = "compression-trial")]
+                Profile::Compression(codec) if envelope.links().is_empty() => {
+                    header == expected || header == codec.header()
+                }
+                _ => header == expected,
+            };
             if cid.version() != CidVersion::DRAFT_V1
                 || cid.hash_algorithm() != HashAlgorithm::DRAFT_SHA256
                 || envelope.version() != EnvelopeVersion::DRAFT_V1
-                || header != expected
+                || !supported
             {
                 return Err(format!("{cid}: outside the pinned public encoding").into());
             }
@@ -301,10 +358,7 @@ impl Graph {
     }
 
     pub fn file(&self, reference: &ObjectRef) -> Result<File, Error> {
-        Ok(self
-            .profile
-            .file_schema()
-            .decode(reference, self.raw(reference)?, DRAFT)?)
+        Ok(self.profile.decode_file(reference, self.raw(reference)?)?)
     }
 
     pub fn file_layout(&self, reference: &ObjectRef) -> Result<FileLayout, Error> {

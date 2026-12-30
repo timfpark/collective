@@ -138,7 +138,7 @@ async fn run(profile: Profile, workload: &Workload) -> Result<Vec<Edition>, Erro
                     graph
                 }
                 Origin::Change(parent, edit) => get(&trial, *parent)?.apply(*edit).await?,
-                Origin::Catalog(_) => return Err("unexpected chunk catalog".into()),
+                _ => return Err("expected chunk file inputs".into()),
             })
         };
         trial.push(Edition {

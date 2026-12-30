@@ -9,7 +9,7 @@ use collective_fs::EntityError;
 use collective_fs::draft::directory::{Directory, DirectoryEntry, EntryKind as Kind};
 use collective_fs::draft::file::{Data, File, FilePart, FileSchema};
 use collective_fs::draft::file_index::{FileIndex, Grouping, IndexNode};
-use collective_fs::draft::reader::{PageSource, ReadError, Reader, Resolved};
+use collective_fs::draft::reader::{DataReader, PageSource, ReadError, Reader, Resolved};
 use collective_fs::draft::{EncodeEntity, FS_NAMESPACE_UUID, encode_entity};
 use collective_object::{
     Cid, CompressionCodec, EncodedObject, FormatPolicy, ObjectBounds, ObjectEnvelope, ObjectError,
@@ -193,6 +193,25 @@ fn a_verified_flat_root_needs_only_the_selected_leaves_and_never_returns_a_prefi
         Err(ReadError::Fetch { cid, source: FetchError::UnavailableLocally }) if &cid == last.cid()
     ));
     source.fetched(&[&first, &last]);
+}
+
+#[test]
+fn a_separate_leaf_reader_must_still_meet_the_verified_parent_length() {
+    struct Short;
+    impl DataReader for Short {
+        type Error = FetchError;
+
+        async fn read_data(&mut self, _: &FilePart) -> Result<Data, ReadError<FetchError>> {
+            Ok(Data::new(b"short").unwrap())
+        }
+    }
+
+    let child = Source::default().add(&Data::new(b"short").unwrap());
+    let file = File::from_parts(vec![part(&child, 4097)]).unwrap();
+    assert!(matches!(
+        ready(file.read_verified_range(Some(0..1), &mut Short)),
+        Err(ReadError::Entity { cid, .. }) if &cid == child.cid()
+    ));
 }
 
 #[test]

@@ -238,6 +238,8 @@ pub(super) async fn evaluate(case: Case, profile: Profile, w: &Workload) -> Resu
             Profile::Flat | Profile::Catalog(Layout::Flat) => {
                 flat::unsupported(profile, &c.inventory)
             }
+            #[cfg(feature = "compression-trial")]
+            Profile::Compression(_) => flat::unsupported(profile, &c.inventory),
             Profile::Combined(_, Manifest::Flat) => manifests::flat_limit(&c.image)?,
             _ => None,
         };

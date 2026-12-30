@@ -5,6 +5,8 @@ pub(crate) mod benchmark;
 mod catalogs;
 mod chunks;
 mod combined;
+#[cfg(feature = "compression-trial")]
+pub(crate) mod compression;
 pub(crate) mod directories;
 mod fill;
 mod flat;
@@ -116,6 +118,10 @@ impl Case {
 
 enum Origin {
     Import(Vec<(&'static str, Source)>),
+    #[cfg(feature = "compression-trial")]
+    EncodedMedia {
+        tiny: bool,
+    },
     Catalog(u32),
     Change(usize, Edit),
 }
@@ -166,6 +172,8 @@ impl Workload {
     fn add(&mut self, id: &'static str, origin: Origin) -> Result<usize, Error> {
         let image = match &origin {
             Origin::Import(inputs) => Image::import_with_seed(inputs, self.draw.data)?,
+            #[cfg(feature = "compression-trial")]
+            Origin::EncodedMedia { tiny } => compression::media::generate(*tiny, self.draw.data)?,
             Origin::Catalog(count) => Image::Catalog(*count),
             Origin::Change(parent, edit) => self.checkpoints[*parent]
                 .image
@@ -408,6 +416,8 @@ impl Workload {
                     ),
                 )]),
                 Origin::Catalog(count) => object([("catalog", Json::uint((*count).into()))]),
+                #[cfg(feature = "compression-trial")]
+                Origin::EncodedMedia { tiny } => compression::media::description(*tiny, &c.image),
                 Origin::Change(parent, edit) => {
                     object([("from", id(*parent)), ("edit", edit.json())])
                 }

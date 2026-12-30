@@ -39,6 +39,9 @@ The [archive experiment](./docs/external/filesystem-experiment.md) measures
 those reads before and after browsing and with the data retained. Its
 [personal web cases](./docs/external/filesystem-experiment.md#personal-web)
 replay blog edits, album browsing, music playback and video seeks. The
+[compression trial](./docs/external/compression-experiment.md) replays
+those cases and generated encoded media with three adaptive writers
+and an uncompressed control. The
 [sizing comparison](./docs/external/filesystem-sizes.md) varies inline
 cutoffs and chunk targets. The [file index comparison](./docs/external/filesystem-trees.md)
 keeps the data leaves fixed across layouts. The

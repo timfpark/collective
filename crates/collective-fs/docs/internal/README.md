@@ -58,7 +58,10 @@
   against the child's own schema on open. Reuse verified data only within
   one file read. `read_file_root` shares range validation and part reads
   with the ordinary path reader. The catalog caller must already have
-  verified the file under its exact schema. The
+  verified the file under its exact schema. Keep `DataReader` on the
+  application side: the simulator supplies a separate leaf decoder,
+  not a new host fetch method. `FilePart::check_length` guards slicing
+  even when the reader uses an experimental encoding. The
   [recording source](../../tests/draft_reader.rs) checks exact requests
   against hand-built objects, independent of the builder.
 - The [snapshot builder](../../src/draft/snapshot.rs) indexes borrowed

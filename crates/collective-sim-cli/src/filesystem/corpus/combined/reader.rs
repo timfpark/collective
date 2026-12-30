@@ -6,8 +6,9 @@ use std::sync::Arc;
 use collective_fs::EntityError;
 use collective_fs::draft::catalog::{Layout, Reader};
 use collective_fs::draft::directory::{DirectoryEntry, EntryKind};
+use collective_fs::draft::file::{Data, FilePart};
 use collective_fs::draft::file_index::{FANOUT, Grouping, IndexNode, SCHEMA};
-use collective_fs::draft::reader::{PageSource, ReadError, Reader as FileReader};
+use collective_fs::draft::reader::{DataReader, PageSource, ReadError, Reader as FileReader};
 use collective_object::{Cid, ObjectError, ObjectRef};
 use collective_storage::LocalStoreError;
 
@@ -126,10 +127,7 @@ where
     let raw = fetch.fetch_page(cid, &[]).await?;
     let file = match profile {
         Profile::Combined(_, policy) => FileRoot::decode_ordered(policy, &entry.child, &raw),
-        _ => profile
-            .file_schema()
-            .decode(&entry.child, &raw, DRAFT)
-            .map(FileRoot::File),
+        _ => profile.decode_file(&entry.child, &raw).map(FileRoot::File),
     }
     .map_err(|source| ReadError::<E>::Entity {
         cid: cid.clone(),
@@ -145,21 +143,48 @@ where
         Op::Read => 0..length,
         Op::List(_) => unreachable!(),
     };
-    let mut files = FileReader::from_page_source(root, DRAFT, fetch)?;
-    if let Some(first_window) = first_window {
-        let FileRoot::File(file) = file else {
-            return Err("personal-web playback requires a flat file manifest".into());
-        };
-        return personal_web::read(&mut files, &file, path, first_window).await;
-    }
-    Ok(Answer::Bytes(match file {
-        FileRoot::File(file) => files.read_file_root(&file, Some(range)).await?,
+    match file {
         FileRoot::Index(index) => {
-            files
-                .read_indexed_root(&entry.child, index, Some(range))
-                .await?
+            if first_window.is_some() {
+                return Err("personal-web playback requires a flat file manifest".into());
+            }
+            let mut files = FileReader::from_page_source(root, DRAFT, fetch)?;
+            Ok(Answer::Bytes(
+                files
+                    .read_indexed_root(&entry.child, index, Some(range))
+                    .await?,
+            ))
         }
-    }))
+        FileRoot::File(file) => {
+            let mut parts = Parts { profile, fetch };
+            if let Some(first_window) = first_window {
+                return personal_web::read(&mut parts, &file, path, first_window).await;
+            }
+            Ok(Answer::Bytes(
+                file.read_verified_range(Some(range), &mut parts).await?,
+            ))
+        }
+    }
+}
+
+struct Parts<F> {
+    profile: Profile,
+    fetch: F,
+}
+
+impl<F: PageSource> DataReader for Parts<F> {
+    type Error = F::Error;
+
+    async fn read_data(&mut self, part: &FilePart) -> Result<Data, ReadError<F::Error>> {
+        let cid = part.child.cid();
+        let raw = self.fetch.fetch_page(cid, &[]).await?;
+        self.profile
+            .decode_part(part, raw.as_ref())
+            .map_err(|source| ReadError::Entity {
+                cid: cid.clone(),
+                source,
+            })
+    }
 }
 
 /// The audit uses a complete traversal of each stored directory, independent

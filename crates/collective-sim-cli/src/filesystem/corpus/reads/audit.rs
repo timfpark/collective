@@ -387,6 +387,8 @@ impl Session {
         };
         let mut sample = Sample {
             case: target.case,
+            #[cfg(feature = "compression-trial")]
+            compression: matches!(access.profile, Profile::Compression(_)),
             start_ns,
             elapsed_ns,
             first_window_ns,
@@ -414,6 +416,12 @@ impl Session {
             pages,
         };
         sample.audit(access, objects, &mut held, &lookups)?;
+        #[cfg(feature = "compression-trial")]
+        if matches!(access.profile, Profile::Compression(_))
+            && sample.failure.is_some() != matches!(fault, Some(Fault::Missing | Fault::Corrupt))
+        {
+            return Err("unexpected compression trial read failure".into());
+        }
         if fault == Some(Fault::Corrupt) && sample.corrupt_rejections != 1 {
             return Err("corrupt archive reply was not rejected exactly once".into());
         }
@@ -747,13 +755,14 @@ impl Sample {
                         0
                     };
                     self.metadata_objects += 1;
-                    self.metadata_bytes += bytes.len() as u64 - inline;
+                    let stored = access.profile.stored_body(cid, bytes, inline)?;
+                    self.metadata_bytes += bytes.len() as u64 - stored;
                     self.inline_payload_bytes += inline;
-                    inline
+                    stored
                 } else {
                     let length = access.leaf_lengths[i - access.metadata_count];
                     self.leaf_payload_bytes += length;
-                    length
+                    access.profile.stored_body(cid, bytes, length)?
                 };
                 if !local {
                     self.remote_body_bytes += payload;

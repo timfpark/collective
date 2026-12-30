@@ -44,10 +44,12 @@ aes = { version = "0.9", default-features = false, features = ["zeroize"] }
 alkali = { version = "0.3", default-features = false, features = ["std"] }
 async-io = { version = "2", default-features = false }
 aws-lc-rs = { version = "1", default-features = false }
+brotli = { version = "=9.1.6", default-features = false, features = ["std"] }
 bytes = { version = "1", default-features = false }
 calcifer-macos-acl = { version = "0.1", default-features = false }
 cbc = { version = "0.2", default-features = false, features = ["block-padding", "zeroize"] }
 crypto-bigint = { version = "0.7", default-features = false, features = ["zeroize"] }
+flacenc = { version = "=0.5.1", default-features = false }
 futures-core = { version = "0.3", default-features = false }
 futures-io = { version = "0.3", default-features = false, features = ["std"] }
 futures-lite = { version = "2", default-features = false }
@@ -58,6 +60,8 @@ hkdf = { version = "0.13", default-features = false }
 hmac = { version = "0.13", default-features = false, features = ["zeroize"] }
 http = { version = "1", default-features = false }
 httparse = { version = "1", default-features = false }
+jpeg-encoder = { version = "=0.7.1", default-features = false, features = ["std"] }
+lz4_flex = { version = "=1.0.1", default-features = false, features = ["std"] }
 nix = { version = "0.31", default-features = false }
 rand_core = { version = "0.9", default-features = false }
 rcgen = { version = "0.14", default-features = false }
@@ -65,6 +69,7 @@ redb = { version = "=2.6.4", default-features = false }
 region = { version = "4", default-features = false }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 rustix = { version = "1", default-features = false, features = ["process"] }
+ruzstd = { version = "=0.9.1", default-features = false, features = ["std", "hash"] }
 serde = { version = "1", default-features = false }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.10", default-features = false }

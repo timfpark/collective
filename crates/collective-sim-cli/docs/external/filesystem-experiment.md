@@ -91,6 +91,10 @@ to cross-check the sizing and file index layouts on real hardware.
 
 ## Personal web
 
+The [compression trial](./compression-experiment.md) preserves these
+inputs as size controls and adds separately encoded JPEG, FLAC and
+Motion JPEG samples. The media below are random bytes, not media codecs.
+
 Replay generated files in memory, with no live peers or media decoding:
 
 ```sh

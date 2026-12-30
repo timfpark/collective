@@ -53,15 +53,28 @@ pub(in crate::filesystem::corpus) fn build(
     )
 }
 
-pub(in crate::filesystem::corpus) fn build_with<P>(
+pub(in crate::filesystem::corpus) fn build_with<P: Copy + Into<Profile>>(
     profile: P,
     layout: Layout,
     rows: impl Iterator<Item = Row>,
     reverse: bool,
-    mut file: impl FnMut(&mut Objects, String, Node) -> Result<DirectoryEntry, Error>,
+    file: impl FnMut(&mut Objects, String, Node) -> Result<DirectoryEntry, Error>,
     mut pages: impl FnMut(&mut Objects, Vec<EncodedObject>) -> Result<ObjectRef, Error>,
 ) -> Result<Graph<P>, Error> {
     let mut store = Objects::new();
+    let root = assemble(&mut store, rows, reverse, file, |store, entries| {
+        pages(store, layout.encode(entries, DRAFT)?)
+    })?;
+    Graph::reachable(profile, root, store)
+}
+
+pub(in crate::filesystem::corpus) fn assemble(
+    store: &mut Objects,
+    rows: impl Iterator<Item = Row>,
+    reverse: bool,
+    mut file: impl FnMut(&mut Objects, String, Node) -> Result<DirectoryEntry, Error>,
+    mut directory: impl FnMut(&mut Objects, Vec<DirectoryEntry>) -> Result<ObjectRef, Error>,
+) -> Result<ObjectRef, Error> {
     let mut directories = BTreeMap::from([(String::new(), Vec::new())]);
     for (path, node) in rows {
         let (parent, name) = split(&path);
@@ -70,7 +83,7 @@ pub(in crate::filesystem::corpus) fn build_with<P>(
                 directories.entry(path).or_default();
             }
             Node::File(_) => {
-                let entry = file(&mut store, name.into(), node)?;
+                let entry = file(store, name.into(), node)?;
                 directories.entry(parent.into()).or_default().push(entry);
             }
         }
@@ -80,9 +93,9 @@ pub(in crate::filesystem::corpus) fn build_with<P>(
         if reverse {
             entries.reverse();
         }
-        let child = pages(&mut store, layout.encode(entries, DRAFT)?)?;
+        let child = directory(store, entries)?;
         if path.is_empty() {
-            return Graph::reachable(profile, child, store);
+            return Ok(child);
         }
         let (parent, name) = split(&path);
         directories
