@@ -10,6 +10,7 @@ use collective_storage::{
     CheckpointId, LocalStore, LocalStoreError, MetadataNamespace, StorageUsage,
 };
 
+use super::gc::Step;
 use super::{Limits, ObjectStore, RetentionSource};
 #[cfg(target_os = "linux")]
 use crate::LinuxSecretService as Provider;
@@ -78,7 +79,11 @@ impl FsLocalStore {
     /// first. Hold the host write gate through this call, including for
     /// changes to active reservations not owned by the database.
     pub fn collect_garbage(&self) -> Result<StorageUsage> {
-        self.apply(|store| store.access(|s| s.collect(self.retentions.as_deref())))
+        self.apply(|store| {
+            store
+                .access(|s| s.collect(self.retentions.as_deref()))?
+                .into_result()
+        })
     }
 
     fn apply<T>(&self, op: impl FnOnce(&mut ObjectStore) -> Result<T>) -> Result<T> {
@@ -118,13 +123,19 @@ impl FsLocalStore {
     }
 
     fn flush_locked(&self, store: &mut ObjectStore) -> Result<()> {
-        store.access(|s| {
-            if let Err(error) = s.check_deletions(self.retentions.as_deref()) {
-                s.discard_batch();
-                return Err(error);
-            }
-            Ok(())
-        })?;
+        store
+            .access(|s| match s.check_deletions(self.retentions.as_deref()) {
+                Ok(Step::Done(())) => Ok(Step::Done(())),
+                Ok(Step::Refused(error)) => {
+                    s.discard_batch();
+                    Ok(Step::Refused(error))
+                }
+                Err(error) => {
+                    s.discard_batch();
+                    Err(error)
+                }
+            })?
+            .into_result()?;
         store.flush()
     }
 }
@@ -171,7 +182,10 @@ impl LocalStore for FsLocalStore {
 
     fn delete_object<'a>(&'a self, cid: &'a Cid) -> Operation<'a, ()> {
         self.run(move |store| {
-            store.access(|s| s.check_delete(cid, self.retentions.as_deref()))?;
+            super::check_cid(cid)?;
+            store
+                .access(|s| s.check_delete(cid, self.retentions.as_deref()))?
+                .into_result()?;
             store.delete_object(cid)
         })
     }

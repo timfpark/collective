@@ -221,3 +221,116 @@ fn incomplete_unknown_and_unclassified_retention_never_authorize_deletion() {
         })
     });
 }
+
+#[test]
+fn unclassified_metadata_refusal_keeps_session_lock_and_operations_intact() {
+    with_account(|account, _| {
+        block_on(async {
+            let keys = provider();
+            let store =
+                FsLocalStore::new(ObjectStore::create_confirmed(account, &keys, LIMITS).unwrap());
+            let (kept, bytes) = object(b"retained beside opaque metadata");
+            let (added, more) = object(b"written after refusal");
+            store.put_object(&kept, bytes.clone()).await.unwrap();
+            store
+                .put_metadata(&PLACEMENT, b"holding", kept.as_canonical_bytes().into())
+                .await
+                .unwrap();
+            store.flush().await.unwrap();
+
+            assert!(store.collect_garbage().unwrap_err().is_io());
+            assert_eq!(
+                ObjectStore::open(account, &keys).err(),
+                Some(LocalStoreError::Busy)
+            );
+            assert_eq!(store.get_object(&kept).await.unwrap(), bytes);
+            assert!(store.is_object_durable(&kept).await.unwrap());
+            let usage = store.storage_usage().await.unwrap();
+            assert!(!usage.has_unflushed_changes);
+
+            assert!(store.delete_object(&kept).await.unwrap_err().is_io());
+            assert_eq!(
+                ObjectStore::open(account, &keys).err(),
+                Some(LocalStoreError::Busy)
+            );
+            assert_eq!(store.get_object(&kept).await.unwrap(), bytes);
+
+            store.put_object(&added, more.clone()).await.unwrap();
+            store.flush().await.unwrap();
+            assert!(store.is_object_durable(&added).await.unwrap());
+
+            // Staging a deletion before introducing metadata in the same batch
+            // refuses at flush, discards the batch, and leaves the handle live.
+            store.delete_metadata(&PLACEMENT, b"holding").await.unwrap();
+            store.flush().await.unwrap();
+            store.delete_object(&kept).await.unwrap();
+            store
+                .put_metadata(&PLACEMENT, b"holding", kept.as_canonical_bytes().into())
+                .await
+                .unwrap();
+            assert!(store.flush().await.unwrap_err().is_io());
+            assert_eq!(
+                ObjectStore::open(account, &keys).err(),
+                Some(LocalStoreError::Busy)
+            );
+            assert_eq!(store.get_object(&kept).await.unwrap(), bytes);
+            assert!(store.is_object_durable(&kept).await.unwrap());
+            assert_eq!(
+                store.get_metadata(&PLACEMENT, b"holding").await.unwrap(),
+                None
+            );
+            store
+                .put_metadata(&PLACEMENT, b"saved", added.as_canonical_bytes().into())
+                .await
+                .unwrap();
+            store.flush().await.unwrap();
+            assert!(
+                store
+                    .is_metadata_durable(&PLACEMENT, b"saved")
+                    .await
+                    .unwrap()
+            );
+
+            drop(store);
+            let reopened = FsLocalStore::new(ObjectStore::open(account, &keys).unwrap());
+            assert_eq!(reopened.get_object(&kept).await.unwrap(), bytes);
+            assert_eq!(reopened.get_object(&added).await.unwrap(), more);
+            assert!(
+                reopened
+                    .is_metadata_durable(&PLACEMENT, b"saved")
+                    .await
+                    .unwrap()
+            );
+        })
+    });
+}
+
+#[test]
+fn damaged_inventory_still_fences_unbound_reclamation_check() {
+    with_account(|account, _| {
+        block_on(async {
+            let keys = provider();
+            let mut raw = ObjectStore::create_confirmed(account, &keys, LIMITS).unwrap();
+            let (cid, bytes) = object(b"corrupted before gc");
+            raw.put_object(&cid, bytes).unwrap();
+            raw.put_metadata(&PLACEMENT, b"holding", cid.as_canonical_bytes().into())
+                .unwrap();
+            raw.flush().unwrap();
+            let db = &raw.0.as_ref().unwrap().db.conn;
+            // Corrupt a stored row without changing row count or root so
+            // `Session::check` passes and `Session::mark`'s `verify_rows` catches it.
+            db.execute("UPDATE kv SET v=zeroblob(length(v)) WHERE k<>x''", [])
+                .unwrap();
+
+            let store = FsLocalStore::new(raw);
+            assert!(store.collect_garbage().unwrap_err().is_corrupt_local_data());
+            assert!(
+                store
+                    .storage_usage()
+                    .await
+                    .unwrap_err()
+                    .is_corrupt_local_data()
+            );
+        })
+    });
+}

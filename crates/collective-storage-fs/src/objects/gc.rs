@@ -17,6 +17,25 @@ use zeroize::Zeroize;
 use super::{Session, check_cid, corrupt};
 use crate::Result;
 
+fn unclassified_metadata() -> LocalStoreError {
+    LocalStoreError::Io("reclamation requires classification of account metadata".into())
+}
+
+/// Non-mutating reclamation refusal that leaves the verified session intact.
+pub(super) enum Step<T> {
+    Done(T),
+    Refused(LocalStoreError),
+}
+
+impl<T> Step<T> {
+    pub(super) fn into_result(self) -> Result<T> {
+        match self {
+            Self::Done(value) => Ok(value),
+            Self::Refused(error) => Err(error),
+        }
+    }
+}
+
 /// The host owns the formats of tips, history, placements and other
 /// opaque metadata. Project each authenticated record to bare claims, not
 /// precomputed deletion candidates. Return an empty list only for known
@@ -37,7 +56,7 @@ pub trait RetentionSource: Send + Sync {
 }
 
 impl Session {
-    fn mark(&self, source: Option<&dyn RetentionSource>) -> Result<GcSweepPlan> {
+    fn mark(&self, source: Option<&dyn RetentionSource>) -> Result<Step<GcSweepPlan>> {
         self.verify_rows()?;
         let mut claims = match source {
             Some(source) => source.active()?,
@@ -57,11 +76,9 @@ impl Session {
                     pins.insert(cid.clone());
                 }
                 RecordKey::Metadata(ns, key) => {
-                    let source = source.ok_or_else(|| {
-                        LocalStoreError::Io(
-                            "reclamation requires classification of account metadata".into(),
-                        )
-                    })?;
+                    let Some(source) = source else {
+                        return Ok(Step::Refused(unclassified_metadata()));
+                    };
                     let (old, live) = self.versions(&page.key)?;
                     let changed = old != live;
                     for value in old.iter().chain(live.iter().filter(|_| changed)) {
@@ -121,24 +138,27 @@ impl Session {
                 _ => corrupt(),
             });
         }
-        Ok(plan)
+        Ok(Step::Done(plan))
     }
 
     pub(super) fn check_delete(
         &self,
         cid: &Cid,
         source: Option<&dyn RetentionSource>,
-    ) -> Result<()> {
+    ) -> Result<Step<()>> {
         check_cid(cid)?;
         validate_delete_allowed(cid, &self.live.pins())?;
         validate_delete_allowed(cid, &self.flushed.pins())?;
         if self.get(&RecordKey::Object(cid.clone()))?.is_some() {
-            validate_delete_allowed(cid, &self.mark(source)?.live_cids)?;
+            match self.mark(source)? {
+                Step::Done(plan) => validate_delete_allowed(cid, &plan.live_cids)?,
+                Step::Refused(error) => return Ok(Step::Refused(error)),
+            }
         }
-        Ok(())
+        Ok(Step::Done(()))
     }
 
-    pub(super) fn check_deletions(&self, source: Option<&dyn RetentionSource>) -> Result<()> {
+    pub(super) fn check_deletions(&self, source: Option<&dyn RetentionSource>) -> Result<Step<()>> {
         let mut removed = self
             .flushed
             .pages
@@ -149,33 +169,54 @@ impl Session {
             })
             .peekable();
         if removed.peek().is_some() {
-            let plan = self.mark(source)?;
+            let plan = match self.mark(source)? {
+                Step::Done(plan) => plan,
+                Step::Refused(error) => return Ok(Step::Refused(error)),
+            };
             for cid in removed {
                 validate_delete_allowed(cid, &plan.live_cids)?;
             }
         }
-        Ok(())
+        Ok(Step::Done(()))
     }
 
-    pub(super) fn collect(&mut self, source: Option<&dyn RetentionSource>) -> Result<StorageUsage> {
+    pub(super) fn collect(
+        &mut self,
+        source: Option<&dyn RetentionSource>,
+    ) -> Result<Step<StorageUsage>> {
         if self.dirty() {
             return Err(LocalStoreError::Busy);
         }
-        let plan = self.mark(source)?;
+        let plan = match self.mark(source)? {
+            Step::Done(plan) => plan,
+            Step::Refused(error) => return Ok(Step::Refused(error)),
+        };
         if plan.sweep_cids.is_empty() {
-            return self.usage();
+            return self.usage().map(Step::Done);
         }
         cut!(AfterMark);
-        let sweep = || -> Result<()> {
+        let sweep = || -> Result<Step<()>> {
             self.check()?;
             self.stage_sweep(plan.sweep_cids)?;
-            self.check_deletions(source)?;
-            self.flush()
+            if let Step::Refused(error) = self.check_deletions(source)? {
+                return Ok(Step::Refused(error));
+            }
+            self.flush()?;
+            Ok(Step::Done(()))
         };
-        if let Err(error) = sweep() {
-            self.discard_batch();
-            return Err(error);
+        match sweep() {
+            Ok(Step::Done(())) => {}
+            Ok(Step::Refused(error)) => {
+                self.discard_batch();
+                return Ok(Step::Refused(error));
+            }
+            Err(error) => {
+                self.discard_batch();
+                return Err(error);
+            }
         }
-        self.usage().map_err(|_| LocalStoreError::OutcomeUnknown)
+        self.usage()
+            .map(Step::Done)
+            .map_err(|_| LocalStoreError::OutcomeUnknown)
     }
 }
