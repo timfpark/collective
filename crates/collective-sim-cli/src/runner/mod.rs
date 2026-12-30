@@ -40,6 +40,7 @@ use crate::stage2::{SamplingLocalStore, Stage2Observer, WeakStage2Observer, repl
 use crate::suite::run_parallel_tasks;
 use crate::traffic::{Origin, Probe};
 
+pub(crate) use self::lifecycle::calendar;
 use self::lifecycle::{
     EditScheduleContext, schedule_departures, schedule_edition_retirements, schedule_edits,
     schedule_sleep_outages,
