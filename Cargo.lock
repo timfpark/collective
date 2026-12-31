@@ -489,6 +489,7 @@ dependencies = [
  "collective-storage",
  "collective-tokio",
  "collective-transport",
+ "collective-working-folder",
  "futures-util",
  "rustix",
  "tokio",
@@ -553,6 +554,7 @@ dependencies = [
  "collective-storage-fs",
  "collective-tokio",
  "collective-transport",
+ "collective-working-folder",
  "futures-io",
  "nix",
  "rcgen",
@@ -692,6 +694,17 @@ dependencies = [
  "collective-runtime",
  "futures-core",
  "futures-io",
+]
+
+[[package]]
+name = "collective-working-folder"
+version = "0.1.0"
+dependencies = [
+ "collective-fs",
+ "collective-object",
+ "collective-runtime",
+ "collective-storage",
+ "rustix",
 ]
 
 [[package]]

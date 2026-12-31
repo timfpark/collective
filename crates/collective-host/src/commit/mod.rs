@@ -37,7 +37,7 @@ use collective_object::{
     decode_commit_object, encode_commit_object,
 };
 use collective_runtime::{CancellationToken, Either, select_biased};
-use collective_storage::{LocalStoreError, MetadataNamespace};
+use collective_storage::LocalStoreError;
 
 use crate::host::{
     AccessGrantResolver, Host, MetadataMutation, ObjectEncryption, PublishAccessEnvelope,
@@ -49,6 +49,10 @@ use crate::peer::validate_cid_verifiable;
 
 pub use collective_object::{
     AuthorVerificationStatus, Commit, CommitAuthor, CommitBounds, CommitParentRef, HistoryIndex,
+};
+pub use collective_storage::{
+    LOCAL_COMMITS_NAMESPACE, PendingLocalCommitTip, decode_pending_local_commit_tip,
+    encode_pending_local_commit_tip,
 };
 pub use enrollment::{
     EnrollmentError, EnrollmentHistoryPolicy, EnrollmentOptions, EnrollmentOutcome,
@@ -64,120 +68,6 @@ pub use walk::{
     FnCommitLoader, HistoryParentStopReason, HistoryWalkOptions, LoadedCommit, StoppedParentCommit,
     walk_commit_history_with_loader,
 };
-
-/// Standardized ADR 0013 [`MetadataNamespace`] storing pending offline local
-/// commit tips (`collection.local_commits`, strictly bare [`Cid`] values with
-/// zero `ObjectKey` bytes).
-pub const LOCAL_COMMITS_NAMESPACE: MetadataNamespace = MetadataNamespace::COLLECTION_LOCAL_COMMITS;
-
-const PENDING_TIP_WIRE_VERSION_V1: u8 = 0x01;
-const PENDING_TIP_ENVELOPE_ABSENT: u8 = 0x00;
-const PENDING_TIP_ENVELOPE_PRESENT: u8 = 0x01;
-
-/// Bare-[`Cid`] pending local commit tip persisted inside
-/// [`LOCAL_COMMITS_NAMESPACE`] (`collection.local_commits`) during offline
-/// commits (ADR 0013).
-///
-/// Stores strictly bare [`Cid`] values — never [`collective_object::ObjectKey`]
-/// or [`ObjectRef::Keyed`] capabilities — preserving the blind-storage boundary
-/// (ADR 0003, ADR 0010, ADR 0012).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PendingLocalCommitTip {
-    /// Bare [`Cid`] of the locally committed immutable [`Commit`] (`C_i`).
-    pub commit_cid: Cid,
-    /// Optional bare [`Cid`] of the wrapping [`collective_object::AccessEnvelope`]
-    /// (`E_i`) when the committed edition was wrapped for private or
-    /// capability-encrypted readers.
-    pub envelope_cid: Option<Cid>,
-}
-
-impl PendingLocalCommitTip {
-    /// Construct a [`PendingLocalCommitTip`] from bare commit and optional
-    /// envelope CIDs.
-    #[must_use]
-    pub const fn new(commit_cid: Cid, envelope_cid: Option<Cid>) -> Self {
-        Self {
-            commit_cid,
-            envelope_cid,
-        }
-    }
-
-    /// Return the outer bare target [`Cid`] (`E_i` if wrapped, otherwise
-    /// `C_i`).
-    #[must_use]
-    pub const fn target_cid(&self) -> &Cid {
-        match &self.envelope_cid {
-            Some(env_cid) => env_cid,
-            None => &self.commit_cid,
-        }
-    }
-}
-
-pub(crate) fn encode_pending_local_commit_tip(tip: &PendingLocalCommitTip) -> Vec<u8> {
-    let env_cap = tip
-        .envelope_cid
-        .as_ref()
-        .map_or(0, |cid| cid.as_canonical_bytes().len());
-    let mut out = Vec::with_capacity(2 + tip.commit_cid.as_canonical_bytes().len() + env_cap);
-    out.push(PENDING_TIP_WIRE_VERSION_V1);
-    out.extend_from_slice(tip.commit_cid.as_canonical_bytes());
-    match &tip.envelope_cid {
-        None => out.push(PENDING_TIP_ENVELOPE_ABSENT),
-        Some(env_cid) => {
-            out.push(PENDING_TIP_ENVELOPE_PRESENT);
-            out.extend_from_slice(env_cid.as_canonical_bytes());
-        }
-    }
-    out
-}
-
-pub(crate) fn decode_pending_local_commit_tip(
-    bytes: &[u8],
-) -> Result<PendingLocalCommitTip, LocalStoreError> {
-    let (&version, rest) = bytes.split_first().ok_or_else(|| {
-        LocalStoreError::CorruptLocalData("empty pending local commit tip metadata".into())
-    })?;
-    if version != PENDING_TIP_WIRE_VERSION_V1 {
-        return Err(LocalStoreError::CorruptLocalData(format!(
-            "unsupported pending local commit tip version 0x{version:02x}"
-        )));
-    }
-    let (commit_cid, rest) = Cid::decode_prefix(rest).map_err(|err| {
-        LocalStoreError::CorruptLocalData(format!(
-            "invalid commit CID in pending local commit tip metadata: {err}"
-        ))
-    })?;
-    let (&env_flag, rest) = rest.split_first().ok_or_else(|| {
-        LocalStoreError::CorruptLocalData(
-            "truncated envelope presence flag in pending local commit tip metadata".into(),
-        )
-    })?;
-    let (envelope_cid, remaining) = match env_flag {
-        PENDING_TIP_ENVELOPE_ABSENT => (None, rest),
-        PENDING_TIP_ENVELOPE_PRESENT => {
-            let (env_cid, tail) = Cid::decode_prefix(rest).map_err(|err| {
-                LocalStoreError::CorruptLocalData(format!(
-                    "invalid envelope CID in pending local commit tip metadata: {err}"
-                ))
-            })?;
-            (Some(env_cid), tail)
-        }
-        other => {
-            return Err(LocalStoreError::CorruptLocalData(format!(
-                "invalid envelope presence flag 0x{other:02x} in pending local commit tip metadata"
-            )));
-        }
-    };
-    if !remaining.is_empty() {
-        return Err(LocalStoreError::CorruptLocalData(
-            "trailing bytes in pending local commit tip metadata".into(),
-        ));
-    }
-    Ok(PendingLocalCommitTip {
-        commit_cid,
-        envelope_cid,
-    })
-}
 
 /// Options controlling [`Host::write_commit`], [`Host::commit_edition`], and
 /// [`Host::commit_eager_revocation`].

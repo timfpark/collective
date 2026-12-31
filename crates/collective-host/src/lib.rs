@@ -131,6 +131,7 @@ pub use commit::{
     HistoryIndexWalkOptions, HistoryParentStopReason, HistoryWalkOptions, LOCAL_COMMITS_NAMESPACE,
     LoadedCommit, PendingLocalCommitTip, PublishedCommit, PublishedHistoryIndex,
     PublishedHistoryIndexChain, StoppedParentCommit, UnauthorizedHistoryAction,
+    decode_pending_local_commit_tip, encode_pending_local_commit_tip,
     walk_commit_history_with_loader,
 };
 pub use dag::{

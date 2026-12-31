@@ -27,7 +27,14 @@ cargo run --locked --release -q -p collective-parity \
 ```
 
 The test runs in `./tools/check` and on
-[native macOS](../../../../.github/workflows/macos.yml).
+[native macOS](../../../../.github/workflows/macos.yml). It also checks
+the [working-folder catalog](../../../collective-working-folder/README.md)
+on disk. Two processes contend during registration. Interruptions on
+either side of the SQLite commit leave no registration or the complete
+one. A child starting inside a subdirectory checks independent numbers
+and pending tips for two identical trees. Removing or damaging a retained
+label must fail recovery, unlike asking for an unassigned number.
+
 On Linux overlayfs or tmpfs it checks refusal instead of claiming disk
 coverage. Neither example mode accepts an unsupported mount. Keep the
 process-intensive runs out of routine validation. The default interrupts
