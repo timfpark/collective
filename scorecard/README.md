@@ -17,9 +17,9 @@ separately rather than collapsing them into one composite score
   JSON baselines for each scenario tier (`smoke.json`, `full.json`, and
   `holdout.json`).
 - [`records/`](./records/README.md) — permanent canonical JSON milestone
-  snapshots for stage promotions and accepted ADRs, plus separate
-  [experimental comparisons](./records/fsx-13/README.md) and non-simulated
-  companion reports.
+  snapshots for stage promotions and accepted ADRs, plus separate comparisons
+  and non-simulated companion reports.
+  [Find experiment results by question](./records/README.md#experiment-results-by-question).
 - [`HISTORY.md`](./HISTORY.md) — deterministic progression ledger generated
   from [`records/`](./records/README.md) and [`thresholds.json`](./thresholds.json)
   with separate `direct`, `tor`, and `dual` tables and marked series boundaries

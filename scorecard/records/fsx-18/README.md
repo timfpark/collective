@@ -3,12 +3,16 @@
 **Yes, for the serial metadata limits.** Only adaptive directories with
 adaptive file manifests qualified. They handled 257 names and 257 parts
 above 256 MiB without adding a metadata request on any matched small
-read. The [FSX-13 composition](../fsx-13/README.md) still failed both
-limits. The new layout is **not generally faster**: reading the original
+read. The new layout is **not generally faster**: reading the original
 file in full took 33 cold calls instead of 12.
 
+**Earlier result:** This comparison extends [FSX-13](../fsx-13/README.md#integration-not-another-factor)
+and confirms that its ordered directories with indexed files still fail
+both serial limits. The qualifying layout keeps each directory and file
+manifest flat until it outgrows that format.
+
 This [protected experiment](https://github.com/timfpark/collective/issues/589)
-supplies evidence for [the human decision](https://github.com/timfpark/collective/issues/218).
+informs a [separate human decision on adoption (#218)](https://github.com/timfpark/collective/issues/218).
 That decision still needs [the user trial](https://github.com/timfpark/collective/issues/209)
 and real small-machine and cold-storage checks.
 [Durable specification work](https://github.com/timfpark/collective/issues/350)
