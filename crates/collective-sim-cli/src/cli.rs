@@ -260,7 +260,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli compression-experiment [--case <personal-web-tiny|personal-web>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli dpc-experiment <smoke|full> --run-dir <dir> [--jobs <n>]\n  \
      collective-sim-cli dpc-experiment holdout --run-dir <dir> --frozen-full <json> --extra-seeds <list> [--jobs <n>]\n  \
-     collective-sim-cli dpc-experiment --local --hardware <description> --output <json>\n  \
+     collective-sim-cli dpc-experiment --local --arm <id> --hardware <description> --output <json>\n  \
      collective-sim-cli filesystem-experiment [--case <quick|personal-web-tiny|personal-web|edits|parts|million|sizes|trees|combined|catalogs|manifests|parallel|batch>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-experiment full --output <json> [--raw-dir <dir>]\n  \
      collective-sim-cli filesystem-experiment holdout --frozen-full <json> --extra-seeds <list> --output <json> [--raw-dir <dir>] [--jobs <n>]\n  \
@@ -310,8 +310,10 @@ pub fn usage_text() -> &'static str {
        filesystem-corpus          Generate logical editions and check public snapshot identity locally\n  \
        filesystem-benchmark       Local CPU, peak RSS and temporary I/O only; 3..=9 repeats (default 5)\n  \
        compression-experiment     With --features compression-trial: adaptive content encodings (default personal-web-tiny).\n  \
-       dpc-experiment             With --features dpc-trial: combined experimental reads, retention, repair and recovery. No durable recommendation.\n  \
                                    Use the same cases with filesystem-benchmark --layout none|zstd|lz4|brotli for local costs.\n  \
+       dpc-experiment             With --features dpc-trial: combined experimental reads, retention, repair and recovery. No durable recommendation.\n  \
+       --arm <id>                 DPC-5 --local: one process per public-<codec> or orion_ctx-<kem>-<readers>-<codec>.\n  \
+                                  codec: none|lz4|brotli; kem: mlkem768|xwing; readers: 1|5|1000.\n  \
        --layout <name>            Benchmark: trees flat/fixed/anchored; quick/million flat/ordered/prefix/adaptive\n  \
                                   combined flat/ordered/adaptive (flat, ordered/indexed, both adaptive)\n  \
                                   sizes <fixed|fastcdc-gear|rabin64>-<64|256|512|1024>, inline-1 or inline-16\n  \

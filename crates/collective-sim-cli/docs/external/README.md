@@ -81,8 +81,9 @@ These commands produce separate reports, never inputs to `compare`:
   instead of simulated traffic. Neither crate has passed the audit gate.
 - [`dpc-experiment`](./dpc-experiment.md) combines compression, CTX and
   recipient envelopes on the personal web. Enable `dpc-trial` for resumable
-  paired runs through repair and offline recovery or a separate local
-  benchmark. No private profile qualifies for durable use.
+  paired runs through repair and offline recovery. Use `--local --arm <id>`
+  to measure one configuration per process. No private profile qualifies
+  for durable use.
 - [`bootstrap-experiment`](./bootstrap-experiment.md) compares how often
   readers verify a page after publisher loss. Its separate
   [acceptance gate](./bootstrap-experiment.md#freeze-and-check-the-candidate)

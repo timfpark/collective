@@ -1,5 +1,5 @@
-//! Machine counters never enter network slots. As in the filesystem
-//! benchmark, anonymous files see independent buffers, not draft objects.
+//! One arm per process: peak RSS is a lifetime high-water mark. Keep machine
+//! counters out of network slots and draft objects out of temporary files.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -16,7 +16,7 @@ use super::super::compression::storage;
 use super::super::gate::observations::{field, number};
 use super::super::graph::Graph;
 use super::super::{Answer, Draw, build_fingerprint, ready};
-use super::{Arm, CODECS, Files, Inputs, Json, MIB, Policy, Result, Trial, count, object};
+use super::{Arm, Files, Inputs, Json, MIB, Policy, Result, Trial, count, object};
 use crate::evidence::save;
 use crate::recipient::benchmark::{CPU_LIMIT_US, WALL_LIMIT_NS};
 use crate::recipient::envelope;
@@ -231,73 +231,111 @@ fn opens(trial: &Trial) -> Result<Json> {
     Ok(Json::Array(reads))
 }
 
-pub(super) fn run(hardware: &str, output: &Path) -> Result<()> {
+struct ResidentMeasurements {
+    fixture: Json,
+    policy: Json,
+    arm: Json,
+    cpu_and_wall_passed: bool,
+    disk: disk::Proxies,
+}
+
+/// Return only observations and ordered lengths so neither the inputs nor
+/// the archive overlaps the proxy's independent write and readback buffers.
+fn measure_arm(arm: Arm) -> Result<ResidentMeasurements> {
+    let input = Arc::new(Inputs::new(false, Draw::default())?);
+    let policy = arm.policy();
+    let graphs = input.public(arm.codec)?;
+    let files = Files::build(&input, &graphs, policy)?;
+    let (leaves, content_ok) = content(&input, &graphs, &files, policy)?;
+    drop(graphs);
+    let trial = Trial::build(arm, &input, &files, true)?;
+    let reads = opens(&trial)?;
+    let sizes = trial
+        .steps
+        .iter()
+        .flat_map(|s| &s.new)
+        .map(|cid| trial.objects[cid].len())
+        .collect();
+    let grants = trial.grants.benchmark;
+    let mut cpu_and_wall_passed = content_ok;
+    for grant in &grants {
+        cpu_and_wall_passed &= field(grant, "within_budget")?
+            .as_bool()
+            .ok_or("invalid grant budget result")?;
+    }
+    let mut disk = disk::Proxies::default();
+    Ok(ResidentMeasurements {
+        fixture: input.fingerprint.clone(),
+        policy: object([
+            ("codec", Json::string(arm.codec.name())),
+            ("private", Json::Bool(policy.private)),
+            ("leaves", leaves),
+            ("within_budget", Json::Bool(content_ok)),
+        ]),
+        arm: object([
+            ("arm", arm.json()),
+            ("storage_sha256", Json::string(super::hash(&trial.storage)?)),
+            ("content_index", count(0)),
+            ("disk_index", disk.register(sizes)?),
+            ("grants", Json::Array(grants)),
+            ("application_opens", reads),
+            ("cpu_and_wall_passed", Json::Bool(cpu_and_wall_passed)),
+        ]),
+        cpu_and_wall_passed,
+        disk,
+    })
+}
+
+fn peak_rss() -> Result<u64> {
+    measure::peak_rss_bytes()?.ok_or_else(|| "missing process CPU/RSS counters".into())
+}
+
+fn resource_gate_passed(cpu_and_wall_passed: bool, peak: u64) -> bool {
+    cpu_and_wall_passed && (1..=PEAK_BYTES).contains(&peak)
+}
+
+pub(super) fn run(arm: Arm, hardware: &str, output: &Path) -> Result<()> {
     if output.try_exists()? {
         return Err("use a new local evidence path".into());
     }
-    let input = Arc::new(Inputs::new(false, Draw::default())?);
-    let mut policies = Vec::new();
-    let mut arms = Vec::new();
-    let mut disk = disk::Proxies::default();
-    let mut all = true;
-    for codec in CODECS {
-        let graphs = input.public(codec)?;
-        for private in [false, true] {
-            let policy = Policy { codec, private };
-            let files = Files::build(&input, &graphs, policy)?;
-            let (samples, content_ok) = content(&input, &graphs, &files, policy)?;
-            policies.push(object([
-                ("codec", Json::string(codec.name())),
-                ("private", Json::Bool(private)),
-                ("leaves", samples),
-                ("within_budget", Json::Bool(content_ok)),
-            ]));
-            for arm in Arm::matrix().filter(|a| a.codec == codec && a.policy().private == private) {
-                let trial = Trial::build(arm, &input, &files, true)?;
-                let reads = opens(&trial)?;
-                let sizes = trial
-                    .steps
-                    .iter()
-                    .flat_map(|s| &s.new)
-                    .map(|cid| trial.objects[cid].len())
-                    .collect();
-                let grants = trial.grants.benchmark;
-                let ok = content_ok
-                    && grants
-                        .iter()
-                        .all(|g| field(g, "within_budget").is_ok_and(|b| b == &Json::Bool(true)));
-                all &= ok;
-                arms.push(object([
-                    ("arm", arm.json()),
-                    ("storage_sha256", Json::string(super::hash(&trial.storage)?)),
-                    ("content_index", count(policies.len() - 1)),
-                    ("disk_index", disk.register(sizes)?),
-                    ("grants", Json::Array(grants)),
-                    ("application_opens", reads),
-                    ("cpu_and_wall_passed", Json::Bool(ok)),
-                ]));
-            }
-        }
-    }
-    let disk = disk.run(REPEATS)?;
-    let peak = measure::peak_rss_bytes()?.ok_or("missing process CPU/RSS counters")?;
-    all &= (1..=PEAK_BYTES).contains(&peak);
+    let resident = measure_arm(arm)?;
+    let before_io = peak_rss()?;
+    let disk = resident.disk.run(REPEATS)?;
+    let peak = peak_rss()?;
+    let passed = resource_gate_passed(resident.cpu_and_wall_passed, peak);
     let report = object([
         ("kind", Json::string("dpc_benchmark")),
         ("schema_version", Json::uint(1)),
         ("build", build_fingerprint()?),
         ("hardware", Json::string(hardware)),
-        ("fixture", input.fingerprint.clone()),
+        ("fixture", resident.fixture),
         ("limits", limits()),
-        ("policies", Json::Array(policies)),
-        ("arms", Json::Array(arms)),
+        ("policies", Json::Array(vec![resident.policy])),
+        ("arms", Json::Array(vec![resident.arm])),
         ("temporary_io", disk),
+        ("process_peak_before_io_bytes", Json::uint(before_io)),
         ("process_peak_rss_bytes", Json::uint(peak)),
-        ("resource_gate_passed", Json::Bool(all)),
+        ("resource_gate_passed", Json::Bool(passed)),
         ("security_review", super::review()),
         ("recommendation", Json::string("blocked")),
     ]);
     save(output, &report.to_canonical_pretty()?)?;
-    println!("DPC-5 local: peak {peak} B; resource gate {all}; recommendation blocked");
+    println!(
+        "DPC-5 local {}: peak {peak} B; resource gate {passed}; recommendation blocked",
+        arm.id()
+    );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dpc_local_requires_valid_peak_and_passing_timings() {
+        assert!(resource_gate_passed(true, PEAK_BYTES));
+        assert!(!resource_gate_passed(true, PEAK_BYTES + 1));
+        assert!(!resource_gate_passed(true, 0));
+        assert!(!resource_gate_passed(false, PEAK_BYTES / 2));
+    }
 }

@@ -28,6 +28,7 @@ use crate::suite::{SuiteTier, run_parallel_tasks};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Args {
     Local {
+        arm: Arm,
         hardware: String,
         output: PathBuf,
     },
@@ -59,6 +60,7 @@ impl Args {
         let protected = tier == Some(SuiteTier::Holdout);
         let (mut dir, mut output, mut hardware, mut frozen, mut extra) =
             (None, None, None, None, None);
+        let mut arm = None;
         let mut jobs = 1;
         let mut seen = BTreeSet::new();
         let mut i = 1;
@@ -74,6 +76,13 @@ impl Args {
                 "--run-dir" if tier.is_some() => dir = Some(PathBuf::from(value)),
                 "--jobs" if tier.is_some() => jobs = parse_jobs_value(&value)?,
                 "--output" if tier.is_none() => output = Some(PathBuf::from(value)),
+                "--arm" if tier.is_none() => {
+                    arm = Some(
+                        Arm::matrix()
+                            .find(|a| a.id() == value)
+                            .ok_or_else(|| CliError::new("unknown DPC-5 --arm ID; see --help"))?,
+                    );
+                }
                 "--hardware" if tier.is_none() => {
                     if value.len() > 160
                         || value.trim().is_empty()
@@ -113,6 +122,7 @@ impl Args {
             }
         } else {
             Self::Local {
+                arm: arm.ok_or_else(|| CliError::new("--local requires --arm <id>"))?,
                 hardware: hardware.ok_or_else(|| CliError::new("missing --hardware"))?,
                 output: output.ok_or_else(|| CliError::new("missing --output"))?,
             }
@@ -122,7 +132,11 @@ impl Args {
 
     pub(crate) fn execute(&self) -> Result<()> {
         let (dir, tier, jobs, protected) = match self {
-            Self::Local { hardware, output } => return local::run(hardware, output),
+            Self::Local {
+                arm,
+                hardware,
+                output,
+            } => return local::run(*arm, hardware, output),
             Self::Collect {
                 dir,
                 tier,
