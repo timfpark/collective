@@ -13,7 +13,7 @@ crates and independent decoders verify against these vectors
 | [`public-object-read-v1/`](./public-object-read-v1/README.md) | [`public-object-read-v1.md`](../formats/public-object-read-v1.md) | Peer request framing, exact replies from the frozen object suite, profile isolation and fault attribution |
 | [`public-object-v1/`](./public-object-v1/README.md) | [`public-object-v1.md`](../formats/public-object-v1.md) | Frozen public bytes, blind relay, mixed schemas, limits, retired identifiers and ordered failures |
 | [`public-history-v1/`](./public-history-v1/README.md) | [`public-history-v1.md`](../formats/public-history-v1.md) | Frozen public commits and archive pages, shared directory bytes, history gaps, bounds, wrong roles and namespaces |
-| [`candidate-public-collection-v1/`](./candidate-public-collection-v1/README.md) | [`candidate-public-collection-v1.md`](../formats/candidate-public-collection-v1.md) | Test-only policy and head bytes, Ed25519 inputs, public succession, rotation, gaps, rollback, freshness and conflicting quorums |
+| [`public-collection-v1/`](./public-collection-v1/README.md) | [`public-collection-v1.md`](../formats/public-collection-v1.md) | Frozen policies, endorsements, heads, Ed25519 inputs, public succession, rotation, gaps, rollback, freshness, conflicts and retired bindings |
 | [`draft-object-v0/`](./draft-object-v0/README.md) | [`draft-object-v0.md`](../formats/draft-object-v0.md) | CIDs, envelopes, codecs, tagged references, opaque test payloads and retired serialization rejection |
 | [`draft-entity-v0/`](./draft-entity-v0/README.md) | [`draft-entity-v0.md`](../formats/draft-entity-v0.md) | Namespaced entity bytes, schema compatibility, canonical prefixes and required links |
 | [`draft-namespaced-library-v0/`](./draft-namespaced-library-v0/README.md) | [`draft-namespaced-library-v0.md`](../formats/draft-namespaced-library-v0.md) | Public and keyed library paths, repeated pages, mentions and exact dispatch errors |
@@ -40,8 +40,8 @@ against the same frozen examples. The Node.js verifier and the Rust
 library check the bindings, each manifest and every listed binary.
 Add new versions alongside the frozen suites, never in their place.
 
-The [public collection checks](../README.md#check-the-public-collection-candidate)
-use a separate test-only table. Node.js and Rust check the same records,
+The [public collection checks](../README.md#check-public-collection-v1)
+pin the durable assignments. Node.js and Rust check the same records,
 signature inputs, update traces and policy chain limit offline.
 
 `draft-object-v0`, `draft-entity-v0`, `draft-namespaced-library-v0`,

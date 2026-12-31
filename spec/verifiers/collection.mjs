@@ -189,12 +189,12 @@ class RecordInput extends Input {
 export class CollectionReader {
   constructor(objects, table) {
     assert.deepEqual(table, {
-      table_version: 1, status: "test-only",
+      table_version: 1, status: "frozen",
       object_bindings: "../public-object-v1/bindings.json",
       history_bindings: "../public-history-v1/bindings.json",
       symbols: {
-        COLLECTION: "e1", ENDORSEMENT: "e2", HEAD: "e3", ENDORSEMENT_V1: "e4",
-        HEAD_V1: "e5", ED25519: "e6", POLICY_NS: "94ccb7da481649e1b20ef592f2a69343",
+        COLLECTION: "21", ENDORSEMENT: "22", HEAD: "23", ENDORSEMENT_V1: "24",
+        HEAD_V1: "25", ED25519: "26", POLICY_NS: "201f811e3ef04b3ca1527ac473540c0c",
       },
       schemas: { "policy-record": { type: "policy-record", version: "1" } },
     });
@@ -305,7 +305,9 @@ export class CollectionReader {
     return read("target", () => {
       const envelope = this.objects.verify(cid, raw);
       const prefix = this.objects.prefix(envelope, { supported: history });
-      return this.objects.decode(prefix, "commit");
+      const commit = this.objects.decode(prefix, "commit");
+      if (!commit.data_root.startsWith(this.cidFormat)) reject("target", "UnsupportedFormat");
+      return commit;
     });
   }
 }

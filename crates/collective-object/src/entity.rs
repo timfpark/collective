@@ -92,13 +92,18 @@ impl<'a> Schema<'a> {
     /// The draft framing did not impose these bits on unfamiliar namespaces.
     pub fn decode_public_prefix(bytes: &'a [u8]) -> Result<(Self, &'a [u8]), ObjectError> {
         let (schema, fields) = Self::decode_prefix(bytes)?;
-        let uuid = schema.namespace_uuid;
+        schema.check_public_namespace()?;
+        Ok((schema, fields))
+    }
+
+    pub(crate) fn check_public_namespace(&self) -> Result<(), ObjectError> {
+        let uuid = self.namespace_uuid;
         if uuid[6] >> 4 != 4 || uuid[8] >> 6 != 2 {
             return Err(ObjectError::MalformedEncoding {
                 detail: "public namespace must be a UUIDv4",
             });
         }
-        Ok((schema, fields))
+        Ok(())
     }
 
     /// Return fields only for this exact schema. Never inspect an unknown body.

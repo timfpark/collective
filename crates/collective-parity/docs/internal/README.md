@@ -1,13 +1,13 @@
 # Wiring and cleanup
 
-## Public collection candidate
+## Public collection v1
 
-The [test target](../../tests/candidate_public_collection_v1.rs) supplies
-role-separated Ed25519 callbacks to the [object test support](../../../collective-object/tests/support/public_collection/mod.rs).
-Check canonical point encodings, small order and scalar range before
-AWS-LC verification. Keep the dependencies and stand-ins out of the
-runtime library. Replay [the traces](../../../../spec/vectors/candidate-public-collection-v1/README.md#checking-a-trace)
-without promoting a verified position to a readable directory.
+The [test target](../../tests/public_collection_v1.rs) checks signature
+inputs with AWS-LC after point and scalar checks. Only the harness signs
+the synthetic long chain. Replay [the traces](../../../../spec/vectors/public-collection-v1/README.md#checking-a-trace)
+using the [library verifier](../../../collective-object/src/public_collection/verify.rs),
+not a test callback. Compare the signed floor, proven body and retained
+votes separately. None establishes a readable directory.
 
 ## Protected storage
 

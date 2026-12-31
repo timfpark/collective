@@ -4,8 +4,9 @@ Start at the [crate root](../../src/lib.rs) for re-exports. Follow the Rust
 `//!` and `///` comments for API contracts and the
 [format specifications](../../../../spec/formats/README.md) for exact bytes.
 Select a [format policy](../../src/id.rs) before decoding or writing.
-`DurableOnly` selects [public object v1](../../../../spec/formats/public-object-v1.md)
-and [public history v1](../../../../spec/formats/public-history-v1.md).
+`DurableOnly` selects [public object v1](../../../../spec/formats/public-object-v1.md),
+[public history v1](../../../../spec/formats/public-history-v1.md) and
+[public collection v1](../../../../spec/formats/public-collection-v1.md).
 Use `ObjectBounds::PUBLIC_V1` and `CommitBounds::PUBLIC_V1`. Local
 budgets can tighten but never relax the frozen limits. `AllowDraft`
 is for simulation, tests and the [disposable public preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md#a-narrow-draft-exception).
@@ -48,7 +49,8 @@ Neither mode falls back to the other.
 | Task | Rust module | Byte specification |
 | --- | --- | --- |
 | [Trace edition history](./history.md#commits) | [`commit`](../../src/commit/mod.rs) | [Public history](../../../../spec/formats/public-history-v1.md), [draft commits](../../../../spec/formats/draft-namespaced-commit-v0.md) and [draft index pages](../../../../spec/formats/draft-namespaced-history-index-v0.md) |
-| [Follow a living collection](./history.md#signed-heads) | [`collection`](../../src/collection/mod.rs) | [Collection IDs and detached messages](../../../../spec/formats/draft-collection-v0.md) and [namespaced policies](../../../../spec/formats/draft-namespaced-policy-record-v0.md) |
+| [Verify a public release](./history.md#public-collection-v1) | [`public_collection`](../../src/public_collection/mod.rs) | [Public collection v1](../../../../spec/formats/public-collection-v1.md) |
+| [Check a draft head](./history.md#signed-heads) | [`collection`](../../src/collection/mod.rs) | [Collection IDs and detached messages](../../../../spec/formats/draft-collection-v0.md) and [namespaced policies](../../../../spec/formats/draft-namespaced-policy-record-v0.md) |
 | [Check conflicting records](./history.md#conflicts) | [`collection::conflict`](../../src/collection/conflict/mod.rs) | [draft-collection-conflict-v0](../../../../spec/formats/draft-collection-conflict-v0.md) |
 | [Build or verify a shard inventory](./shards.md) | [`shard`](../../src/shard/mod.rs) | [draft-shard-v0](../../../../spec/formats/draft-shard-v0.md) |
 | [Encode or recover a shard](./shards.md#optional-shard-recovery) | [`recovery`](../../src/recovery/mod.rs) | [draft-recovery-v0](../../../../spec/formats/draft-recovery-v0.md) |

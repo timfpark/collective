@@ -42,29 +42,77 @@ bounded read by bare CID. The peer version is not part of the citation.
 Run `cargo test --locked -p collective-host --test host_orchestration public_object_read`
 to exercise them through the host and in-memory transport.
 
-## Check the public collection candidate
+## Check public collection v1
 
 Run the independent Node.js 24 verifier and the two Rust test targets
-offline against the [same synthetic records](./vectors/candidate-public-collection-v1/README.md):
+offline against the [same synthetic records](./vectors/public-collection-v1/README.md):
 
 ```sh
-node --test spec/verifiers/collection.test.mjs
+./tools/check-spec-conformance
 cargo test --locked --offline -p collective-object -p collective-parity \
-  --test candidate_public_collection_v1
+  --test public_collection_v1 --test public_v1
 ```
 
-The [candidate](./formats/candidate-public-collection-v1.md) binds a
+The [collection format](./formats/public-collection-v1.md) binds a
 public number and commit to a collection without changing frozen
 citations. The [Node.js reader](./verifiers/collection.mjs) checks the
 records, [Ed25519 signatures](./verifiers/ed25519.mjs) and
 [update proofs](./verifiers/collection-proof.mjs) without a Rust build
-or package install. `./tools/check-spec-conformance` runs it alongside
-the frozen suites. `./tools/check` also runs the Rust tests.
+or package install. The [Rust reader](../crates/collective-object/docs/external/history.md#public-collection-v1)
+checks the same bytes under `DurableOnly`. `./tools/check` runs both.
 
-Only the test bindings are checked. Durable registration still requires
-rebuilding and checking the proposed bytes in both languages and
-[human review](../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers).
-No runtime reader or writer accepts the candidate.
+The [assignments](./formats/public-collection-v1.md#durable-assignments)
+replace no existing format. The retired test bindings are rejection
+cases, not an upgrade path. [Human review](../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers)
+of the exact bytes and a final collision check are required before
+merge. Any changed mapping or byte requires fresh qualification.
+
+### Collection v1 qualification record
+
+For #529, the base `8ee5c9c2827eb56bb49c1d04eaaa095d09dd7c1a`
+includes the #528 candidate (`bb9498ad94d2126082d49ef023f6263af1448a89`)
+and #617 independent verifier (`3ee4ff97d9ba36dc56a5687bed409127baa07062`).
+Both languages passed on the original 184 examples before allocation.
+At that revision, run:
+
+```sh
+./tools/check-spec-conformance
+cargo test --locked --offline -p collective-object -p collective-parity \
+  --test candidate_public_collection_v1
+```
+
+The base format registries, binding tables and source constants had no
+assignments for `0x21` through `0x26`. Other occurrences were data, not
+identifiers. The new policy UUIDv4 had no match among tracked files as
+raw bytes, compact hex, dashed text or a Rust hexadecimal literal.
+
+Release revision `b6edbdc4409247515862c3b41d05be86df64fe58` contains the
+exact specification, mappings, examples and verifiers under review.
+The commands above for v1 and `./tools/check` passed locally with
+Node.js 26.15.1 and Rust 1.100.0. Rust and Node.js agreed on 38 valid,
+9 boundary, 47 contextual and 97 malformed examples, including seven
+retired-binding rejections. They checked 197 signatures, 47 traces
+and the expanded 1,024-policy chain. The earlier object and history
+suites reopened unchanged.
+
+| Vector directory under `spec/vectors/` | Revision | Files | Whole-suite SHA-256 |
+| --- | --- | --- | --- |
+| `candidate-public-collection-v1` | Base | 187 | `84b92dae6f1e118eb2a56cc339746b6011982230ceac12018de3f8d3a0dde1f6` |
+| `public-collection-v1` | Release | 194 | `5b6187ffedf3ce698589a859788c5d9782fa87efab0a18dc0a4bd0eecd83feee` |
+| `public-object-v1` | Both | 127 | `1c231fe41d0a96efb81143ccd491327cdbf03698125120a7395e23b512bbf5bc` |
+| `public-history-v1` | Both | 83 | `ccdbfe0bb5cad3fb5948cc6c770a46b3bee203924bbd035088e590f46feee981` |
+
+In a clean checkout of the indicated revision, run this inside each
+listed directory. Hash every tracked file, including the guide, binding
+table, manifest and all binaries. Hash the resulting lines in bytewise
+path order (lowercase hex, two spaces, relative path, LF).
+
+```sh
+git ls-files | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256
+```
+
+The release [specification](./formats/public-collection-v1.md) itself has
+SHA-256 `8a2da198caa56137b7054a2e1faf75a1d2c9bb6f28922403893e4fe22f65581a`.
 
 ## Status
 

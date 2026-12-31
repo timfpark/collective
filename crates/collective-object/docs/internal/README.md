@@ -18,7 +18,7 @@ the library. Callers supply bytes, timestamps, keys, and nonces explicitly.
   field decoders. Namespaced envelopes, archive pages and policies use the same
   keyless reference framing. The [commit codec](../../src/commit/wire.rs)
   shares the prefix and field writer with signing.
-- For [policies](../../src/collection/wire.rs), the verified serialization
+- For [draft policies](../../src/collection/wire.rs), the verified serialization
   frames both the record and its next pin. Never select the pin layout by
   its scheduled codec. Check syntax now and support before reading the
   successor. [Chain and proof verification](../../src/collection/verify.rs)
@@ -33,6 +33,12 @@ the library. Callers supply bytes, timestamps, keys, and nonces explicitly.
   in tests. [Public history](../../src/commit/format.rs) checks the
   actual schema, fields and links before the requested role. Bare parents
   add no links; an archive page requires every entry and its predecessor.
+- [Public collections](../../src/public_collection/mod.rs) share object
+  and history decoders, not draft authority layouts. Check the expected
+  ID before parsing genesis, the authenticated pin before a successor
+  and [strict Ed25519](../../src/public_collection/ed25519.rs) before
+  retaining votes. Bind signatures and hashes to the original head body.
+  Keep the signed floor separate from contiguous public ancestry.
 
 ## Object verification order
 
@@ -68,7 +74,7 @@ boundary cases, and errors with fault attribution.
 | --- | --- | --- |
 | [Public objects](../../../../spec/vectors/public-object-v1/README.md) | [Object pipeline](../../src/pipeline.rs) | [Wire and reader conformance](../../tests/public_v1/main.rs) |
 | [Public history](../../../../spec/vectors/public-history-v1/README.md) | [Commits and pages](../../src/commit/wire.rs) | [Exact vectors and retention walks](../../tests/public_v1/history.rs) |
-| [Candidate public collections](../../../../spec/vectors/candidate-public-collection-v1/README.md) | [Test-only framing](../../tests/support/public_collection/wire.rs) and [authority checks](../../tests/support/public_collection/verify.rs) | [Exact bytes and isolation](../../tests/candidate_public_collection_v1.rs); [Ed25519 callbacks](../../../collective-parity/tests/candidate_public_collection_v1.rs) |
+| [Public collections](../../../../spec/vectors/public-collection-v1/README.md) | [Framing](../../src/public_collection/wire.rs) and [authority checks](../../src/public_collection/verify.rs) | [Exact bytes and isolation](../../tests/public_collection_v1.rs); [proof traces and signatures](../../../collective-parity/tests/public_collection_v1.rs) |
 | [Objects](../../../../spec/vectors/draft-object-v0/README.md) | [Wire framing](../../src/wire.rs) and [codec stages](../../src/pipeline.rs) | [Object vectors](../../tests/draft_object_v0_vectors.rs) |
 | [Namespaced envelopes](../../../../spec/vectors/draft-namespaced-access-envelope-v0/README.md) | [Access invariants](../../src/access.rs), [fields](../../src/wire.rs) and [verified reader](../../src/pipeline.rs) | [Access and target vectors](../../tests/commit/namespaced.rs) |
 | [Namespaced commits](../../../../spec/vectors/draft-namespaced-commit-v0/README.md) and [pages](../../../../spec/vectors/draft-namespaced-history-index-v0/README.md) | [Schema identities](../../src/commit/format.rs) and [wire codecs](../../src/commit/wire.rs) | [Citations and transcript vectors](../../tests/commit/namespaced.rs) |
