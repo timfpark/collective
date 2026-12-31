@@ -37,6 +37,7 @@ tokio-util = { workspace = true, features = ["compat"] }
 collective-fs = { path = "../collective-fs" }
 collective-sim = { path = "../collective-sim" }
 collective-storage-fs = { path = "../collective-storage-fs", features = ["parity-harness"] }
+collective-working-folder = { path = "../collective-working-folder" }
 futures-io = { workspace = true }
 nix = { workspace = true, features = ["fs", "net", "poll"] }
 rustix.workspace = true

@@ -1,0 +1,23 @@
+# Working-folder internals
+
+The [registry](../../src/lib.rs) keeps live directory handles and reopens
+locations without following links. Reject overlapping registrations,
+including the account directory, even below exclusions. Check each
+component before descent. Files in the tree never configure the registry.
+
+- [Records](../../src/catalog/records.rs): Bind an opaque folder key to
+  an absolute path, device, inode, creation time and exact exclusions.
+  Refuse persistence without a creation time: a live descriptor cannot
+  prevent inode reuse after exit. The account store seals and blinds
+  both keys and values. Use its lock, never a second lock or a sidecar.
+- [Catalog](../../src/catalog.rs): Check the binding revision, saved
+  base and [pending tip](../../../collective-storage/src/pending.rs)
+  against the ordered receipts. Numbers can skip forward; a receipt
+  can't disappear. Each commit has its own pin. Verify its parent
+  against the expected base, then walk the union of data graphs using
+  only verified visible links.
+- `metadata_retention` uses the same decoders under the store gate.
+  Never call back into storage there. The [parity tests](../../../collective-parity/tests/storage_parity/process/catalog.rs)
+  bind it to SQLite and interrupt real registrations. The
+  [memory tests](../../src/catalog/tests.rs) check uncertain saves,
+  stale proposals and inconsistent retained records.

@@ -8,6 +8,9 @@ Follow only `ObjectEnvelope::links`, never payload references such as commit
 parents. Keep mutable records in [metadata namespaces](../../src/metadata.rs)
 and report [local failures](../../src/error.rs) without inferring peer state.
 
+- [`pending`](../../src/pending.rs): Keep the offline tip encoding independent
+  of folder registration, published heads and payload schemas. The
+  [host](../../../collective-host/src/commit/mod.rs) re-exports this codec.
 - [`completeness`](../../src/completeness.rs): Traverse verified envelopes
   breadth-first, skipping declared boundaries before lookup. An unfamiliar
   envelope means `UnknownChildren`, not a leaf.

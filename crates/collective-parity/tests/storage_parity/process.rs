@@ -1,6 +1,9 @@
-//! Only a fixed worker flag crosses argv. A private, unnamed socket pair on
+//! Only fixed worker or test flags cross argv. A private, unnamed socket pair on
 //! stdin carries control and the guarded synthetic item in either direction.
-//! Both output streams must stay empty, including for deliberate exits.
+//! The example's output streams must stay empty, including for deliberate exits.
+
+#[cfg(test)]
+mod catalog;
 
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
@@ -27,11 +30,23 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 enum Job {
     Race,
     Access,
+    #[cfg(test)]
+    Catalog(catalog::Task),
     Interrupt {
         action: Action,
         index: usize,
         kill: bool,
     },
+}
+
+impl Job {
+    fn relative_dir(self) -> &'static str {
+        match self {
+            #[cfg(test)]
+            Self::Catalog(task) => task.relative_dir(),
+            _ => "",
+        }
+    }
 }
 
 fn byte(stream: &mut UnixStream) -> Result<u8> {
@@ -57,7 +72,7 @@ pub async fn worker() -> Result {
     pipe.read_exact(&mut request)?;
     let (device, inode, job): (u64, u64, Job) =
         serde_json::from_slice(&request).map_err(|_| Failure::Check("invalid worker request"))?;
-    let account = Account::worker(device, inode)?;
+    let account = Account::worker(device, inode, job.relative_dir())?;
     let keys = if matches!(
         job,
         Job::Interrupt {
@@ -71,6 +86,8 @@ pub async fn worker() -> Result {
     };
     let trace = Trace::new()?;
     match job {
+        #[cfg(test)]
+        Job::Catalog(task) => task.run(&account, &keys, &trace, pipe).await?,
         Job::Access => {
             let count = access::key_faults(&account, &keys, &trace).await?;
             pipe.write_all(&[count])?;
@@ -169,16 +186,28 @@ impl Worker {
         let (pipe, other) = UnixStream::pair()?;
         configure(&pipe)?;
         let mut command = Command::new(std::env::current_exe()?);
+        match job {
+            #[cfg(test)]
+            Job::Catalog(_) => {
+                let (_, module) = module_path!().split_once("::").expect("process module");
+                command
+                    .arg("--exact")
+                    .arg(format!("{module}::catalog::child"))
+                    .arg("--ignored")
+                    .stdout(Stdio::null());
+            }
+            _ => {
+                command.arg(WORKER).stdout(Stdio::piped());
+                require(
+                    command.get_args().eq([WORKER]),
+                    "unexpected worker argument",
+                )?;
+            }
+        }
         command
-            .arg(WORKER)
-            .current_dir(&account.path)
+            .current_dir(account.path.join(job.relative_dir()))
             .stdin(Stdio::from(OwnedFd::from(other)))
-            .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        require(
-            command.get_args().eq([WORKER]),
-            "unexpected worker argument",
-        )?;
         let mut owner = Self {
             child: command.spawn()?,
             pipe,
@@ -211,10 +240,12 @@ impl Worker {
             require(start.elapsed() < TIMEOUT, "worker timeout")?;
             std::thread::sleep(Duration::from_millis(2));
         };
+        if let Some(mut out) = self.child.stdout.take() {
+            require(out.read(&mut [0])? == 0, "worker produced output")?;
+        }
         require(
-            self.child.stdout.take().expect("stdout").read(&mut [0])? == 0
-                && self.child.stderr.take().expect("stderr").read(&mut [0])? == 0,
-            "worker produced output",
+            self.child.stderr.take().expect("stderr").read(&mut [0])? == 0,
+            "worker produced diagnostics",
         )?;
         require(
             match expected {

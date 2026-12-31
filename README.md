@@ -124,7 +124,10 @@ or an [enrolled KeePassXC vault on Linux](./crates/collective-storage-fs/docs/ex
 Its SQLite adapter flushes verified objects, metadata, pins and deletions
 together. After an interruption it checks a protected copy before
 recovering the account. It enforces both a logical byte budget and a
-disk limit. The CLI does not yet use it for edition history.
+disk limit. The [working-folder catalog](./crates/collective-working-folder/README.md)
+uses protected account records to recognize a folder after restart and
+keep each local edition number tied to its original commit. The CLI
+does not yet save editions or open this store.
 The [storage parity check](./crates/collective-parity/docs/external/storage-parity.md)
 compares the same public test objects in memory, in simulation and on
 disk. It interrupts real SQLite writes using disposable keys, not a

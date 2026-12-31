@@ -35,11 +35,12 @@ when adding commands.
 
 ## Working folders
 
-The [working-folder registry](../../src/working_folder.rs) models
+The [shared registry](../../../collective-working-folder/src/lib.rs) models
 [ADR 0023](../../../../docs/adrs/0023-working-folders-and-local-editions.md#which-folder-and-which-changes)
-on Linux and macOS. It's an injected, in-memory registry, not the session
-registry. The [review](../../src/working_folder/review.rs) is read-only.
-No working-folder commands or persistent history yet.
+on Linux and macOS. The [review](../../src/working_folder/review.rs)
+borrows this in-memory view, not the session registry. Only a protected
+account owner can reconstruct it from the [catalog](../../../collective-working-folder/docs/external/README.md).
+The preview neither opens an account store nor persists its draft snapshots.
 
 - Capture `Directory::current()` in the caller. Keep a directory handle
   and recheck the device and inode at the resolved location without following
@@ -61,7 +62,7 @@ No working-folder commands or persistent history yet.
    Verify the saved commit and every directory, file and data part locally,
    even for a proposed deletion. Only use `Base::empty()` when there has
    never been an edition, not after a failed read.
-2. `Registry::review` resolves the caller and runs the bounded
+2. `ReviewFolder::review` resolves the caller and runs the bounded
    [importer](#local-directory-import) from the registered root. Check
    names, collisions and links **before** skipping excluded subtrees.
    A saved entry at an exclusion boundary means the base and binding
@@ -106,7 +107,8 @@ The caller uses the verified input names and lengths for the consent
 prompt, never a separate listing of the live tree. `serve <directory>`
 still captures all entries, without working-folder exclusions.
 
-- Open the caller's directory without following links. Open children
+- Use the [shared open helpers](../../../collective-working-folder/src/handles.rs)
+  without following links. Open children
   by one checked name relative to the parent handle, never by rebuilding
   an OS path. Reject special files, links and filesystem crossings.
 - Enforce [draft limits](../../../../docs/adrs/0018-read-only-filesystem.md#limits-for-the-first-draft)
