@@ -23,14 +23,20 @@ just their ratio. Keep its per-host rows out of the ordinary scorecard.
   recording. The [report parser](../../src/compare/report_parser.rs)
   recomputes summaries from raw arrays and checks
   [dimension consistency](../../src/compare/report_validators.rs).
-- The [engine](../../src/compare/engine.rs) checks provenance, coverage,
-  safety, and per-profile floors. Pair measurements by seed before taking
-  the median of [exact deltas](../../src/compare/exact.rs).
+- [`compare_scorecards`](../../src/compare/engine.rs) checks provenance,
+  coverage, safety and per-profile floors. The candidate must match
+  [its own replay](../../src/compare/tests/stage1_invariants.rs), not the
+  baseline's trace. Pair measurements by seed before taking the median
+  of [exact deltas](../../src/compare/exact.rs).
 - [`stats`](../../src/compare/stats.rs) bootstraps a deterministic 95%
   confidence interval. An improvement or regression requires at least 20
   pairs, an interval excluding zero, a Wilcoxon signed-rank result in the
   same direction (`p < 0.05`), and a change meeting the practical-effect
   threshold. The sign test is diagnostic only.
+
+## Experimental comparisons
+
+Apply each trial's decision rules separately from the ordinary suite checks.
 
 The [bootstrap comparison](../../src/bootstrap/scoring.rs) uses the same
 `paired_raw_statistics` on exact completed/attempted counts, without
@@ -72,15 +78,22 @@ extra round trips against flat by matched target, not by comparing
 averages or tree heights. Keep repair deadline misses separate from
 successful reads after late work.
 
+### Adaptive filesystem verdict
+
 The [FSX-18 renderer](../../src/filesystem/corpus/gate/adaptive/verdict.rs)
 reads sealed [observations](../../src/filesystem/corpus/gate/adaptive/observe.rs)
-without starting a simulator. Recompute sizing p95 from cold completions,
-take cutter TX from edit three and use the fault case's full 257-name
-listing for retrieval. Keep integer pairs in seed order. The shared
-classifier applies the 10% relative threshold on Full. Require negative
-paired medians on both held batches. First apply capacity and per-depth
-serial request limits to each combined layout. Never credit a parallel
-wave as a single serial call or a capacity gain as a speedup.
+without starting a simulator. First check `serial` for each combined
+layout's capacity and per-depth request limits. `Primary::score` then
+compares paired measurements. Faster retrieval cannot rescue a rejected
+serial layout.
+
+Recompute sizing p95 from cold completions. Use bytes sent on edit three
+for the chunker and the fault case's full 257-name listing for retrieval.
+Keep integer pairs in seed order. The shared classifier applies the 10%
+relative threshold on Full. Require negative paired medians on both held
+batches. Never credit a parallel wave as a single serial call or a capacity
+gain as a speedup. The [opt-in Smoke test](./README.md#freeze-the-filesystem-trials)
+checks the evidence path, not whether a gain qualifies.
 
 ## Register product evidence
 

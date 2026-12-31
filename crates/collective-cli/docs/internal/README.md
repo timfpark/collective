@@ -1,9 +1,30 @@
 # Inside `collective-cli`
 
-The [entrypoint](../../src/main.rs) handles help and version before any
-session setup. Keep these paths independent of storage, networking, host
-discovery and the simulator. Reject unexpected arguments before writing
-any result. Never echo rejected input, even in diagnostics.
+The [public preview](../external/README.md#commands-and-exit-codes) keeps
+readers and one separately confirmed share in memory on loopback.
+[Protected storage](../external/storage.md) is independent of the preview.
+**Working-folder review is internal only.** No command registers a folder
+or saves an edition.
+
+| Task | Implementation | Tests |
+| --- | --- | --- |
+| [Join a reader](#joining-and-dispatch) | [`Readers::prepare`](../../src/session/readers.rs) stages the [verified root](../../src/session/reader.rs) before `Readers::commit` binds a new alias. | [Standalone and attached joins](../../src/session/tests/join.rs) |
+| [Leave one reader](#session-lifetime) | [`Sessions::dispatch`](../../src/session/readers.rs) calls `Readers::leave` unless the last reader ends the standalone session. | [Cancellation and alias reuse](../../src/session/tests/multi.rs), [share stays active](../../src/session/tests/serve.rs) |
+| [List a directory or open a file](#joining-and-dispatch) | [`Joined::list`](../../src/session/reader.rs) and [`open::read`](../../src/session/open.rs) | [Listings](../../src/session/tests/join.rs), [joined and one-shot reads](../../src/session/tests/open.rs) |
+| [Share a snapshot (`serve`)](#sharing-and-withdrawal) | [`import::capture`](../../src/import.rs) freezes the directory. [`share::review`](../../src/session/share.rs) requires consent before `Ready::listen` starts the [peer listener](../../src/session/share/peer.rs). | [Import limits](../../src/import/tests.rs), [consent and withdrawal](../../src/session/tests/serve.rs) |
+| [Choose or stop the session owner](#account-only-control) | [`registry::select`](../../src/session/registry.rs) and [private control](../../src/control.rs) | [Ownership and shutdown](../../src/session/tests.rs), [socket safety](../../src/control/tests.rs) |
+| [Prepare or check protected storage](#protected-storage) | [`storage::run`](../../src/session/storage/mod.rs) | [Consent, locking and reopening](../../src/session/storage/tests.rs) |
+| [Review a working folder (internal only)](#reviewing-the-whole-folder) | [`Base::read`](../../src/working_folder/review/base.rs), then [`ReviewFolder::review` and `Review::revalidate`](../../src/working_folder/review.rs) | [Offline base, exclusions and changed files](../../src/working_folder/tests/review.rs) |
+| [Check the walkthrough](#walkthrough-evidence) | [Action counter](../../tests/walkthrough/task/mod.rs) and [recorder](../../tests/walkthrough/evidence.rs) | [Synthetic traces](../../tests/walkthrough/task/tests.rs), [installed binary](../../tests/walkthrough.rs) |
+
+## Command dispatch
+
+Follow [`parse_command`](../../src/main.rs) into
+[`session::run`](../../src/session.rs) for local operations. The entrypoint
+handles help and version before any session setup. Keep these paths
+independent of storage, networking, host discovery and the simulator.
+Reject unexpected arguments before writing any result. Never echo
+rejected input, even in diagnostics.
 
 Shell and [prompt](../../src/session/prompt.rs) strip a single `--verbose`
 token before parsing the command. Keep it local to the caller, not in
@@ -79,6 +100,7 @@ The preview neither opens an account store nor persists its draft snapshots.
 
 ### Other local edition reads
 
+These are wiring examples, not preview commands.
 Pass a [local reader](../../../collective-host/docs/external/commit.md#local-only-reads)
 instead of the network-capable host. The [in-memory example](../../tests/local_editions.rs)
 opens namespaced draft commits and their filesystem roots offline.
