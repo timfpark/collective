@@ -11,12 +11,53 @@ and negative tests cannot supply it.
 
 ## Full and build-host evidence for DPC-6
 
-**Reject this run on memory; no durable recommendation.** The local
+**All 21 isolated local runs passed the resource gate.** The largest
+peak was **522,485,760 B (498.28 MiB)** for `orion_ctx-mlkem768-1000-none`,
+below 768 MiB. This local result does not replace the original Full
+comparison or change [ADR 0040's no-go for durable use](../../../../docs/adrs/0040-provisional-algorithm-selection.md).
+No protected run or independent review took place.
+
+### Isolated local measurements
+
+Peak resident set size (RSS) in bytes, one release process per cell,
+including temporary I/O. Apple M5 Max, 18 cores, 128 GiB, macOS 26.7.5
+arm64, local APFS, Rust 1.100.0. Each `resource_gate_passed` was `true`.
+
+| Protection, initial readers | None | LZ4 | Brotli |
+| --- | ---: | ---: | ---: |
+| Public | 436,502,528 | 421,429,248 | 436,404,224 |
+| ML-KEM, 1 | 429,277,184 | 425,689,088 | 428,294,144 |
+| ML-KEM, 5 | 439,255,040 | 420,675,584 | 430,997,504 |
+| ML-KEM, 1,000 | 522,485,760 | 466,321,408 | 466,239,488 |
+| X-Wing, 1 | 439,664,640 | 423,444,480 | 426,278,912 |
+| X-Wing, 5 | 449,691,648 | 432,078,848 | 421,232,640 |
+| X-Wing, 1,000 | 473,235,456 | 471,810,048 | 474,988,544 |
+
+Temporary I/O raised the high-water mark in every process. The largest
+peak before I/O was 384,532,480 B, in the same arm. These are process
+peaks, not allocations by a codec. The input fingerprints matched the
+original run below. Each process measured its own content rather than
+sharing timings across audiences. All 6,333 leaf encode/decode pairs
+and 72 grant cases met their time limits. All 126 application opens
+matched their expected answers.
+
+Local rerun for #627 on base `2ccd921c3919da129a0c378c3c13a50bbd8c9f0e`.
+Git tree for `crates/collective-sim-cli/src` and SHA-256 digests of the
+executable and sorted report checksums:
+
+```text
+source   06848c27d82cb6be0b2ee9ba79e7cecc5b12b88a
+release  8f2a2fb7b8cff0879ca019e66d9c8837e593a856d5e9336b1f00885d45c9e81d
+reports  5edffe73cd2bb61db659ceacbd9aa369ff6c796e0defa6ece7b6c982292014e1
+```
+
+### Original Full and shared-process measurements
+
+**The original local run failed the memory gate.** The single
 process peaked at **958,529,536 B (914.125 MiB)** against 768 MiB.
 `resource_gate_passed = false`. The first over-limit sample was during
 temporary I/O. The high-water mark includes all preceding arms, so it
-cannot identify an individual codec's allocation. No independent human
-review or protected run took place.
+cannot identify an individual codec's allocation.
 
 Full at `8a370b0fa5e725aa11b19cb505623b85631301ab`, release, 20 workers.
 All 840 arm/network/seed results matched replay and the local archive
@@ -90,8 +131,9 @@ local    697ccee7adc7596711e6ba3b0027a47e085ea0905fb362555e23bc2f3381df04
 
 Use one release executable from the repository root. Full requires
 committed, clean code and inputs. Keep the run directory temporary.
-Use fewer workers on smaller machines. Run the local command alone,
-substituting a short public description of the actual hardware.
+Use fewer workers on smaller machines. For local measurements only,
+skip the `smoke` and `full` commands. Run one arm at a time on Linux
+or macOS, substituting a short public description of the actual hardware.
 
 ```sh
 cargo build --locked --release -p collective-sim-cli --features dpc-trial
@@ -99,10 +141,24 @@ sim=target/release/collective-sim-cli
 d=$(mktemp -d "$TMPDIR/dpc5.XXXXXXXX")
 "$sim" dpc-experiment smoke --run-dir "$d" --jobs 4
 "$sim" dpc-experiment full --run-dir "$d" --jobs 4
-"$sim" dpc-experiment --local --hardware 'CPU, RAM, OS, disk' --output "$d/local.json"
+for codec in none lz4 brotli; do
+  for mode in public orion_ctx-mlkem768-1 orion_ctx-mlkem768-5 \
+    orion_ctx-mlkem768-1000 orion_ctx-xwing-1 orion_ctx-xwing-5 orion_ctx-xwing-1000
+  do
+    arm="$mode-$codec"
+    "$sim" dpc-experiment --local --arm "$arm" \
+      --hardware 'CPU, RAM, OS, disk' --output "$d/$arm.json" || exit 1
+  done
+done
+(cd "$d" && shasum -a 256 ./*.json | LC_ALL=C sort -k2 | shasum -a 256)
 cargo test --locked --release -p collective-sim-cli --features dpc-trial \
-  --bin collective-sim-cli filesystem::corpus::dpc
+  --bin collective-sim-cli --test sim_cli_e2e dpc -- --include-ignored
 ```
+
+`--local` requires one exact `--arm` ID from the simulation matrix and a
+new output path. Each report has one entry in `arms`, `policies` and
+`temporary_io`. Match `arms[0].arm.id`, build, fixture and `storage_sha256`
+before comparing with a simulation. A local run needs no simulation files.
 
 Repeat a collection command to resume. `plan.json` fixes the build,
 revision, profiles, ordered seeds, matrix and limits. Each file in
@@ -182,14 +238,20 @@ including retries and failures. Card exchange is out of band. The cold
 primary includes all one-shot attempts; failed reads earn no useful bytes.
 Check first verified window and whole-file times separately.
 
-`--local` measures resident content, grant creation and scanning, complete
-application opens and [temporary file I/O](./filesystem-benchmark.md)
-on independent buffers of the observed object sizes. No account store,
-draft bytes or keys on disk. Match build, fixture and `storage_sha256`.
-One warmup, three checked repetitions, p95 is the maximum. Allow 768 MiB
-peak process resident memory, 1 ms plus 50 ms/MiB encode or 20 ms/MiB
-decode CPU per leaf, 2 s wall and 1 s CPU per grant operation. A failed
-limit vetoes the affected measurements. No local timing enters replay.
+`--local` measures resident content, grant creation and scanning, and
+complete application opens. `process_peak_before_io_bytes` includes setup
+and all that work. Release the inputs and archive before
+[temporary file I/O](./filesystem-benchmark.md). Keep separate synthetic
+write and readback buffers at the observed object sizes to check every
+byte without timing buffer generation. No account store, draft bytes or
+keys on disk.
+
+One warmup, three checked repetitions, p95 is the maximum. The gate uses
+`process_peak_rss_bytes` **after** I/O, not the difference between peaks.
+Allow 768 MiB for the process, 1 ms plus 50 ms/MiB encode or 20 ms/MiB
+decode CPU per leaf, 2 s wall and 1 s CPU per grant operation. Any excess
+sets `resource_gate_passed` to `false` for that arm. No local timing
+enters replay.
 
 ## Independent confirmation only
 

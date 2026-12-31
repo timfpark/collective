@@ -941,6 +941,51 @@ fn personal_web_charges_partial_reads_and_retries_but_not_retained_traffic() {
     }
 }
 
+#[cfg(all(feature = "dpc-trial", any(target_os = "linux", target_os = "macos")))]
+#[test]
+#[ignore = "opt-in DPC-5 full local workload and temporary I/O, no hardware thresholds"]
+fn dpc_local_reports_only_the_selected_arm_and_gates_its_process_peak() {
+    let text = run_report(
+        "dpc-experiment",
+        &[
+            "--local",
+            "--arm=orion_ctx-mlkem768-5-lz4",
+            "--hardware=test host",
+        ],
+    );
+    let report = TestJson::parse_and_assert_canonical_key_order(&text);
+    let report = report.obj();
+    let [row] = report["arms"].arr() else {
+        panic!("expected one arm per process");
+    };
+    let row = row.obj();
+    assert_eq!(row["arm"].obj()["id"].as_str(), "orion_ctx-mlkem768-5-lz4");
+    assert_eq!(report["policies"].arr().len(), 1);
+    let policy = report["policies"].arr()[row["content_index"].as_u64() as usize].obj();
+    assert_eq!(policy["codec"].as_str(), "lz4");
+    assert!(policy["private"].as_bool());
+    assert!(!policy["leaves"].arr().is_empty());
+    assert_eq!(row["grants"].arr().len(), 4);
+    let timings_ok = policy["leaves"]
+        .arr()
+        .iter()
+        .chain(row["grants"].arr())
+        .all(|r| r.obj()["within_budget"].as_bool());
+    assert_eq!(row["cpu_and_wall_passed"].as_bool(), timings_ok);
+
+    assert_eq!(report["temporary_io"].arr().len(), 1);
+    let proxy = report["temporary_io"].arr()[row["disk_index"].as_u64() as usize].obj();
+    let peak = report["process_peak_rss_bytes"].as_u64();
+    let before_io = report["process_peak_before_io_bytes"].as_u64();
+    assert!((1..=peak).contains(&before_io));
+    assert!((before_io..=peak).contains(&proxy["read"].obj()["process_peak_rss_bytes"].as_u64()));
+    let limit = report["limits"].obj()["process_rss_bytes"].as_u64();
+    assert_eq!(
+        report["resource_gate_passed"].as_bool(),
+        timings_ok && peak <= limit
+    );
+}
+
 #[cfg(feature = "compression-trial")]
 #[test]
 fn compression_replays_personal_web_and_charges_the_selected_objects() {

@@ -237,6 +237,9 @@ disk before sharing its storage classification. Scope the traffic meter
 to the initiating future, including concurrent pulls. The [collector](../../src/filesystem/corpus/dpc/evidence.rs)
 uses FSX-18 slot checks, not its layout verdicts. Keep [local counters](../../src/filesystem/corpus/dpc/local.rs)
 out of [paired observations](../../src/filesystem/corpus/dpc/report.rs).
+Resolve `--arm` against the same matrix, one local process per ID.
+`measure_arm` drops the inputs and archive before the disk proxy allocates
+its buffers. Keep both phases under the same process memory limit.
 
 The [history case](../../src/filesystem/corpus/history.rs) derives required
 pairs from the workload, not successful builds. Give the fresh writer only
