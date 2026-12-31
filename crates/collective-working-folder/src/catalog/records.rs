@@ -73,11 +73,10 @@ impl Scope {
     // Unlike a live descriptor, device and inode alone cannot rule out
     // reuse after exit. Don't substitute a mutable directory mtime.
     fn created(root: &Directory) -> Result<u128, Error> {
-        let created = root
-            .file
-            .metadata()
-            .and_then(|meta| meta.created())
-            .map_err(inaccessible(&root.path))?;
+        let created = root.file.metadata().and_then(|meta| meta.created());
+        #[cfg(test)]
+        let created = super::tests::observed_creation(created);
+        let created = created.map_err(inaccessible(&root.path))?;
         created
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
@@ -86,7 +85,10 @@ impl Scope {
 
     pub fn reopen(&self) -> Result<Directory, Error> {
         let root = Directory::open(&self.path)?;
-        if root.id != self.id || Self::created(&root)? != self.created {
+        let id = root.id;
+        #[cfg(test)]
+        let id = super::tests::observed_identity(id);
+        if id != self.id || Self::created(&root)? != self.created {
             return Err(Error::Changed(self.path.clone()));
         }
         Ok(root)

@@ -15,6 +15,33 @@ as well. `Catalog::register` needs a clean batch and an OS-seeded random
 stream. It flushes one binding. `Catalog::open` never registers or repairs
 anything. Do not use a session directory or a marker in the working tree.
 
+## Reconnect a working folder
+
+**One unavailable folder blocks the whole account's catalog**, including
+opening another folder, preparing a save or registering a new one. The
+catalog checks all the locations before deciding which folder you are in.
+An empty mount point is not evidence that you deleted your files.
+
+1. Stop on `Changed` or `Inaccessible`. Keep the working files, protected
+   account store and its key. Don't create a directory at the missing
+   path, copy files over it, substitute a link or edit the registration.
+2. Check the volume and mount point in Disk Utility on macOS or with
+   `findmnt --target` on Linux. Reconnect and unlock the **original**
+   volume at the same location. Check that the original directory is
+   back at its exact path and you can read and enter it.
+3. Open the catalog again. Check the reported root, exclusions and last
+   saved edition before a fresh review. If another root is unavailable,
+   reconnect it too. Never resume a failed review as a list of removals.
+
+Even the right disk may get a different device number. If the identity
+still differs or the filesystem can't report directory creation time,
+try the original mount configuration and filesystem driver. If that
+fails, preserve the files and account for recovery. There is no override.
+For a **new** folder, choose a local volume that reports stable identity
+before registering. A copy cannot recover an existing history. See the
+[compatibility matrix and proposed recovery policy](../internal/identity.md).
+The preview CLI does not open this catalog or offer a rebind command.
+
 ## Prepare one save
 
 1. Use `Catalog::history` for the captured caller. `History::edition`

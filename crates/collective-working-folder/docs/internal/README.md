@@ -8,7 +8,8 @@ component before descent. Files in the tree never configure the registry.
 - [Records](../../src/catalog/records.rs): Bind an opaque folder key to
   an absolute path, device, inode, creation time and exact exclusions.
   Refuse persistence without a creation time: a live descriptor cannot
-  prevent inode reuse after exit. The account store seals and blinds
+  prevent inode reuse after exit. See the [remount checks and proposed
+  rebinding policy](./identity.md). The account store seals and blinds
   both keys and values. Use its lock, never a second lock or a sidecar.
 - [Catalog](../../src/catalog.rs): Check the binding revision, saved
   base and [pending tip](../../../collective-storage/src/pending.rs)
