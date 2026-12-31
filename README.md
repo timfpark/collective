@@ -209,7 +209,15 @@ versions, and Rust toolchain as the
 On macOS, install the Xcode command line tools for the in-process Swift
 bridge. Ordinary builds and tests need no signing identity.
 
-[GitHub Actions](./.github/workflows/ci.yml) runs the same command in the
+Run [`./tools/check-doc-indexes`](./tools/check-doc-indexes) from the
+repository root to check the [ADR index](./docs/adrs/README.md#records)
+and [experiment reports](./scorecard/records/README.md#add-a-result)
+offline, without building or running experiments. It checks ADR filenames
+and subsystems, follows amendment links in `Status` both ways, and pairs
+`**Follow-up:**` with `**Earlier result:**`. Ordinary citations do not
+declare a follow-up.
+
+[GitHub Actions](./.github/workflows/ci.yml) runs `./tools/check` in the
 dev container on pull requests, pushes to `main` and tags. Pushing to a
 PR branch triggers one check, not a second push build. CI can reuse
 [compiled dependencies](./docs/check-timing.md#read-a-ci-check) from `main`.

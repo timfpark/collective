@@ -51,6 +51,7 @@ require_tool cargo clippy --version
 mark "end 0"
 
 phase lint.links ./tools/check-markdown-links
+phase lint.indexes ./tools/check-doc-indexes
 
 if [ -d tools/tests ]; then
     phase test.node node --test tools/tests/*.test.js

@@ -5,8 +5,8 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const {
+  decodedRelativeLinkPath,
   extractMarkdownLinks,
-  extractRelativePath,
   maskIgnoredMarkdown,
 } = require("./check-markdown-links");
 
@@ -1361,23 +1361,6 @@ function parseCrateReadmeMetadata(readmeText) {
   }
 
   return { kinds, runtimes };
-}
-
-function decodedRelativeLinkPath(target) {
-  const pathPart = extractRelativePath(target);
-  if (pathPart === null) {
-    return null;
-  }
-  let decoded;
-  try {
-    decoded = decodeURIComponent(pathPart);
-  } catch (err) {
-    if (!(err instanceof URIError)) {
-      throw err;
-    }
-    decoded = pathPart;
-  }
-  return path.isAbsolute(decoded) ? null : decoded;
 }
 
 function markdownLinksByPath(baseDir, text) {

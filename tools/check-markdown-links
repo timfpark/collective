@@ -1360,11 +1360,12 @@ function extractMarkdownLinks(source) {
 
     if (ch === "]") {
       if (bracketStack.length > 0) {
-        bracketStack.pop();
+        const open = bracketStack.pop();
         if (masked[i + 1] === "(") {
           const parsed = parseInlineDestination(masked, i + 2);
           if (parsed) {
             links.push({
+              label: masked.slice(open + 1, i),
               target: parsed.destination,
               rawTarget: parsed.rawDestination,
               line: offsetToLine(lineStarts, parsed.destOffset),
@@ -1409,6 +1410,23 @@ function extractRelativePath(target) {
     return null;
   }
   return pathPart;
+}
+
+function decodedRelativeLinkPath(target) {
+  const pathPart = extractRelativePath(target);
+  if (pathPart === null) {
+    return null;
+  }
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathPart);
+  } catch (err) {
+    if (!(err instanceof URIError)) {
+      throw err;
+    }
+    decoded = pathPart;
+  }
+  return path.isAbsolute(decoded) ? null : decoded;
 }
 
 function isWithinRoot(rootReal, targetPath) {
@@ -1521,6 +1539,7 @@ function main() {
 
 module.exports = {
   checkMarkdownLinks,
+  decodedRelativeLinkPath,
   extractMarkdownLinks,
   extractRelativePath,
   findMarkdownFiles,
