@@ -50,6 +50,7 @@ calcifer-macos-acl = { version = "0.1", default-features = false }
 cbc = { version = "0.2", default-features = false, features = ["block-padding", "zeroize"] }
 chacha20 = { version = "=0.10.2", default-features = false, features = ["rng", "zeroize"] }
 crypto-bigint = { version = "0.7", default-features = false, features = ["zeroize"] }
+curve25519-dalek = { version = "=5.1.1", default-features = false }
 flacenc = { version = "=0.5.1", default-features = false }
 futures-core = { version = "0.3", default-features = false }
 futures-io = { version = "0.3", default-features = false, features = ["std"] }
