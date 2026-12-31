@@ -223,6 +223,15 @@ are experimental evidence for topics 026 and 023. They do not change the
 ledger, select a durable layout or authorize shard replication. The
 ordinary scorecard checks only the existing whole-DAG workloads.
 
+### FSX-18: adaptive public filesystem
+
+The [protected evaluation](./fsx-18/README.md) found that switching both
+directories and file manifests at the flat limits met the capacity and
+serial request gates. Parallel reads shortened a large listing; batching
+cut calls, not dependent rounds. Whole-file reads still traded throughput
+for smaller edits. This is experimental evidence, not a milestone, a
+durable format decision or permission to enable sharding.
+
 ### ADR 0030: provisional macOS/APFS storage trial
 
 The [macOS/APFS companion report](./adr-0030-storage-trial-macos.json)
