@@ -2,7 +2,7 @@
 title: User walkthrough and Day-1 / Day-2 workflows
 description: Commands, shareable artifacts, file-access tiers, and Stage 4 walkthrough contracts from install to verified reading, donating space, offline edits, and access revocation.
 author: Collective contributors
-ms.date: 2026-12-30
+ms.date: 2026-12-31
 ms.topic: reference
 keywords:
   - adr
@@ -153,7 +153,8 @@ Status: Accepted; amended 2026-12-23 by
 [ADR 0013](./0013-commit-history-edition-chaining-and-mutable-heads.md);
 amended 2026-12-26 by [ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
 amended 2026-12-27 by [ADR 0023](./0023-working-folders-and-local-editions.md);
-amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md)
+amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
+amended 2026-12-31 by [ADR 0042](./0042-read-only-snapshot-mounts.md)
 
 *ADR 0019 supersedes the managed host default, automatic donation of spare
 capacity and examples mixing verification messages with file output.
@@ -168,6 +169,15 @@ The folder is the draft. Saving locally and publishing remain separate.*
 *ADR 0035 replaces the public `publish <alias>` walkthrough and its
 output. Review a saved edition against the last public release. Report
 signing, announcement, sharing and confirmed copies separately.*
+
+*ADR 0042 replaces the mounted walkthrough and its step count for read-only
+mounts. Attach selected readers explicitly to one read-only view with
+bounded on-demand fetching on cache misses, verified-on-ingress OS
+caching, bounded read-ahead, read-only `mmap`, explicit FUSE
+invalidation and an `--offline` opt-in. No mount on join, writable
+overlay or automatic browser fallback. Count setup and confirmation. The
+`#519` / `#527` first trial evaluates Linux FUSE first using synthetic
+in-memory fixtures before shipping.*
 
 ## Problem and constraints
 

@@ -39,9 +39,9 @@ network access. Reject private and Tor-only inputs before dialing. Only an
 explicitly confirmed share can open a peer listener.
 
 Status: Accepted; amended 2026-12-31 by
-[ADR 0042](./0042-direct-loopback-sessions.md)
+[ADR 0043](./0043-direct-loopback-sessions.md)
 
-*Only for the single-object loopback step in ADR 0042, keep the serving
+*Only for the single-object loopback step in ADR 0043, keep the serving
 key, revision counter and verified history in memory for one run. Start
 over with a fresh key, introduction and consent. The protected-state
 requirements below still apply to any identity intended to return.*
