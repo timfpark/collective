@@ -8,8 +8,15 @@
   [Telemetry](../../src/telemetry.rs) defines resource charges and limits.
 - [Supervisor](../../src/trial/mod.rs) owns disposable directories and
   signal cleanup. Only the measurement worker reads the temporary item
-  from an anonymous pipe. [Cold probes](../../src/trial/cache.rs) use a
-  sibling directory, not the measured objects. Never bypass mount checks.
+  from an anonymous pipe. On macOS, release all root handles across
+  eviction. Match the reopened root to the trusted device and inode and
+  re-anchor it before probing. Never bypass mount checks or remove a
+  replacement directory.
+- [Cold probes](../../src/trial/cache.rs) use one entry in a sibling
+  directory, never the measured tree. Bracket only `symlink_metadata`
+  and `read_exact`, separately. Keep re-anchoring, opening and logging
+  outside both intervals. Use native read bytes on macOS and `ru_inblock`
+  on Linux. See the [hardware checks](../external/README.md#repeat-the-six-macosapfs-checks-for-442).
 - [Disk engines](../../src/engine/disk/mod.rs) share staging and accounting.
   [Database barriers](../../src/engine/disk/database.rs) check SQLite
   pragmas or open redb in its v3 format and observe both immediate syncs.

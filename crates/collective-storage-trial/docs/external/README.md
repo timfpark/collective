@@ -76,7 +76,8 @@ in the seed's scheduled order. Use a positive public machine number, case
 under the system temporary directory, one per arm. Use a local ext4
 volume on Linux or APFS on macOS. Neither a store path nor a key is an
 input. The supervisor removes both arms on exit, error or handled signal.
-Forced termination or power loss can prevent cleanup.
+It refuses to remove a replacement directory. Forced termination or power
+loss can prevent cleanup.
 
 - `warm` replays the starting state, then reads it once outside the timer
   in the measurement process. An empty import has nothing to prime.
@@ -86,11 +87,11 @@ Forced termination or power loss can prevent cleanup.
   The harness does not elevate privileges. A custom hook can replace the
   preset: use a public executable name on `PATH`, not a path, shell
   expression, argument list or secret. Its name goes in the report.
-- Cold runs close the prepared store, sync, evict, then require separate
-  block reads for a hot directory lookup and file on the same volume,
-  followed by a cached repeat. Only then can a fresh worker measure.
-  A successful helper alone is insufficient. Missing permissions, a
-  failed command or inconclusive counters fail the run.
+- Cold runs close the prepared store and check a separate directory on
+  the same volume. A cached lookup and read must both require physical
+  reads after eviction, then both be cached again. Only then can a fresh
+  worker measure. Linux uses `ru_inblock` (input blocks) for this check.
+  A successful helper alone is insufficient.
 
 The command emits a companion report and exits nonzero on a failed arm.
 Keep failures. One block cannot select a winner. Use the `evidence`
@@ -99,6 +100,50 @@ safety assessments only when available. The exact public arguments follow
 the executable name, without a local build path. OS versions are kernel
 releases; `ssd_bytes` is the test volume's capacity, not a determination
 of drive type. Confirm the reference hardware independently.
+
+### Repeat the six macOS/APFS checks for #442
+
+**Human run only, never in CI.** Use a dedicated macOS machine with a
+local APFS temporary volume. Review the release build before running it
+as administrator: `/usr/sbin/purge` affects the whole machine. From the
+workspace root, run each seed-1 block once, retaining failures:
+
+```sh
+cargo build --release --locked -p collective-storage-trial &&
+out=$(mktemp -d "$TMPDIR/collective-442.XXXXXX") &&
+for dataset in blog small media; do
+  for phase in read edit; do
+    base="$out/$dataset-$phase"
+    rc=0
+    sudo target/release/collective-storage-trial run 1 "$dataset" 1 "$phase" \
+      cold --cold-cache-cmd macos-purge >"$base.json" 2>"$base.trace" || rc=$?
+    printf '%s %s: exit %d\n' "$dataset" "$phase" "$rc"
+  done
+done
+```
+
+For each candidate and arm (`protected=true` or `false`), read the
+`cold-cache` lines in the stderr trace. Compare the **changes** in
+`ri_diskio_bytesread` (process disk bytes read) for `directory` (one name
+lookup) and `data` (a separate byte-checked 128 KiB read). `ru_inblock`
+is for comparison only on macOS.
+
+| Step | Required evidence |
+| --- | --- |
+| `hot_precheck` | `Count(0)` for both |
+| Sync and eviction | `sync=returned eviction=Ok(true)` |
+| `post_eviction` | A positive `Count` for each, independently |
+| `hot_repeat` | `Count(0)` for both |
+
+`Unavailable`, `Decreased` or `NotAttempted` cannot establish a hit or
+miss. A failed step stops that arm. Report the build, OS, case, phase,
+exit status, candidate, arm and failing step with the sanitized trace
+and stdout report in [#442](https://github.com/timfpark/collective/issues/442).
+If either miss is absent, **keep the result unverified**. Do not retry
+until it passes or count file reads as directory evidence. If the lookup
+stays cached, use the trace to evaluate a bounded multi-entry probe as
+separate work. These hardware checks remain mandatory; synthetic tests
+do not establish a cold cache.
 
 ## Measurements and verdicts
 
