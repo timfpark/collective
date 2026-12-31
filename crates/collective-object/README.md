@@ -9,7 +9,9 @@
 under `FormatPolicy::DurableOnly`. This freezes the core formats, not
 a filesystem layout or a save command. `AllowDraft` keeps the simulation
 and preview separate. Access envelopes, policies, signed heads, shard
-manifests and recovery codecs remain drafts. The library uses `core`
+manifests and recovery codecs remain drafts in the library. Only tests
+use the [public collection candidate](../../spec/formats/candidate-public-collection-v1.md).
+The library uses `core`
 and `alloc` without I/O or an async runtime.
 
 [Blind hosts](../../docs/adrs/0003-storage-objects-and-application-entities.md)

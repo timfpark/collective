@@ -1,5 +1,13 @@
 # Running the parity checks
 
+## Public collection candidate
+
+Run the [two offline targets](../../../../spec/README.md#check-the-public-collection-candidate)
+to compare exact policy, signature and head bytes and check public
+updates. The [synthetic examples](../../../../spec/vectors/candidate-public-collection-v1/README.md)
+use no live account, peer, clock or user keys. They do not authorize
+durable use or qualify the candidate independently.
+
 ## Protected storage and crash recovery
 
 Run `cargo test --locked -p collective-parity --test storage_parity` for
