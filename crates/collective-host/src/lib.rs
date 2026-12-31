@@ -64,9 +64,9 @@
 //!   ([`Host::admit_shard`], [`Host::repair_shard`], [`Host::release_shard`],
 //!   [`Host::is_shard_quarantined`], [`Host::is_shard_durably_retained`],
 //!   [`ShardFetchSource`], [`CacheReservationGuard`]).
-//! - [`wire`]: canonical Stage 1/2 peer wire codecs for `GetObject(Cid)`
+//! - [`wire`]: explicitly selected public or draft framing for `GetObject(Cid)`
 //!   (data plane; responses carry raw unverified object bytes directly without
-//!   redundant outer framing) and distinct Stage 2 control-plane operations
+//!   redundant outer framing) and distinct draft-only control-plane operations
 //!   (`HasObject(Cid)`, `ListRoots()`, `AnnounceRoot(Cid)`) for ADR 0008
 //!   `control_traffic_fraction` accounting.
 //! - [`peer`]: typed outbound [`PeerClient`] enforcing `CallOptions` and
@@ -232,8 +232,8 @@ pub use wire::{
     MAX_GET_OBJECT_REQUEST_BYTES, MAX_HAS_OBJECT_REQUEST_BYTES, MAX_LIST_ROOTS_ENTRIES,
     MAX_LIST_ROOTS_RESPONSE_BYTES, MIN_ANNOUNCE_ROOT_REQUEST_BYTES, MIN_GET_OBJECT_REQUEST_BYTES,
     MIN_HAS_OBJECT_REQUEST_BYTES, MIN_LIST_ROOTS_RESPONSE_BYTES, OP_ANNOUNCE_ROOT, OP_GET_OBJECT,
-    OP_HAS_OBJECT, OP_LIST_ROOTS, PEER_WIRE_VERSION_DRAFT_V1, PeerWireError,
-    decode_announce_root_request, decode_announce_root_request_with_policy,
+    OP_HAS_OBJECT, OP_LIST_ROOTS, PEER_WIRE_VERSION_DRAFT_V1, PEER_WIRE_VERSION_PUBLIC_V1,
+    PeerWireError, decode_announce_root_request, decode_announce_root_request_with_policy,
     decode_announce_root_response, decode_announce_root_response_with_policy,
     decode_get_object_request, decode_get_object_request_with_policy, decode_has_object_request,
     decode_has_object_request_with_policy, decode_has_object_response,

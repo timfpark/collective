@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use collective_host::{GetObjectRequest, OP_GET_OBJECT};
+use collective_host::{GetObjectRequest, OP_GET_OBJECT, encode_get_object_request_with_policy};
 use collective_object::{Cid, FormatPolicy, verify_and_decode_envelope};
 use collective_runtime::{BoxFuture, Clock};
 use collective_sim::{HostConfig, HostContext, Simulator};
@@ -20,7 +20,10 @@ use crate::filesystem::ReadLog;
 use crate::read_sim::Links;
 use crate::suite::DEFAULT_PR_SMOKE_SEEDS;
 
-struct Provider(Objects);
+struct Provider {
+    objects: Objects,
+    policy: FormatPolicy,
+}
 
 impl PeerHandler for Provider {
     fn handle_request<'a>(
@@ -33,8 +36,9 @@ impl PeerHandler for Provider {
             if op != OP_GET_OBJECT {
                 return Err(TransportError::Rejected);
             }
-            let get = GetObjectRequest::decode(&payload).map_err(|_| TransportError::Rejected)?;
-            self.0
+            let get = GetObjectRequest::decode_with_policy(&payload, self.policy)
+                .map_err(|_| TransportError::Rejected)?;
+            self.objects
                 .get(get.cid())
                 .cloned()
                 .map(Bytes::from_owner)
@@ -71,11 +75,15 @@ impl Cache {
         if self.held.len() >= READER_BUDGET as usize / BOUNDS.max_raw_object_bytes {
             return Err("content cache exceeds object budget".into());
         }
-        let request = GetObjectRequest::new(cid.clone()).encode();
+        let request = encode_get_object_request_with_policy(
+            &GetObjectRequest::new(cid.clone()),
+            self.policy,
+        )?;
+        let opts = CallOptions::default().with_idempotent(true);
         let raw = self
             .ctx
             .transport()
-            .request(&self.source, OP_GET_OBJECT, request, CallOptions::default())
+            .request(&self.source, OP_GET_OBJECT, request, opts)
             .await?;
         let envelope = verify_and_decode_envelope(cid, &raw, &BOUNDS, self.policy)?;
         self.held.insert(cid.clone(), Arc::from(raw.as_ref()));
@@ -179,16 +187,20 @@ pub(super) fn run(
     trial: Arc<Trial>,
 ) -> Result<Json, Error> {
     let source = sim.add_host(config.clone())?;
-    let log = Arc::new(ReadLog::new(source.host_id()));
+    let policy = trial.arm.policy();
+    let log = Arc::new(ReadLog::with_policy(source.host_id(), policy));
     sim.add_fault_hook(log.clone());
-    if !source.register_handler(Arc::new(Provider(trial.objects.clone()))) {
+    if !source.register_handler(Arc::new(Provider {
+        objects: trial.objects.clone(),
+        policy,
+    })) {
         return Err("cannot register content provider".into());
     }
     let mut new_cache = || -> Result<_, Error> {
         Ok(Cache {
             ctx: sim.add_host(config.clone())?,
             source: source.peer_id().clone(),
-            policy: trial.arm.policy(),
+            policy,
             held: Objects::new(),
             lookups: Vec::new(),
         })

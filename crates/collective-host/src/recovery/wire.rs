@@ -9,10 +9,13 @@ use collective_transport::{Bytes, OperationId, PeerContext, TransportError};
 use super::{FRAGMENTS, RECORDS, RecoveryFailure};
 use crate::peer::map_local_store_read_error;
 use crate::shard_wire::handler::is_shard_quarantined_in_store;
+use crate::wire::{
+    check_wire_version_for_encode, decode_single_cid_frame, encode_single_cid_frame,
+};
 use crate::{
-    GetManifestPageRequest, GetObjectRequest, GetShardDescriptorRequest, HostPeerHandler,
-    decode_get_object_request_with_policy, encode_get_manifest_page_request_with_policy,
-    encode_get_object_request_with_policy, encode_get_shard_descriptor_request_with_policy,
+    GetManifestPageRequest, GetShardDescriptorRequest, HostPeerHandler,
+    MAX_GET_OBJECT_REQUEST_BYTES, encode_get_manifest_page_request_with_policy,
+    encode_get_shard_descriptor_request_with_policy,
 };
 
 pub const OP_GET_RECOVERY_RECORD: OperationId = OperationId::from_static("v1.recovery.record");
@@ -41,10 +44,8 @@ pub(super) fn request(
             &GetManifestPageRequest::new(cid.clone()),
             policy,
         ),
-        Item::Record | Item::Fragment(_) => encode_get_object_request_with_policy(
-            &GetObjectRequest::new(sources.record_cid.clone()),
-            policy,
-        ),
+        Item::Record | Item::Fragment(_) => check_wire_version_for_encode(policy)
+            .map(|()| encode_single_cid_frame(&sources.record_cid)),
     }
     .map_err(|_| RecoveryFailure::Transport(TransportError::Rejected))?;
     match item {
@@ -71,9 +72,15 @@ pub(crate) fn decode_request(
     } else {
         (None, payload)
     };
-    let request = decode_get_object_request_with_policy(payload, policy)
-        .map_err(|_| TransportError::Rejected)?;
-    Ok((request.into_cid(), index))
+    let cid = decode_single_cid_frame(
+        payload,
+        MAX_GET_OBJECT_REQUEST_BYTES,
+        "empty recovery request",
+        "invalid recovery record CID",
+        policy,
+    )
+    .map_err(|_| TransportError::Rejected)?;
+    Ok((cid, index))
 }
 
 impl<S: LocalStore + 'static> HostPeerHandler<S> {

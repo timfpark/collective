@@ -1,5 +1,5 @@
 //! Canonical peer request/response codecs and operation identifiers for
-//! Stage 1 data and Stage 2 control traffic (ADRs 0004, 0006, 0008, and 0009).
+//! public object reads and draft traffic (ADRs 0004, 0006, 0008, and 0009).
 //!
 //! Every peer request uses an explicit, definite-length canonical byte
 //! encoding — never derived serialization traits. For `GetObject`, the
@@ -11,13 +11,13 @@ use std::sync::Arc;
 
 use collective_object::{
     CID_HEADER_LEN, Cid, FormatPolicy, MAX_DIGEST_LEN, MAX_UVARINT_LEN, MIN_CID_WIRE_LEN,
-    ObjectError, RESERVED_ZERO, canonicalize_links, decode_uvarint, encode_uvarint,
-    uvarint_encoded_len, validate_canonical_links,
+    ObjectError, RESERVED_MAX, RESERVED_ZERO, canonicalize_links, decode_uvarint, encode_uvarint,
+    is_draft_id, uvarint_encoded_len, validate_canonical_links,
 };
 use collective_transport::{Bytes, OperationId};
 
-/// Canonical [`OperationId`] for Stage 1 single-object retrieval
-/// (`GetObject(Cid)`).
+/// Single-object retrieval (`GetObject(Cid)`). The request's wire version
+/// distinguishes public reads from the draft protocol.
 ///
 /// Object payload transfer operation (data plane); excluded from ADR 0008
 /// `control_traffic_fraction`.
@@ -67,6 +67,10 @@ pub fn is_payload_operation(op: &OperationId) -> bool {
         || op == &crate::recovery::OP_GET_RECOVERY_FRAGMENT
         || crate::shard_wire::is_shard_payload_operation(op)
 }
+
+/// `public-object-read-v1` framing, only for [`OP_GET_OBJECT`] under
+/// [`FormatPolicy::DurableOnly`]. Independent of all stored-format versions.
+pub const PEER_WIRE_VERSION_PUBLIC_V1: u8 = 0x01;
 
 /// Unstable Stage 1/2 draft peer wire framing version (`0x80..=0xFE` draft
 /// namespace per ADR 0009; rejected under [`FormatPolicy::DurableOnly`]).
@@ -142,10 +146,10 @@ pub enum PeerWireError {
         /// Raw version byte observed on the wire.
         version: u8,
     },
-    /// Wire framing uses an unstable draft version rejected under
+    /// Wire framing or a CID uses a draft identifier rejected under
     /// [`FormatPolicy::DurableOnly`].
     DraftNotAllowed {
-        /// Raw draft version byte.
+        /// Raw draft identifier byte.
         version: u8,
     },
     /// Request bytes violated canonical framing rules (empty, truncated,
@@ -171,7 +175,7 @@ impl fmt::Display for PeerWireError {
             Self::DraftNotAllowed { version } => {
                 write!(
                     f,
-                    "draft peer wire version 0x{version:02x} rejected under durable format policy"
+                    "draft identifier 0x{version:02x} rejected under durable format policy"
                 )
             }
             Self::MalformedEncoding { detail } => {
@@ -183,14 +187,14 @@ impl fmt::Display for PeerWireError {
 
 impl std::error::Error for PeerWireError {}
 
-/// Canonical Stage 1 `GetObject(Cid)` peer wire request (ADR 0006).
+/// Canonical `GetObject(Cid)` peer wire request (ADR 0006).
 ///
 /// Carries only a bare [`Cid`] — never decryption keys or `ObjectRef`
 /// capabilities (ADR 0010).
 ///
 /// Wire layout (`5..=259` bytes):
 /// ```text
-/// get_object_request := wire_version (u8 = 0x81) || cid (cid_bytes)
+/// get_object_request := wire_version (u8: public 0x01, draft 0x81) || cid (cid_bytes)
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct GetObjectRequest {
@@ -248,32 +252,60 @@ impl GetObjectRequest {
 /// `[PEER_WIRE_VERSION_DRAFT_V1] || cid_bytes`.
 #[must_use]
 pub fn encode_get_object_request(request: &GetObjectRequest) -> Bytes {
-    let cid_bytes = request.cid.as_canonical_bytes();
-    let mut buf = Vec::with_capacity(1 + cid_bytes.len());
-    buf.push(PEER_WIRE_VERSION_DRAFT_V1);
-    buf.extend_from_slice(cid_bytes);
-    Bytes::from(buf)
+    encode_single_cid_frame(request.cid())
 }
 
-/// Encode a [`GetObjectRequest`] under an explicit [`FormatPolicy`].
+/// Select exactly one wire version. Framing a CID does not imply the local
+/// client can verify its digest.
 ///
 /// # Errors
 ///
-/// Returns [`PeerWireError::DraftNotAllowed`] when `policy` is
-/// [`FormatPolicy::DurableOnly`].
+/// Returns [`PeerWireError`] if the CID mixes profiles.
 pub fn encode_get_object_request_with_policy(
     request: &GetObjectRequest,
     policy: FormatPolicy,
 ) -> Result<Bytes, PeerWireError> {
-    if !policy.allows_draft() {
-        return Err(PeerWireError::DraftNotAllowed {
-            version: PEER_WIRE_VERSION_DRAFT_V1,
-        });
+    match policy {
+        FormatPolicy::DurableOnly => {
+            request
+                .cid
+                .validate_public_reference()
+                .map_err(get_object_cid_error)?;
+            Ok(encode_cid_frame(PEER_WIRE_VERSION_PUBLIC_V1, request.cid()))
+        }
+        FormatPolicy::AllowDraft => {
+            check_draft_object_cid(request.cid())?;
+            Ok(encode_get_object_request(request))
+        }
     }
-    Ok(encode_get_object_request(request))
 }
 
-/// Decode and validate a canonical Stage 1 [`GetObjectRequest`] under
+fn check_draft_object_cid(cid: &Cid) -> Result<(), PeerWireError> {
+    if !cid.version().is_draft() || !cid.hash_algorithm().is_draft() {
+        return Err(PeerWireError::MalformedEncoding {
+            detail: "non-draft CID in draft GetObject request",
+        });
+    }
+    Ok(())
+}
+
+fn get_object_cid_error(error: ObjectError) -> PeerWireError {
+    match error {
+        ObjectError::MalformedEncoding { detail } => PeerWireError::MalformedEncoding { detail },
+        ObjectError::DraftNotAllowed { id } => PeerWireError::DraftNotAllowed { version: id },
+        ObjectError::UnsupportedCidVersion { version } => PeerWireError::DraftNotAllowed {
+            version: version.as_u8(),
+        },
+        ObjectError::UnsupportedHashAlgorithm { algorithm } => PeerWireError::DraftNotAllowed {
+            version: algorithm.as_u8(),
+        },
+        _ => PeerWireError::MalformedEncoding {
+            detail: "invalid CID encoding in GetObject request",
+        },
+    }
+}
+
+/// Decode and validate a canonical [`GetObjectRequest`] under
 /// [`FormatPolicy::AllowDraft`].
 ///
 /// # Errors
@@ -284,7 +316,7 @@ pub fn decode_get_object_request(bytes: &[u8]) -> Result<GetObjectRequest, PeerW
     decode_get_object_request_with_policy(bytes, FormatPolicy::AllowDraft)
 }
 
-/// Decode and validate a canonical Stage 1 [`GetObjectRequest`] under `policy`.
+/// Decode and validate a canonical [`GetObjectRequest`] under `policy`.
 ///
 /// Syntactically valid self-delimiting [`Cid`] values with unfamiliar hash
 /// algorithms or CID versions are preserved so hosts can respond with
@@ -296,7 +328,7 @@ pub fn decode_get_object_request(bytes: &[u8]) -> Result<GetObjectRequest, PeerW
 /// - [`PeerWireError::TooLarge`] if `bytes.len() > MAX_GET_OBJECT_REQUEST_BYTES`.
 /// - [`PeerWireError::UnsupportedVersion`] or [`PeerWireError::DraftNotAllowed`]
 ///   if the leading wire version byte is unsupported or disallowed by `policy`.
-/// - [`PeerWireError::MalformedEncoding`] on empty input, reserved `0x00`
+/// - [`PeerWireError::MalformedEncoding`] on empty input, reserved `0x00`/`0xff`
 ///   version, invalid/truncated CID encoding, or trailing bytes.
 pub fn decode_get_object_request_with_policy(
     bytes: &[u8],
@@ -314,27 +346,25 @@ pub fn decode_get_object_request_with_policy(
             detail: "GetObject request payload is empty",
         })?;
     match version {
-        RESERVED_ZERO => {
+        RESERVED_ZERO | RESERVED_MAX => {
             return Err(PeerWireError::MalformedEncoding {
-                detail: "peer wire version 0x00 is reserved",
+                detail: "reserved peer wire version",
             });
         }
-        PEER_WIRE_VERSION_DRAFT_V1 => {
-            if !policy.allows_draft() {
-                return Err(PeerWireError::DraftNotAllowed { version });
-            }
+        PEER_WIRE_VERSION_PUBLIC_V1 if policy == FormatPolicy::DurableOnly => {}
+        PEER_WIRE_VERSION_DRAFT_V1 if policy.allows_draft() => {}
+        _ if is_draft_id(version) && !policy.allows_draft() => {
+            return Err(PeerWireError::DraftNotAllowed { version });
         }
         other => {
             return Err(PeerWireError::UnsupportedVersion { version: other });
         }
     }
 
-    let cid = Cid::from_canonical_bytes(rest).map_err(|err| match err {
-        ObjectError::MalformedEncoding { detail } => PeerWireError::MalformedEncoding { detail },
-        _ => PeerWireError::MalformedEncoding {
-            detail: "invalid CID encoding in GetObject request",
-        },
-    })?;
+    let cid = Cid::from_canonical_bytes_with_policy(rest, policy).map_err(get_object_cid_error)?;
+    if policy.allows_draft() {
+        check_draft_object_cid(&cid)?;
+    }
     Ok(GetObjectRequest::new(cid))
 }
 
@@ -395,9 +425,13 @@ pub(crate) fn split_and_validate_wire_version<'a>(
 }
 
 pub(crate) fn encode_single_cid_frame(cid: &Cid) -> Bytes {
+    encode_cid_frame(PEER_WIRE_VERSION_DRAFT_V1, cid)
+}
+
+fn encode_cid_frame(version: u8, cid: &Cid) -> Bytes {
     let cid_bytes = cid.as_canonical_bytes();
     let mut buf = Vec::with_capacity(1 + cid_bytes.len());
-    buf.push(PEER_WIRE_VERSION_DRAFT_V1);
+    buf.push(version);
     buf.extend_from_slice(cid_bytes);
     Bytes::from(buf)
 }

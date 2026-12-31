@@ -41,7 +41,8 @@ injection, reads, writes and durability probes; never retry as a draft.
   lifecycle transitions, partitions, fault rules, and telemetry queries.
 - [`transport`](../../src/network/transport.rs): `SimPeerTransport` binds
   requests and stream opens to one host boot. It races each call against
-  cancellation and its deadline. `send_call` checks both kinds at the same
+  cancellation and its deadline, and holds any `RequestReply` delivery lease
+  across the simulated return leg. `send_call` checks both kinds at the same
   receiving edge. Only unscoped calls carry a source slot.
 - [`scoped`](../../src/network/scoped/mod.rs): Resolve a signed descriptor
   to a boot's listener, never through `peer_to_host`. Draw fresh bindings

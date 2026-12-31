@@ -34,9 +34,12 @@ Stage 2 ("Edits & departures") is active (`active_stage = 2`):
   and `edit_cost` across separate `direct` and `tor` link profiles on PR Smoke
   plus additional separate `dual` coverage on Full ADR and Holdout.
 - **Inactive dimensions (5–8):** `fairness`, `attack_survival`, `privacy`, and
-  `ease_of_use` stay explicitly marked `status: "not_yet_active"` in v1.
+  `ease_of_use` stay explicitly marked `status: "not_yet_active"` in v1 until
+  their separate qualification decisions.
   [ADR 0034](../docs/adrs/0034-qualifying-scorecard-dimensions.md) requires
-  separate review before enforcing any new measure.
+  separate review before enforcing any new measure. The
+  [offline walkthrough count](../scenarios/walkthrough/README.md) checks
+  synthetic actions only. It is neither a human trial nor input to `compare`.
 - **Pre-sharding Edit Cost unit:** `shards_changed_per_edit_p50` and
   `shards_changed_per_edit_p95` use `unit: "objects_pre_sharding"` in both
   baselines and `thresholds.json`. Switching to shard IDs requires a

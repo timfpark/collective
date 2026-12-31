@@ -339,7 +339,7 @@ impl PeerTransport for LoopbackPeerTransport {
             let ctx = PeerContext::new(self.transport_kind, call_cancel.clone())
                 .with_source(self.local_peer.clone());
 
-            let handler_fut = handler.handle_request(&ctx, op, payload);
+            let handler_fut = handler.handle_request_reply(&ctx, op, payload);
             let timed = pin!(timeout(self.clock.as_ref(), opts.timeout, handler_fut));
             let result = match select_biased(call_cancel.cancelled(), timed).await {
                 Either::First(()) => Err(TransportError::Cancelled),
@@ -347,7 +347,8 @@ impl PeerTransport for LoopbackPeerTransport {
                 Either::Second(Err(_timeout_err)) => Err(TransportError::TimedOut),
             };
 
-            let bytes = result?;
+            let reply = result?;
+            let bytes = reply.into_bytes()?;
             let checked = enforce_response_cap(bytes, opts.max_response_bytes)?;
             let _ = cancel_guard.disarm();
             Ok(checked)

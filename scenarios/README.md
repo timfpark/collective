@@ -20,6 +20,9 @@ same order
   scenarios (disjoint seeds `90000..=90019`, never run during routine
   development, `collective-sim-cli smoke`, `collective-sim-cli full`, or
   default `cargo test`).
+- [`walkthrough/`](./walkthrough/README.md) — versioned CLI tasks and
+  synthetic action traces. The offline counter is separate from the
+  simulator and all three suites.
 
 ## Status
 

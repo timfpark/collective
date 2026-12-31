@@ -17,7 +17,7 @@ use collective_transport::{Bytes, CallOptions, PeerId, PeerTransport, TransportE
 
 use crate::shard::ShardFetchPipeline;
 use crate::shard::error::ShardFetchError;
-use crate::wire::{GetObjectRequest, OP_GET_OBJECT, encode_get_object_request_with_policy};
+use crate::wire::{OP_GET_OBJECT, check_wire_version_for_encode, encode_single_cid_frame};
 
 /// Request metadata passed to [`ShardFetchSource`] methods.
 ///
@@ -346,11 +346,9 @@ impl ShardFetchSource for PeerObjectShardFetchSource {
             let Some(peer) = self.select_peer(&request.excluded_peers, request.attempt) else {
                 return Err(ShardFetchError::transport(TransportError::Unreachable));
             };
-            let payload = encode_get_object_request_with_policy(
-                &GetObjectRequest::new(cid.clone()),
-                self.policy,
-            )
-            .map_err(|_| ShardFetchError::from_peer(peer.clone(), TransportError::Rejected))?;
+            check_wire_version_for_encode(self.policy)
+                .map_err(|_| ShardFetchError::from_peer(peer.clone(), TransportError::Rejected))?;
+            let payload = encode_single_cid_frame(cid);
             let call_opts = CallOptions::new(self.request_timeout, request.max_item_bytes)
                 .with_idempotent(true)
                 .with_cancel(request.cancel);

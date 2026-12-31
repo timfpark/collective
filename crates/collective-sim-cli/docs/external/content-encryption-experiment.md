@@ -171,9 +171,11 @@ Five broadband seeds (`1000..=1004`) per profile, each replayed from
 scratch. Profile SHA-256 prefixes: direct `f2574ac3d27e`, simulated Tor
 `b8a3115014ba`. One provider, separate cold clients and a helper. Use
 the simulator's 36-byte `GetObject` request and exact raw response, not
-HTTP or a live service. The helper follows verified links, not file
-references. Every operation checks the requested CID set. An integrity,
-content, path or replay disagreement stops the run.
+HTTP or a live service. The public control uses
+[public read v1](../../../../spec/formats/public-object-read-v1.md);
+the private experiments use draft frames. The helper follows verified
+links, not file references. Every operation checks the requested CID set.
+An integrity, content, path or replay disagreement stops the run.
 
 Wire bytes include both directions once. Cold whole-file reads need
 five requests; the 64-byte range `[32, 96)` skips only the tail.

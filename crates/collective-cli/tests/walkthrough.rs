@@ -10,6 +10,8 @@ mod lease;
 mod peer;
 #[path = "support/profile.rs"]
 mod profile;
+#[path = "walkthrough/task/mod.rs"]
+mod task;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -28,10 +30,9 @@ use collective_fs::draft::file::MAX_DATA_BYTES;
 use collective_fs::draft::snapshot::{SnapshotEntry, SnapshotLimits, build_snapshot};
 use collective_object::{Cid, FormatPolicy, ObjectRef};
 use rustix::process::{Pid, test_kill_process_group};
+use task::{OTHER, PAGE};
 
 const WAIT: Duration = Duration::from_secs(6);
-const PAGE: &[u8] = b"1890\n";
-const OTHER: &[u8] = b"unrelated";
 const CACHE_LIMIT: usize = 16 * 1024 * 1024;
 
 // As in cli.rs, don't let a concurrent fork inherit a writable executable.

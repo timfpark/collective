@@ -66,6 +66,15 @@ pub(crate) struct CollectionService {
     pub(super) share: Option<Arc<Share>>,
 }
 
+#[derive(Clone)]
+pub(crate) enum InboundScope {
+    Collection(CollectionService),
+    PublicObjects {
+        share: Arc<Share>,
+        cancel: CancellationToken,
+    },
+}
+
 impl Host {
     /// Bind both directions to one collection before registering
     /// [`Self::peer_handler`]. Use separate stores, transports and logical
@@ -93,11 +102,12 @@ impl Host {
         };
         host.peer_client.collection = Some(access.clone());
         Ok(Arc::new_cyclic(|weak| {
-            Arc::make_mut(&mut host.peer_handler).collection = Some(CollectionService {
-                host: weak.clone(),
-                access,
-                share: scope.share,
-            });
+            Arc::make_mut(&mut host.peer_handler).scope =
+                Some(InboundScope::Collection(CollectionService {
+                    host: weak.clone(),
+                    access,
+                    share: scope.share,
+                }));
             host
         }))
     }

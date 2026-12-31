@@ -124,6 +124,7 @@ struct Lookup {
 /// Record actual outbound calls independently of the application's lookups.
 struct ReadLog {
     publisher: HostId,
+    policy: FormatPolicy,
     calls: Mutex<Vec<FaultCallContext>>,
     lookups: Mutex<Vec<Lookup>>,
 }
@@ -140,8 +141,13 @@ impl NetworkFaultHook for ReadLog {
 
 impl ReadLog {
     fn new(publisher: HostId) -> Self {
+        Self::with_policy(publisher, DRAFT)
+    }
+
+    fn with_policy(publisher: HostId, policy: FormatPolicy) -> Self {
         Self {
             publisher,
+            policy,
             calls: Mutex::default(),
             lookups: Mutex::default(),
         }
@@ -162,7 +168,7 @@ impl ReadLog {
                 if call.op != OP_GET_OBJECT {
                     return Err(format!("unexpected read operation: {}", call.op).into());
                 }
-                Ok(GetObjectRequest::decode(&call.payload)?.into_cid())
+                Ok(GetObjectRequest::decode_with_policy(&call.payload, self.policy)?.into_cid())
             })
             .collect()
     }

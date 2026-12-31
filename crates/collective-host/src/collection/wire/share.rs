@@ -9,17 +9,15 @@ use std::task::{Context, Poll};
 use collective_object::{Cid, CollectionId, FormatPolicy, ShardId};
 use collective_runtime::{OwnedSemaphorePermit, Semaphore};
 use collective_transport::{
-    BoxChunkStream, Bytes, ChunkStream, ClientRole, DEFAULT_MAX_REQUEST_BYTES, OperationId,
-    PeerContext, PeerId, Permission, SessionAcceptor, SessionValidity, TransportError,
-    VerifiedSession,
+    BoxChunkStream, Bytes, ChunkStream, ClientRole, ContactScope, DEFAULT_MAX_REQUEST_BYTES,
+    OperationId, PeerContext, PeerId, Permission, RequestReply, ServingRole, SessionAcceptor,
+    SessionValidity, TransportError, VerifiedSession,
 };
 
-use super::{
-    CollectionRequest, CollectionScope, CollectionService, is_collection_control_operation,
-};
+use super::{CollectionRequest, CollectionScope, InboundScope, is_collection_control_operation};
 use crate::recovery::{OP_GET_RECOVERY_FRAGMENT, OP_GET_RECOVERY_RECORD};
 use crate::{
-    OP_ANNOUNCE_ROOT, OP_ANNOUNCE_SHARD, OP_GET_MANIFEST_PAGE, OP_GET_OBJECT,
+    Host, OP_ANNOUNCE_ROOT, OP_ANNOUNCE_SHARD, OP_GET_MANIFEST_PAGE, OP_GET_OBJECT,
     OP_GET_SHARD_DESCRIPTOR, OP_GET_SHARD_OBJECTS, OP_HAS_OBJECT, OP_HAS_SHARD, OP_LIST_ROOTS,
     OP_LIST_SHARDS, PeerWireError, decode_announce_root_request_with_policy,
     decode_announce_shard_request_with_policy, decode_get_manifest_page_request_with_policy,
@@ -57,11 +55,58 @@ pub struct ShareLimits {
     pub max_concurrent: usize,
 }
 
-pub(super) struct Share {
+pub(crate) struct Share {
     pub listener: SessionAcceptor,
     limits: ShareLimits,
     slots: Arc<Semaphore>,
     permit: Box<dyn Fn(ShareRequest<'_>) -> Option<Permission> + Send + Sync>,
+}
+
+impl Share {
+    fn new(
+        listener: SessionAcceptor,
+        limits: ShareLimits,
+        permit: impl Fn(ShareRequest<'_>) -> Option<Permission> + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            listener,
+            limits,
+            slots: Arc::new(Semaphore::new(limits.max_concurrent)),
+            permit: Box::new(permit),
+        })
+    }
+}
+
+impl Host {
+    /// Authorize only durable public `GetObject` calls on this host's supplied
+    /// public-direct session acceptor. No socket is opened and no collection
+    /// identity is required. Register [`Self::peer_handler`] after opting in.
+    ///
+    /// `permit` must grant the exact requested CID on every call, including
+    /// reuse. Return `None` to deny before lookup. Withdrawal, grant expiry,
+    /// revocation and host shutdown interrupt pending reads.
+    pub fn with_public_object_share(
+        mut self,
+        listener: SessionAcceptor,
+        limits: ShareLimits,
+        permit: impl Fn(ShareRequest<'_>) -> Option<Permission> + Send + Sync + 'static,
+    ) -> Result<Self, TransportError> {
+        let server = listener.server();
+        if self.config.policy != FormatPolicy::DurableOnly
+            || server.scope != ContactScope::PublicDirect
+            || server.role != ServingRole::Server
+            || server.peer_id != self.config.local_peer_id
+            || self.peer_handler.scope.is_some()
+        {
+            return Err(TransportError::Rejected);
+        }
+        let scope = InboundScope::PublicObjects {
+            share: Share::new(listener, limits, permit),
+            cancel: self.cancellation_token(),
+        };
+        Arc::make_mut(&mut self.peer_handler).scope = Some(scope);
+        Ok(self)
+    }
 }
 
 impl CollectionScope {
@@ -77,12 +122,7 @@ impl CollectionScope {
         if listener.server().scope != self.pool || self.share.is_some() {
             return Err(TransportError::Rejected);
         }
-        self.share = Some(Arc::new(Share {
-            listener,
-            limits,
-            slots: Arc::new(Semaphore::new(limits.max_concurrent)),
-            permit: Box::new(permit),
-        }));
+        self.share = Some(Share::new(listener, limits, permit));
         Ok(self)
     }
 }
@@ -182,7 +222,7 @@ pub(crate) struct CallPermit {
     slot: OwnedSemaphorePermit,
 }
 
-impl CollectionService {
+impl InboundScope {
     pub(crate) fn admit(
         &self,
         ctx: &PeerContext,
@@ -191,7 +231,19 @@ impl CollectionService {
         stream: bool,
         policy: FormatPolicy,
     ) -> Result<CallPermit, TransportError> {
-        let share = self.share.as_ref().ok_or(TransportError::Rejected)?;
+        let (share, cancel, collection) = match self {
+            Self::Collection(service) => (
+                service.share.as_ref().ok_or(TransportError::Rejected)?,
+                &service.access.cancel,
+                Some(&service.access.id),
+            ),
+            Self::PublicObjects { share, cancel } => {
+                if stream || op != &OP_GET_OBJECT {
+                    return Err(TransportError::Rejected);
+                }
+                (share, cancel, None)
+            }
+        };
         let session = ctx.admitted_by(&share.listener)?;
         let validity = session.for_call()?;
         check_operation(session, op)?;
@@ -207,7 +259,7 @@ impl CollectionService {
             return Err(TransportError::Rejected);
         }
         let resource = resource(op, payload, policy)?;
-        if matches!(&resource, ShareResource::Collection(id) if id != &self.access.id) {
+        if matches!(&resource, ShareResource::Collection(id) if Some(id) != collection) {
             return Err(TransportError::Rejected);
         }
         let grant = (share.permit)(ShareRequest {
@@ -218,7 +270,7 @@ impl CollectionService {
         })
         .ok_or(TransportError::Rejected)?;
         let validity = validity
-            .cancelled_by(self.access.cancel.clone())
+            .cancelled_by(cancel.clone())
             .cancelled_by(ctx.cancel().clone())
             .limited_by(grant);
         validity.check()?;
@@ -239,12 +291,15 @@ impl CallPermit {
     pub(crate) async fn request(
         self,
         work: impl Future<Output = Result<Bytes, TransportError>>,
-    ) -> Result<Bytes, TransportError> {
+    ) -> Result<RequestReply, TransportError> {
         let bytes = self.validity.guard(work).await?;
         if bytes.len() > self.limits.max_response_bytes {
             return Err(TransportError::Rejected);
         }
-        Ok(bytes)
+        self.validity.check()?;
+        Ok(RequestReply::new(bytes)
+            .with_validity(self.validity)
+            .with_guard(self.slot))
     }
 
     pub(crate) async fn stream(

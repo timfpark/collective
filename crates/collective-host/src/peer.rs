@@ -13,12 +13,10 @@ use collective_runtime::{BoxFuture, DurationNs, Semaphore};
 use collective_storage::{LocalStore, LocalStoreError};
 use collective_transport::{
     BoxChunkStream, Bytes, CallOptions, DEFAULT_CALL_TIMEOUT, OperationId, PeerContext,
-    PeerHandler, PeerId, PeerTransport, TransportError,
+    PeerHandler, PeerId, PeerTransport, RequestReply, TransportError,
 };
 
-use crate::collection::wire::{
-    CollectionAccess, CollectionService, is_collection_control_operation,
-};
+use crate::collection::wire::{CollectionAccess, InboundScope, is_collection_control_operation};
 use crate::replication::{CompletenessCheckError, HostControlState, evaluate_has_object_durable};
 use crate::shard::state::ShardHostState;
 use crate::shard_replication::ShardControlState;
@@ -68,15 +66,15 @@ pub enum PeerClientError {
     /// version or hash algorithm, so received bytes could not be verified
     /// (ADR 0002, ADR 0003, ADR 0009).
     UnverifiableCid(ObjectError),
-    /// Caller supplied a `CallOptions::max_response_bytes` cap strictly smaller
-    /// than the configured normative [`ObjectBounds::max_raw_object_bytes`].
+    /// A local or per-call response cap is smaller than the operation's
+    /// normative limit.
     ///
     /// Rejected locally before dialing because `GetObject` does not advertise
     /// per-call byte caps to the serving peer; dialing with a sub-normative
     /// transport cap would cause the transport to abort honest spec-valid
     /// objects with [`TransportError::MalformedResponse`] (ADR 0009).
     IncompatibleResponseCap {
-        /// Caller-supplied `CallOptions::max_response_bytes`.
+        /// The tighter of the applicable caller-supplied caps.
         requested: usize,
         /// Normative [`ObjectBounds::max_raw_object_bytes`] required for `GetObject`.
         normative_limit: usize,
@@ -356,6 +354,23 @@ fn check_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), PeerClien
 ///
 /// Living-collection control calls require [`Self::with_collection_scope`]
 /// or a client from [`crate::Host::new_for_collection`].
+///
+/// # Outbound session boundary
+///
+/// `PeerClient` is intentionally generic over `T: PeerTransport` so contract
+/// doubles such as [`collective_transport::LoopbackPeerTransport`] can inject
+/// raw response faults without a handshake. It does **not** authenticate `T`.
+/// For durable public reads ([`FormatPolicy::DurableOnly`]), callers must
+/// construct `PeerClient` or [`crate::Host`] over a verified
+/// [`collective_transport::ContactScope::PublicDirect`]
+/// [`collective_transport::ClientRole::Reader`]
+/// [`collective_transport::RoutedSession`] opened via
+/// [`collective_transport::TransportRouter::open_session`] with no
+/// address-only fallback backend. `RoutedSession` rechecks the verified server
+/// identity, route generation and live validity before writing any request
+/// bytes, rejecting unverified, mismatched, expired or revoked routes without
+/// sending the requested [`Cid`]. Wiring and enforcing real TLS-bound HTTP
+/// public-reader sessions belongs to issue #556.
 #[derive(Clone)]
 pub struct PeerClient<T = Arc<dyn PeerTransport>> {
     pub(crate) transport: T,
@@ -411,7 +426,8 @@ impl<T: PeerTransport> PeerClient<T> {
         self
     }
 
-    /// Override the [`FormatPolicy`] governing CID and wire version support.
+    /// Select the CID and wire profile. [`FormatPolicy::DurableOnly`] enables
+    /// only `GetObject` and never falls back to a draft operation.
     #[must_use]
     pub const fn with_policy(mut self, policy: FormatPolicy) -> Self {
         self.policy = policy;
@@ -456,13 +472,18 @@ impl<T: PeerTransport> PeerClient<T> {
         &self.transport
     }
 
-    /// Build default [`CallOptions`] for `GetObject`: configured
-    /// `default_timeout`, normative `bounds.max_raw_object_bytes`, and
-    /// `idempotent = true`.
+    fn object_response_limit(&self) -> usize {
+        match self.policy {
+            FormatPolicy::DurableOnly => ObjectBounds::PUBLIC_V1.max_raw_object_bytes,
+            FormatPolicy::AllowDraft => self.bounds.max_raw_object_bytes,
+        }
+    }
+
+    /// Build default [`CallOptions`] for `GetObject`: configured timeout,
+    /// the selected profile's raw object limit, and `idempotent = true`.
     #[must_use]
     pub fn default_call_options(&self) -> CallOptions {
-        CallOptions::new(self.default_timeout, self.bounds.max_raw_object_bytes)
-            .with_idempotent(true)
+        CallOptions::new(self.default_timeout, self.object_response_limit()).with_idempotent(true)
     }
 
     /// Fetch, CID-verify, and envelope-validate raw stored object bytes for
@@ -477,8 +498,8 @@ impl<T: PeerTransport> PeerClient<T> {
     ///   `Rejected`, or `MalformedResponse`).
     /// - [`PeerClientError::UnverifiableCid`] if `cid` uses an unsupported or
     ///   policy-disallowed CID version or hash algorithm.
-    /// - [`PeerClientError::IncompatibleResponseCap`] if `opts.max_response_bytes`
-    ///   is strictly below `self.bounds.max_raw_object_bytes`.
+    /// - [`PeerClientError::IncompatibleResponseCap`] if a local cap is
+    ///   below the selected profile's raw object limit.
     /// - [`PeerClientError::UnknownEnvelopeVersion`] if CID-verified bytes
     ///   declare an unfamiliar or policy-disallowed envelope version (no peer
     ///   penalty).
@@ -493,10 +514,15 @@ impl<T: PeerTransport> PeerClient<T> {
     /// Fetch, CID-verify, and envelope-validate raw stored object bytes for
     /// bare `cid` from `peer` using explicit `opts`.
     ///
-    /// Rejects `opts.max_response_bytes < self.bounds.max_raw_object_bytes`
-    /// locally before dialing (ADR 0009: transport caps must never penalize
-    /// honest peers), clamps larger caps to `self.bounds.max_raw_object_bytes`,
-    /// and marks `idempotent = true`.
+    /// Rejects a local or per-call cap below the wire limit before dialing
+    /// (ADR 0009: transport caps must never penalize honest peers), clamps
+    /// larger caps, and marks `idempotent = true`. The public wire limit is
+    /// always [`ObjectBounds::PUBLIC_V1`], not a configurable draft bound.
+    ///
+    /// In [`FormatPolicy::DurableOnly`], `PeerClient` remains transport-generic
+    /// and relies on the caller (and issue #556 for real HTTP + TLS) to supply
+    /// a verified public-direct reader [`collective_transport::RoutedSession`]
+    /// so unverified routes are rejected before sending the CID.
     ///
     /// # Errors
     ///
@@ -515,22 +541,29 @@ impl<T: PeerTransport> PeerClient<T> {
         // does not advertise a per-call cap to the peer, so dialing with a
         // tighter cap would cause the transport to misclassify an honest peer's
         // spec-valid object as MalformedResponse (ADR 0009).
-        if opts.max_response_bytes < self.bounds.max_raw_object_bytes {
+        let normative_max_bytes = self.object_response_limit();
+        let requested = opts
+            .max_response_bytes
+            .min(self.bounds.max_raw_object_bytes);
+        if requested < normative_max_bytes {
             return Err(PeerClientError::IncompatibleResponseCap {
-                requested: opts.max_response_bytes,
-                normative_limit: self.bounds.max_raw_object_bytes,
+                requested,
+                normative_limit: normative_max_bytes,
             });
         }
 
         // Step 1a pre-flight: avoid dialing the network for a CID we cannot
         // verify under the active format policy.
         check_cid_verifiable(cid, self.policy)?;
+        if self.policy == FormatPolicy::DurableOnly && self.collection.is_some() {
+            // Collection sessions are still keyed by a draft CollectionId.
+            return Err(TransportError::Rejected.into());
+        }
 
         let request = GetObjectRequest::new(cid.clone());
         let request_bytes = encode_get_object_request_with_policy(&request, self.policy)
             .map_err(|_| PeerClientError::Transport(TransportError::Rejected))?;
 
-        let normative_max_bytes = self.bounds.max_raw_object_bytes;
         let effective_opts = opts
             .with_max_response_bytes(normative_max_bytes)
             .with_idempotent(true);
@@ -819,10 +852,10 @@ impl<T: PeerTransport> PeerClient<T> {
     }
 }
 
-/// Inbound [`PeerHandler`] serving Stage 1 `GetObject` and Stage 2
-/// control-plane operations (`HasObject`, `ListRoots`, advisory
-/// `AnnounceRoot`) strictly without permitting remote mutation or deletion of
-/// [`LocalStore`] (ADR 0006, ADR 0008).
+/// Inbound [`PeerHandler`] serving `GetObject` and draft-only control-plane
+/// operations strictly without permitting remote mutation or deletion of
+/// [`LocalStore`] (ADR 0006, ADR 0008). Durable service requires
+/// [`crate::Host::with_public_object_share`]; selecting a format is not consent.
 ///
 /// Security invariants:
 /// - Never mutates, deletes, pins, unpins, or flushes [`LocalStore`] on behalf
@@ -849,7 +882,7 @@ impl<T: PeerTransport> PeerClient<T> {
 #[derive(Clone)]
 pub struct HostPeerHandler<S = Arc<dyn LocalStore>> {
     pub(crate) store: Arc<S>,
-    pub(crate) collection: Option<CollectionService>,
+    pub(crate) scope: Option<InboundScope>,
     pub(crate) bounds: ObjectBounds,
     pub(crate) shard_bounds: ShardBounds,
     pub(crate) policy: FormatPolicy,
@@ -880,7 +913,7 @@ impl<S: LocalStore + 'static> HostPeerHandler<S> {
     pub fn new(store: S) -> Self {
         Self {
             store: Arc::new(store),
-            collection: None,
+            scope: None,
             bounds: ObjectBounds::DRAFT_DEFAULT,
             shard_bounds: ShardBounds::DRAFT_DEFAULT,
             policy: FormatPolicy::AllowDraft,
@@ -987,7 +1020,7 @@ impl<S: LocalStore + 'static> HostPeerHandler<S> {
                 return Err(TransportError::Cancelled);
             }
 
-            if let Some(service) = &self.collection
+            if let Some(InboundScope::Collection(service)) = &self.scope
                 && is_collection_control_operation(&op)
             {
                 return service.handle_request(ctx, &op, &payload).await;
@@ -996,6 +1029,10 @@ impl<S: LocalStore + 'static> HostPeerHandler<S> {
             if op == OP_GET_OBJECT {
                 let request = decode_get_object_request_with_policy(&payload, self.policy)
                     .map_err(|_| TransportError::Rejected)?;
+                request
+                    .cid()
+                    .check_verifiable(self.policy)
+                    .map_err(|_| TransportError::NotFound)?;
 
                 let raw_bytes = self
                     .store
@@ -1007,6 +1044,15 @@ impl<S: LocalStore + 'static> HostPeerHandler<S> {
                     return Err(TransportError::Cancelled);
                 }
 
+                if self.policy == FormatPolicy::DurableOnly {
+                    verify_and_decode_envelope(
+                        request.cid(),
+                        &raw_bytes,
+                        &ObjectBounds::PUBLIC_V1,
+                        self.policy,
+                    )
+                    .map_err(|_| TransportError::NotFound)?;
+                }
                 return Ok(encode_get_object_response_from_arc(raw_bytes));
             }
 
@@ -1102,12 +1148,32 @@ impl<S: LocalStore + 'static> PeerHandler for HostPeerHandler<S> {
         op: OperationId,
         payload: Bytes,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
-        if self.collection.is_none() && ctx.session().is_none() {
-            return self.dispatch_request(ctx, op, payload);
+        Box::pin(async move {
+            self.handle_request_reply(ctx, op, payload)
+                .await?
+                .into_bytes()
+        })
+    }
+
+    fn handle_request_reply<'a>(
+        &'a self,
+        ctx: &'a PeerContext,
+        op: OperationId,
+        payload: Bytes,
+    ) -> BoxFuture<'a, Result<RequestReply, TransportError>> {
+        if self.policy.allows_draft() && self.scope.is_none() && ctx.session().is_none() {
+            return Box::pin(async move {
+                self.dispatch_request(ctx, op, payload)
+                    .await
+                    .map(RequestReply::new)
+            });
         }
         Box::pin(async move {
-            let service = self.collection.as_ref().ok_or(TransportError::Rejected)?;
-            let permit = service.admit(ctx, &op, &payload, false, self.policy)?;
+            if ctx.is_cancelled() {
+                return Err(TransportError::Cancelled);
+            }
+            let scope = self.scope.as_ref().ok_or(TransportError::Rejected)?;
+            let permit = scope.admit(ctx, &op, &payload, false, self.policy)?;
             permit
                 .request(self.dispatch_request(ctx, op, payload))
                 .await
@@ -1124,8 +1190,11 @@ impl<S: LocalStore + 'static> PeerHandler for HostPeerHandler<S> {
             if ctx.is_cancelled() {
                 return Err(TransportError::Cancelled);
             }
-            if let Some(service) = &self.collection {
-                let permit = service.admit(ctx, &op, &payload, true, self.policy)?;
+            if !self.policy.allows_draft() {
+                return Err(TransportError::Rejected);
+            }
+            if let Some(scope) = &self.scope {
+                let permit = scope.admit(ctx, &op, &payload, true, self.policy)?;
                 return permit
                     .stream(self.handle_shard_stream(ctx, &op, payload))
                     .await;
