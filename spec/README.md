@@ -42,6 +42,22 @@ bounded read by bare CID. The peer version is not part of the citation.
 Run `cargo test --locked -p collective-host --test host_orchestration public_object_read`
 to exercise them through the host and in-memory transport.
 
+## Check the public collection candidate
+
+Run the two **offline test targets** against the [same synthetic records](./vectors/candidate-public-collection-v1/README.md):
+
+```sh
+cargo test --locked --offline -p collective-object -p collective-parity \
+  --test candidate_public_collection_v1
+```
+
+The [candidate](./formats/candidate-public-collection-v1.md) binds a
+public number and commit to a collection without changing frozen
+citations. The object tests check exact bytes; the parity tests check
+Ed25519 signatures and updates. Neither enables a runtime reader or
+writer. Independent verification and human-reviewed registration are
+still required. The frozen verifier above does not qualify this candidate.
+
 ## Status
 
 [Public object v1](./formats/public-object-v1.md) and

@@ -4,7 +4,10 @@
 the local data root and any locally retained keyed parents. The commit links
 only its data root. `persist_commit_locked` saves the commit, optional access
 envelope, pins, and pending tip changes (`collection.local_commits`) in one
-flush. Only bare CIDs go into tip records. `commit_eager_revocation` accepts
+flush. The [shared tip codec](../../../collective-storage/src/pending.rs)
+stores only bare CIDs. A [folder save](../../../collective-working-folder/docs/external/README.md)
+needs the label and saved base in the same batch, never appended after
+this flush. `commit_eager_revocation` accepts
 a re-encrypted data root and carries no parent keys into the new commit.
 
 - `load_history_object` shares the same checks between direct reads

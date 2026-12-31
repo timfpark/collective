@@ -5,7 +5,8 @@
 - **Workspace dependencies:** `collective-host`, `collective-http`,
   `collective-object`, `collective-runtime`, `collective-storage`,
   `collective-tokio`, `collective-transport`; tests and examples also use
-  `collective-fs`, `collective-sim` and `collective-storage-fs`
+  `collective-fs`, `collective-sim` and `collective-storage-fs`.
+  The storage tests also use `collective-working-folder`.
 
 ## Responsibility
 
@@ -26,7 +27,12 @@ binding or LAN adapter.
 The separate [storage check](./docs/external/storage-parity.md) runs one
 seeded public workload against protected memory, simulation and disposable
 SQLite stores. It checks recovery, protection and space limits without
-opening a user account.
+opening a user account. The tests also interrupt working-folder
+registration and reopen retained editions in another process.
+
+The [offline collection test](./docs/external/README.md#public-collection-candidate)
+verifies the candidate's synthetic Ed25519 records and public history.
+It adds no command or runtime format.
 
 - [Running the checks](./docs/external/README.md)
 - [Wiring and cleanup](./docs/internal/README.md)

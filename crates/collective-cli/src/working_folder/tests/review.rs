@@ -19,7 +19,7 @@ use super::{at, fixture};
 use crate::import::import_directory;
 use crate::session::STORE_BYTES;
 use crate::working_folder::Error;
-use crate::working_folder::review::{Base, BaseError, Change, Entry};
+use crate::working_folder::review::{Base, BaseError, Change, Entry, ReviewFolder};
 
 struct Editions {
     host: Host,

@@ -20,6 +20,7 @@ uses draft `0x81`.
 | --- | --- | --- |
 | [`public-object-v1.md`](./public-object-v1.md) | Frozen durable | Public SHA-256 CIDs, envelopes, links, tagged references, identity transformations and namespaced serialization |
 | [`public-history-v1.md`](./public-history-v1.md) | Frozen durable | Public commits with bare parent mentions and separate history indexes with required archive links |
+| [`candidate-public-collection-v1.md`](./candidate-public-collection-v1.md) | Offline candidate, no assignments | Collection identity, policy succession, signed public numbers and commit targets, replay and conflict rules |
 | [`draft-object-v0.md`](./draft-object-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 1–2 simulation binary/text `Cid`, `ObjectEnvelope`, `PayloadCodecHeader`, `ObjectRef`, draft codec stages, and six-step pipeline |
 | [`draft-entity-v0.md`](./draft-entity-v0.md) | Unstable / non-durable draft (`0x82` serialization) | Namespaced application entity prefix, exact version selection and child reference checks |
 | [`draft-namespaced-library-v0.md`](./draft-namespaced-library-v0.md) | Simulation only (`0x82` serialization) | Library `collection`, `book` and `page` v1, repeated references and non-required mentions |

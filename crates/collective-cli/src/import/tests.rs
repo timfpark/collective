@@ -117,7 +117,7 @@ fn refuses_fifos_non_utf8_and_case_collisions() {
 
     let dir = PrivateDir::new();
     let fifo = dir.0.join("pipe");
-    rustix::fs::mkfifoat(rustix::fs::CWD, fifo.as_path(), Mode::RUSR).unwrap();
+    rustix::fs::mkfifoat(rustix::fs::CWD, fifo.as_path(), rustix::fs::Mode::RUSR).unwrap();
     assert_eq!(
         import_directory(&dir.0).unwrap_err().kind(),
         ErrorKind::Unsupported

@@ -8,8 +8,9 @@
   [`collective-http`](../collective-http/README.md),
   [`collective-runtime`](../collective-runtime/README.md),
   [`collective-storage`](../collective-storage/README.md),
-  [`collective-tokio`](../collective-tokio/README.md) and
-  [`collective-transport`](../collective-transport/README.md)
+  [`collective-tokio`](../collective-tokio/README.md),
+  [`collective-transport`](../collective-transport/README.md) and
+  [`collective-working-folder`](../collective-working-folder/README.md)
 
 `collective-cli` builds the single user-facing `collective` executable.
 It handles help, version and draft public snapshot links. On Linux and
@@ -23,10 +24,10 @@ only the share. Private local control coordinates sessions per
 [ADR 0019](../../docs/adrs/0019-cli-sessions-and-hosting-consent.md) and
 [ADR 0028](../../docs/adrs/0028-browsing-joined-collections.md).
 
-The [working-folder model](./docs/internal/README.md#working-folders)
-checks local bindings, compares a whole folder with a verified local
-edition and rechecks the reviewed snapshot. It's read-only and in memory.
-No preview command uses it or saves editions.
+The [working-folder review](./docs/internal/README.md#working-folders)
+uses the shared directory checks, compares a whole folder with a verified
+local edition and rechecks the reviewed snapshot. It stays read-only and
+in memory. No preview command opens the durable catalog or saves editions.
 
 - [Local installation, removal and commands](./docs/external/README.md)
 - [Entrypoint and implementation invariants](./docs/internal/README.md)

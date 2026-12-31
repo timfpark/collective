@@ -27,6 +27,12 @@ after object verification.
 
 ## Signed heads
 
+The library interfaces below are **draft-only**. The [candidate public
+collection profile](../../../../spec/formats/candidate-public-collection-v1.md)
+binds a publication number in the head, not a commit. It has only
+[offline tests](../../../../spec/README.md#check-the-public-collection-candidate),
+no selectable runtime profile.
+
 - Start with the [`CollectionId`](../../src/collection/id.rs) derived from
   the initial policy. Use [`verify_policy_chain`](../../src/collection/verify.rs)
   to check governance endorsements before `verify_signed_head` checks the

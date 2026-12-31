@@ -58,16 +58,25 @@ impl Account {
         })
     }
 
-    pub fn worker(device: u64, inode: u64) -> Result<Self> {
-        let trusted = File::open(".")?;
+    pub fn worker(device: u64, inode: u64, relative: &str) -> Result<Self> {
+        let here = std::env::current_dir()?;
+        let path = here
+            .ancestors()
+            .nth(Path::new(relative).components().count())
+            .filter(|root| root.join(relative) == here)
+            .ok_or(Failure::Check("unexpected worker location"))?;
+        let trusted = File::open(if relative.is_empty() {
+            Path::new(".")
+        } else {
+            path
+        })?;
         let meta = trusted.metadata()?;
-        let path = std::env::current_dir()?;
         require(
             path.parent() == Some(&std::env::temp_dir().canonicalize()?)
                 && (meta.dev(), meta.ino()) == (device, inode),
             "worker directory changed",
         )?;
-        Self::bind(&path, &trusted)
+        Self::bind(path, &trusted)
     }
 
     pub fn filesystem(&self) -> Result<&'static str> {

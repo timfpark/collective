@@ -1,5 +1,14 @@
 # Wiring and cleanup
 
+## Public collection candidate
+
+The [test target](../../tests/candidate_public_collection_v1.rs) supplies
+role-separated Ed25519 callbacks to the [object test support](../../../collective-object/tests/support/public_collection/mod.rs).
+Check canonical point encodings, small order and scalar range before
+AWS-LC verification. Keep the dependencies and stand-ins out of the
+runtime library. Replay [the traces](../../../../spec/vectors/candidate-public-collection-v1/README.md#checking-a-trace)
+without promoting a verified position to a readable directory.
+
 ## Protected storage
 
 - [Trace](../../tests/storage_parity/trace.rs): Specify expected snapshots
@@ -14,6 +23,11 @@
   device and inode. Use an unnamed socket pair for the disposable item and
   barrier handshake. Bound waits, reap workers, require empty output and
   let only the parent clean up.
+- [Catalog tests](../../tests/storage_parity/process/catalog.rs): Start
+  isolated test workers at fixed paths under the verified fixture, with
+  the private account outside both trees. Use the real account lock and
+  pass each authenticated metadata row to the library's retention classifier.
+  Only the harness assembles the sample save batch. No CLI or key service.
 - [Scanner](../../tests/storage_parity/scan.rs): Match fingerprints against
   whole files and filenames before cleanup. Keep observations in memory.
   [Access](../../tests/storage_parity/access.rs) and [damage](../../tests/storage_parity/tamper.rs)

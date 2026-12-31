@@ -18,6 +18,7 @@ pub mod gc;
 pub mod memory;
 pub mod metadata;
 pub mod partition;
+pub mod pending;
 pub mod protection;
 pub mod shard;
 pub mod shard_index;
@@ -43,6 +44,10 @@ pub use metadata::{InvalidMetadataNamespace, MAX_METADATA_NAMESPACE_BYTES, Metad
 pub use partition::{
     CutHeuristic, ImplicitCut, Partition, PartitionConfig, PartitionCut, PartitionError,
     RootPolicy, partition_dag, verify_implicit_coverage,
+};
+pub use pending::{
+    LOCAL_COMMITS_NAMESPACE, PendingLocalCommitTip, decode_pending_local_commit_tip,
+    encode_pending_local_commit_tip,
 };
 pub use protection::{
     CheckpointId, LookupToken, RecordContext, RecordKey, RecordPurpose, RecoveryOutcome,

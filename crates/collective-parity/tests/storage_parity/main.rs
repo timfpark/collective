@@ -203,10 +203,8 @@ async fn seeded_contract_and_crashes() -> Result {
     doubles::simulation(&trace).await
 }
 
-#[tokio::test]
-async fn disk_regression_or_explicit_mount_refusal() -> Result {
-    let trace = Trace::new()?;
-    let mut scanner = scan::Scanner::new(&trace)?;
+#[cfg(test)]
+async fn disk_supported() -> Result<bool> {
     #[cfg(target_os = "linux")]
     {
         use nix::sys::statfs;
@@ -216,11 +214,22 @@ async fn disk_regression_or_explicit_mount_refusal() -> Result {
             statfs::OVERLAYFS_SUPER_MAGIC | statfs::TMPFS_MAGIC
         ) {
             let outcome = account::disposable(async |_| Ok(())).await;
-            return require(
+            require(
                 matches!(outcome, Err(Failure::Io(io::ErrorKind::Unsupported))),
                 "virtual filesystem accepted as disk evidence",
-            );
+            )?;
+            return Ok(false);
         }
+    }
+    Ok(true)
+}
+
+#[tokio::test]
+async fn disk_regression_or_explicit_mount_refusal() -> Result {
+    let trace = Trace::new()?;
+    let mut scanner = scan::Scanner::new(&trace)?;
+    if !disk_supported().await? {
+        return Ok(());
     }
     let fixture = disk::Fixture::record(&trace, &mut scanner).await?;
     disk::regression(&fixture, &trace, &mut scanner).await?;

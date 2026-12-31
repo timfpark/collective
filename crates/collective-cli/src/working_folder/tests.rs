@@ -1,5 +1,7 @@
 use std::fs;
+use std::io;
 use std::os::unix::fs::symlink;
+use std::path::Path;
 
 use super::*;
 use crate::control::PrivateDir;
@@ -70,23 +72,6 @@ fn rejects_overlap_in_both_directions_even_below_an_exclusion() {
         ));
     }
     assert_eq!(registry.resolve(&at(child)).unwrap().unwrap().root(), root);
-}
-
-#[test]
-fn multiple_enclosing_records_are_not_a_nearest_root_search() {
-    let (dir, mut registry) = fixture();
-    let town = dir.0.join("town");
-    let pages = town.join("pages");
-    fs::create_dir(&pages).unwrap();
-    registry.bind(at(&town), &[]).unwrap();
-    // Inject conflicting state that normal registration would have refused.
-    let mut other = Registry::new(&dir.0.join("account")).unwrap();
-    other.bind(at(&pages), &[]).unwrap();
-    registry.bindings.extend(other.bindings);
-    assert!(matches!(
-        registry.resolve(&at(&pages)),
-        Err(Error::Ambiguous { first, second }) if first == town && second == pages
-    ));
 }
 
 #[test]
@@ -181,13 +166,8 @@ fn account_state_must_stay_separate_even_with_exclusions_or_links() {
             if path == account && source.kind() == io::ErrorKind::NotFound
     ));
     // Also catch a move after the account location check but before descent.
-    assert!(
-        folder
-            .binding
-            .root
-            .inspect("moved/state", &registry.account)
-            .is_err()
-    );
+    let moved = rustix::fs::fstat(fs::File::open(town.join("moved")).unwrap()).unwrap();
+    assert!(folder.includes_entry("moved", &moved).is_err());
     fs::create_dir(&account).unwrap();
     assert!(matches!(
         registry.resolve(&at(&dir.0)),

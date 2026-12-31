@@ -10,9 +10,9 @@ use collective_fs::draft::file::MAX_INLINE_BYTES;
 use collective_fs::draft::snapshot::Snapshot;
 use collective_object::Cid;
 use collective_runtime::CancellationToken;
-use rustix::fs::{Stat, fstat};
+use rustix::fs::Stat;
 
-use super::{Directory, Error, Registry, WorkingFolder, inaccessible, working_kind};
+use super::{Directory, Error, Registry, WorkingFolder};
 use crate::import::{self, Entries, Scan, ScanError};
 
 pub use base::{Base, BaseError};
@@ -58,13 +58,12 @@ struct Source<'a> {
     registry: &'a Registry,
     folder: WorkingFolder<'a>,
     caller: &'a Directory,
-    protected: Stat,
     cancel: CancellationToken,
 }
 
 impl Source<'_> {
     fn check(&self) -> Result<(), Error> {
-        let current = self.registry.review_folder(self.caller)?;
+        let current = self.registry.require(self.caller)?;
         if current.root() != self.folder.root() {
             return Err(Error::Changed(self.folder.root().to_owned()));
         }
@@ -78,8 +77,7 @@ impl Source<'_> {
         if self.cancel.is_cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        working_kind(stat, &self.protected)?;
-        Ok(self.folder.exclusion(path).is_none())
+        self.folder.includes_entry(path, stat)
     }
 
     fn failure(&self, error: ScanError) -> Error {
@@ -103,22 +101,19 @@ pub struct Review<'a> {
     snapshot: Snapshot,
 }
 
-impl Registry {
-    fn review_folder(&self, caller: &Directory) -> Result<WorkingFolder<'_>, Error> {
-        match self.resolve(caller) {
-            Ok(Some(folder)) => Ok(folder),
-            Ok(None) => Err(Error::Outside(caller.path.clone())),
-            Err(Error::UnsafePath) => Err(Error::Inaccessible {
-                path: caller.path.clone(),
-                source: io::Error::new(io::ErrorKind::InvalidInput, "unsafe working-folder path"),
-            }),
-            Err(error) => Err(error),
-        }
-    }
-
+pub trait ReviewFolder {
     /// Blocking filesystem work. Supply the last verified edition for this
     /// binding, not a cached listing or a previous command's proposal.
-    pub fn review<'a>(
+    fn review<'a>(
+        &'a self,
+        caller: &'a Directory,
+        base: Base,
+        cancel: CancellationToken,
+    ) -> Result<Review<'a>, Error>;
+}
+
+impl ReviewFolder for Registry {
+    fn review<'a>(
         &'a self,
         caller: &'a Directory,
         base: Base,
@@ -127,7 +122,7 @@ impl Registry {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let folder = self.review_folder(caller)?;
+        let folder = self.require(caller)?;
         // A base from this fixed scope cannot contain an excluded boundary.
         // Neither silently drop it nor carry private data into a public tree.
         for path in folder.exclusions() {
@@ -139,15 +134,16 @@ impl Registry {
             registry: self,
             folder,
             caller,
-            protected: fstat(&self.account.file)
-                .map_err(|e| inaccessible(&self.account.path)(e.into()))?,
             cancel,
         };
-        let scan = Scan::read(&source.folder.binding.root.file, &|path, stat| {
+        let scan = Scan::read(source.folder.root_handle(), &|path, stat| {
             source.include(path, stat)
         })
         .map_err(|e| source.failure(e))?;
-        let snapshot = import::build(scan.entries()).map_err(inaccessible(source.folder.root()))?;
+        let snapshot = import::build(scan.entries()).map_err(|error| Error::Inaccessible {
+            path: source.folder.root().to_owned(),
+            source: error,
+        })?;
         let changes = compare(base.entries, &scan);
         source.check()?;
         Ok(Review {
@@ -182,7 +178,7 @@ impl Review<'_> {
             return Err(Error::BaseChanged(self.folder().root().to_owned()));
         }
         self.scan
-            .verify(&self.folder().binding.root.file, &|path, stat| {
+            .verify(self.folder().root_handle(), &|path, stat| {
                 self.source.include(path, stat)
             })
             .map_err(|e| self.source.failure(e))?;
