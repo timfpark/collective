@@ -13,7 +13,8 @@
 //!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `filesystem-experiment`, `directory-experiment`,
 //!   `filesystem-benchmark`, `compression-experiment`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
 //!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`,
-//!   `publication-experiment`, `recipient-experiment`, `calendar-experiment`, `compare`, `record`, and `history`.
+//!   `publication-experiment`, `recipient-experiment`, `content-encryption-experiment`,
+//!   `calendar-experiment`, `compare`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
 //! - `reconnect`: verified returns to a known service with and without scoped updates.
 //! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
@@ -226,6 +227,9 @@ fn main() -> ExitCode {
         Ok(CliCommand::RecipientExperiment { mode, output }) => {
             finish_experiment(recipient::execute(mode, output.as_deref()))
         }
+        Ok(CliCommand::ContentEncryptionExperiment { local, output }) => finish_experiment(
+            filesystem::corpus::content::execute(local, output.as_deref()),
+        ),
         Ok(CliCommand::CalendarExperiment(args)) => finish_experiment(args.execute()),
         Ok(CliCommand::ShardExperiment(args)) => finish_experiment(experiment::execute(&args)),
         Ok(CliCommand::Compare(args)) => execute_compare(&args),
