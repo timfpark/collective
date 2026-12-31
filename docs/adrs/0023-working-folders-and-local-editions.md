@@ -2,7 +2,7 @@
 title: Working folders and local editions
 description: How to start a collection in an ordinary folder, save corrections offline and read earlier editions without replacing files.
 author: Collective contributors
-ms.date: 2026-12-30
+ms.date: 2026-12-31
 ms.topic: reference
 keywords:
   - adr
@@ -49,7 +49,8 @@ amended 2026-12-27 by [ADR 0027](./0027-durable-public-object-profile.md);
 amended 2026-12-29 by [ADR 0033](./0033-public-releases-and-local-history.md);
 amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
 amended 2026-12-30 by
-[ADR 0036](./0036-private-saves-and-adaptive-compression.md)
+[ADR 0036](./0036-private-saves-and-adaptive-compression.md);
+amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md)
 
 *The folder still has one local history. Under ADR 0033, publication
 consumes a separate pending public commit, never the folder tip. A
@@ -65,6 +66,10 @@ of `serve --edition`.*
 general-purpose collections save privately by default. A saved-edition
 share must refuse private editions. Making selected files public requires
 a separate, explicitly reviewed public tree.*
+
+*ADR 0039 allows independent offers once named sharing ships. Confirm
+each saved public tree separately. Neither a later save nor withdrawal
+of another offer changes that permission.*
 
 ## A volunteer's first correction
 
@@ -363,7 +368,8 @@ forms rather than guessing between working files and the latest commit.
 
 `serve --edition <n>` serves only that edition's immutable directory
 root (`R_n`) and its reachable file objects. Both forms of `serve` use
-[ADR 0019's single-share consent rules](./0019-cli-sessions-and-hosting-consent.md).
+[ADR 0019's consent rules](./0019-cli-sessions-and-hosting-consent.md)
+for each [independent offer](./0039-independent-snapshot-shares.md).
 For durable snapshots both use
 [ADR 0027's versioned link](./0027-durable-public-object-profile.md#two-public-links-no-automatic-upgrade),
 not the preview link. Neither serves the `Commit` object (`C_n`),
