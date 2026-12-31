@@ -77,7 +77,10 @@ fn clean_install_runs_without_setup_and_removes_completely() {
         "open <public-link> <path>",
         "open <alias>/<path>",
         "leave <alias>",
-        "serve <directory>",
+        "share <directory>",
+        "Withdraw the share, not readers or the host",
+        "serve <directory> for share <directory>",
+        "unserve for unshare",
         "anyone on this machine",
         "stop --recover-stale",
         "storage init",
@@ -109,7 +112,7 @@ fn clean_install_runs_without_setup_and_removes_completely() {
         "/run/user/<euid>/collective",
         "/tmp/collective-<euid>",
         "DARWIN_USER_TEMP_DIR",
-        "'collective unserve', then 'collective serve ./town'",
+        "'collective unshare', then 'collective share ./town'",
         "send the new link",
         "Old links do not follow changes",
         "not a commit and saves no past versions",
@@ -121,8 +124,8 @@ fn clean_install_runs_without_setup_and_removes_completely() {
     }
 
     let supported = [
-        "help", "version", "host", "join", "ls", "open", "leave", "serve", "unserve", "status",
-        "stop", "storage",
+        "help", "version", "host", "join", "ls", "open", "leave", "share", "unshare", "serve",
+        "unserve", "status", "stop", "storage",
     ];
     for entry in help.lines().filter_map(|line| line.strip_prefix("  ")) {
         let verb = entry.split([' ', ',']).next().unwrap();
@@ -141,7 +144,12 @@ fn clean_install_runs_without_setup_and_removes_completely() {
 }
 
 fn assert_rejected(args: &[&str], reason: &str) {
-    let output = run_command(profile::command(BIN).args(args)).unwrap();
+    let output = run_command(
+        profile::command(BIN)
+            .env("COLLECTIVE_CONTROL_DIR", BIN)
+            .args(args),
+    )
+    .unwrap();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty());
     let error = String::from_utf8(output.stderr).unwrap();
@@ -163,7 +171,7 @@ fn invalid_input_cannot_trigger_success_or_leak_into_diagnostics() {
     assert_rejected(&["--verbose", "help", "--verbose"], "only once");
     assert_rejected(&["--version", "--tor-only"], "additional arguments");
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    for command in ["host", "status", "stop", "unserve"] {
+    for command in ["host", "status", "stop", "unshare", "unserve"] {
         assert_rejected(&[command, "not-for-display"], "additional arguments");
         assert_rejected(&[command, "--tor-only"], "additional arguments");
     }
@@ -198,7 +206,7 @@ fn non_unicode_arguments_are_usage_errors_not_panics() {
 fn unavailable_commands_never_report_a_session_or_print_a_link() {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     for command in [
-        "host", "ls", "status", "stop", "serve", "unserve", "storage",
+        "host", "ls", "status", "stop", "share", "unshare", "serve", "unserve", "storage",
     ] {
         assert_rejected(&[command], "Not available in draft preview");
     }
@@ -295,16 +303,26 @@ fn ls_requires_one_safe_target_before_session_lookup() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn serve_requires_one_directory_and_rejects_tor_only_before_session_setup() {
-    for args in [
-        &["serve"][..],
-        &["serve", "--not-for-display"],
-        &["serve", "not-for-display", "another"],
-    ] {
-        assert_rejected(args, "serve <directory>");
+fn both_share_spellings_require_one_local_directory_before_session_setup() {
+    for command in ["share", "serve"] {
+        for args in [
+            &[command][..],
+            &[command, ""],
+            &[command, "--not-for-display"],
+            &[command, "not-for-display", "another"],
+            &[command, "--edition", "1"],
+            &[command, "--publication", "1"],
+            &[command, "--as", "town", "not-for-display"],
+            &[command, "collective://envelope/not-for-display?net=tor"],
+            &[command, "collective://collection/not-for-display"],
+            &[command, "not-for-display.collective-grant"],
+            &[command, "not-for-display.collective-bundle"],
+        ] {
+            assert_rejected(args, &format!("{command} <directory>"));
+        }
+        assert_rejected(&[command, "--tor-only", "not-for-display"], "Tor-only");
+        assert_rejected(&[command, "not-for-display", "--tor-only"], "Tor-only");
     }
-    assert_rejected(&["serve", "--tor-only", "not-for-display"], "Tor-only");
-    assert_rejected(&["serve", "not-for-display", "--tor-only"], "Tor-only");
 }
 
 #[test]

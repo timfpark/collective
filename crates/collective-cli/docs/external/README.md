@@ -12,7 +12,7 @@ The [working-folder commands](../../../../docs/adrs/0023-working-folders-and-loc
 are a design, not part of the preview. `status` reports sessions only.
 The separate [storage commands](./storage.md) can prepare and check an
 empty protected account store. They never save a preview snapshot.
-`serve` doesn't apply working-folder exclusions or Git ignore rules.
+`share` doesn't apply working-folder exclusions or Git ignore rules.
 
 **DRAFT PUBLIC** means the [preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 keeps snapshots and the temporary reader cache in memory only. Reading
@@ -23,10 +23,10 @@ Private and Tor-only inputs are unsupported.
 
 **For publishers already sharing `town`:** Edit `town/page-07.txt` in
 your original folder. Open another terminal under the same account in
-the folder containing `town`. Run `collective unserve` to withdraw the
-old share, then `collective serve ./town`. Review the new snapshot and
+the folder containing `town`. Run `collective unshare` to withdraw the
+old share, then `collective share ./town`. Review the new snapshot and
 type `y` to confirm. Send the new link. Old links do not follow changes.
-Serving again is not a commit and saves no earlier versions to restore.
+Sharing again is not a commit and saves no earlier versions to restore.
 
 ## Four-step quickstart
 
@@ -35,7 +35,7 @@ machine. Start with no Collective sessions running.
 
 **Publisher, before the visit:** Put `1890` followed by one newline in
 `town/page-07.txt` and an unrelated public file in `town/archive/other.txt`.
-Run `collective serve ./town`. Review the path, files, size and audience,
+Run `collective share ./town`. Review the path, files, size and audience,
 then type `y` to share. Keep that terminal open. Send only the link
 beginning with `collective://public/`, exactly as printed.
 
@@ -61,12 +61,13 @@ Ctrl-C in the publisher's terminal ends sharing.
 **What counts?** The four visitor actions assume one ready-to-run copy
 and no installer prompts. Count any extra setup, confirmation or command
 you need. With the files provided, the publisher takes three separate
-actions: install, run `serve`, confirm. You can
+actions: install, run `share`, confirm. You can
 [check the count offline](../../../../scenarios/walkthrough/README.md)
-without starting either session.
+without starting either session. The recorded walkthrough uses `serve`,
+the original spelling of `share`.
 
 **Trying both roles on one account?** You can read up to eight snapshots
-but share only one. `Separate confirmed share` means `collective serve`
+but share only one. `Separate confirmed share` means `collective share`
 in another terminal or the same foreground host is already offering a
 snapshot. It may be a different one. Leaving a reader doesn't withdraw it.
 [Check ownership and stop each role separately](#check-participation-and-stop-just-what-you-intend).
@@ -92,7 +93,7 @@ Keep `reader>` open. Type `ls`, then `ls archive`. Leave
 some of its 16 MiB limit, but you donated 0 B. There is no peer listener,
 announcement or share. Listing a file did not download its contents.
 
-Ask the publisher to press Ctrl-C in the `serve` terminal. At the same
+Ask the publisher to press Ctrl-C in the `share` terminal. At the same
 `reader>` prompt, compare these results:
 
 | Command | What to expect |
@@ -150,9 +151,10 @@ mkdir "$HOME/collective-preview" &&
 - `open <public-link> <path>` (Linux and macOS): read once without joining.
 - `open <alias>/<path>` (Linux and macOS): read from a joined snapshot.
 - `leave <alias>` (Linux and macOS): close only the named reader.
-- `serve <directory>` (Linux and macOS): review one snapshot and decide
-  whether to share it.
-- `unserve` (Linux and macOS): withdraw the share, not the reader or host.
+- `share <directory>` (Linux and macOS): review one snapshot and decide
+  whether to share it. `serve <directory>` is an alias.
+- `unshare` (Linux and macOS): withdraw the share, not readers or the host.
+  `unserve` is an alias.
 - `status` (Linux and macOS): see who owns each session and what is shared.
 - `stop` (Linux and macOS): close this account's sessions.
 - `stop --recover-stale` (Linux and macOS): close all sessions and
@@ -166,8 +168,8 @@ host doesn't change what other terminals print. The option never
 confirms a share. To open a file named `--verbose`, use its joined path,
 for example `open town/--verbose` at the prompt.
 
-Shell help, version, listings, status, leave, unserve and stop write
-results to standard output. `serve` writes only the public link there,
+Shell help, version, listings, status, leave, unshare and stop write
+results to standard output. `share` writes only the public link there,
 and `open` writes only file bytes there. Prompts, reader help, join details
 and all extra diagnostics go to standard error. Normal completion exits `0`.
 Invalid input and unavailable commands exit `2`. If writing a result
@@ -196,13 +198,13 @@ to open protected storage.
 ## Check participation and stop just what you intend
 
 Run `collective status` in a shell or type `status` at `reader>`. An idle
-foreground host is still running. Without a host, `join` and `serve` each
+foreground host is still running. Without a host, `join` and `share` each
 own their session in a separate terminal. `Stopped` means neither a host
 nor a standalone session is running for this account. `status` also shows
 an active storage owner without unlocking or verifying the store. Help
 and status never contact peers.
 
-`Serving: pending` means a separate `serve` request is not yet active.
+`Serving: pending` means a separate `share` request is not yet active.
 Joining cannot approve it. For an active share, compare the root on the
 `Joined` line with the one on the `Snapshot` line. Only the separately
 confirmed snapshot is available to others, even if you joined a different
@@ -220,11 +222,11 @@ keeps no offline copies, donates 0 B and makes no announcements.
 | Action | What ends |
 | --- | --- |
 | `collective leave town` or `leave town` at `reader>` | Cancel that reader's reads. Discard its name, peer hint and any cached objects no other reader uses. The last leave ends standalone `join`, not a host or share. |
-| `collective unserve` from a shell | Close the public listener and discard the snapshot. Readers and a foreground host stay open. Other people may keep copies. |
+| `collective unshare` from a shell | Close the public listener and discard the snapshot. Readers and a foreground host stay open. Other people may keep copies. |
 | Ctrl-C, termination (`SIGTERM`), terminal loss (`SIGHUP`) or owner exit | End just that standalone session, or all roles and key access if this is the foreground host. Interruption exits `130`. Closing a client tab does not stop a host. |
 | `collective stop` | End this account's host or all its standalone sessions. Wait for work to end and connections to close. Already stopped is a successful no-op. |
 
-`leave` and `unserve` report what remains running without contacting peers
+`leave` and `unshare` report what remains running without contacting peers
 or starting a host. A wrong name or repeated `leave` reports `Not joined`
 (exit `1`) without changing anything. If local control is unsafe,
 stale or lost, expect
@@ -260,26 +262,34 @@ not a reason to try another location.
 
 ## Share a directory and withdraw it
 
-Run `collective serve ./town` from the directory containing `town`. Check
-the full path, every name **including hidden files**, and the size in the
-calling terminal. **Anyone on this machine could read the snapshot.**
+Run `collective share ./town` from the directory containing `town`.
+This captures the **actual folder**, not a saved edition. Neither
+working-folder exclusions nor ignore files filter it. Check the full
+path, link name, snapshot root, every entry **including hidden files**,
+and the sizes in the calling terminal. If the folder name isn't a valid
+link name, the suggestion is `snapshot`.
+
+**Anyone on this machine could read the snapshot and keep copies.**
 Direct loopback is not anonymous. Press Enter to decline, or type `y`
 to confirm. Only then does the owner listen on `127.0.0.1` with a port
 chosen by the operating system. Copy the single public link for `join`.
-If the directory name is not a valid link name, the suggestion is `snapshot`.
 
-- **Without a host**, keep the `serve` terminal open. Ctrl-C there ends
+- **Without a host**, keep the `share` terminal open. Ctrl-C there ends
   the share. A separate reader stays open.
 - **With a host**, confirm in the calling tab within five minutes. The
   command returns to the shell. **Closing this tab will NOT stop sharing.**
   Keep the foreground host terminal open.
 
-Run `collective unserve` from another shell of the same account to close
-the peer listener and its connections and discard the snapshot. A running
-host and any reader stay open. This cannot remove copies already fetched.
-Edits never change a running share. Withdraw it and confirm a new snapshot
-to share changes. Serving does not publish an edition, announce holdings,
-donate space or promise a durable copy.
+Run `collective unshare` from another shell of the same account. It takes
+no name: the preview allows only one share. It closes the peer listener
+and its connections and discards the snapshot, or reports that there is
+nothing to withdraw. A running host and any readers stay open. This cannot
+remove copies already fetched.
+
+If printing the link fails, **check `collective status` before retrying**.
+A host can still be sharing. Withdraw the share and confirm a new snapshot
+to get a new link or include later edits. Sharing does not save or publish
+an edition, announce holdings, donate space or promise a durable copy.
 
 Use a quiet directory of regular files and directories. The preview allows
 up to 256 entries per directory and 4,096 in all. The files together
@@ -287,7 +297,8 @@ must fit in 16 MiB before deduplication. The encoded snapshot must also
 fit in 16 MiB. [Draft name and path limits](../../../../docs/adrs/0018-read-only-filesystem.md#limits-for-the-first-draft)
 also apply. Declining, an unreadable entry, a symbolic link, a detected
 change during import or a limit violation leaves nothing shared (exit `1`).
-A second `serve` fails without replacing the first share.
+A second `share` or `serve` fails without replacing the first share.
+Neither accepts a link, grant, bundle, `--edition` or `--as` in this preview.
 
 ## Join a draft public snapshot
 
@@ -453,7 +464,7 @@ the publisher is trusted, the edition is current or a durable copy exists.
 | `1` | `Not joined`: join first or supply the link. For an output error, discard any partial copy and check the destination. |
 | `2` | Check the link, path and that the target is a file. |
 | `3` | A verified directory has no such name, or a path component names a file instead of a directory. Check spelling and case. |
-| `4` | Required data is unavailable. Ask the publisher to serve the same edition again. |
+| `4` | Required data is unavailable. Ask the publisher to share the same snapshot again. |
 | `5` | A compatible reader is required. |
 | `6` | Bytes did not match their identifier and were discarded. |
 | `7` | Intact objects are malformed or inconsistent. Ask for a corrected snapshot. |

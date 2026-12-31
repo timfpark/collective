@@ -52,6 +52,7 @@ fn prepare(librarian: &mut Account<'_>) {
 }
 
 fn review(librarian: &mut Account<'_>, host: Option<&Running>) -> Running {
+    // The versioned walkthrough records the exact compatibility spelling.
     let mut serve = librarian.run(&["serve", "./town"]);
     let review = read_through(&mut serve.stderr, "[y/N] ");
     for field in [
@@ -59,13 +60,16 @@ fn review(librarian: &mut Account<'_>, host: Option<&Running>) -> Running {
             "Snapshot: {:?} | Link name: town",
             librarian.home.join("town")
         ),
+        "Actual folder, not a saved edition",
+        "Working-folder exclusions and ignore rules do not apply",
+        &format!("Root: {}", task::town_root().unwrap()),
         "page-07.txt (5 B)",
         "archive/other.txt (9 B)",
         "Files: 2 | Size: 14 B",
         DIRECT,
         "Donated: 0 B",
         "Anyone on this machine could read it and keep copies.",
-        "collective unserve",
+        "collective unshare",
     ] {
         assert!(review.contains(field), "{review}");
     }
@@ -75,7 +79,7 @@ fn review(librarian: &mut Account<'_>, host: Option<&Running>) -> Running {
         assert!(review.contains("foreground host exits?"));
         assert_eq!(peer::network_sockets(host.child.id()), 0);
     } else {
-        assert!(review.contains("Standalone serve"));
+        assert!(review.contains("Standalone share"));
         assert!(review.contains("Ctrl-C here or this terminal closes?"));
     }
     assert!(!review.contains("collective://"));
@@ -162,7 +166,7 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
     let (stopped, _) = visitor.run(&["status"]).finish();
     assert!(stopped.starts_with(STOPPED));
     let (status, _) = librarian.run(&["status"]).finish();
-    assert!(status.contains("Owner: Standalone serve"), "{status}");
+    assert!(status.contains("Owner: Standalone share"), "{status}");
     assert!(
         status.contains(&format!("Peer listener: {address}")),
         "{status}"
@@ -293,7 +297,7 @@ fn host_requires_consent_and_withdraws_the_share_before_stopping() {
     let (out, notice) = offer.finish();
     assert_eq!(
         notice,
-        "Serving town. No live updates. To withdraw: collective unserve\n"
+        "Serving town. No live updates. To withdraw: collective unshare\n"
     );
     let (root, address) = published_link(out.strip_suffix('\n').unwrap());
     assert_eq!(root.to_text(), task::town_root().unwrap());
@@ -302,7 +306,7 @@ fn host_requires_consent_and_withdraws_the_share_before_stopping() {
     assert!(err.is_empty());
     for field in [
         "Owner: Foreground host | Readers: 0 joined",
-        "Serving: 1 snapshot until 'collective unserve' or the host exits.",
+        "Serving: 1 snapshot until 'collective unshare' or the host exits.",
         &format!("Snapshot: town at {root}"),
         &format!("Peer listener: {address} (anyone on this machine)"),
         "Donated: 0 B",
@@ -386,8 +390,14 @@ fn joining_a_different_snapshot_with_the_same_name_keeps_only_the_confirmed_shar
         let town = account.home.join("town");
         fs::create_dir(&town).unwrap();
         fs::write(town.join("local.txt"), OTHER).unwrap();
-        let mut serve = account.run(&["serve", "town"]);
-        read_through(&mut serve.stderr, "[y/N] ");
+        let mut serve = account.run(&["share", "town"]);
+        let review = read_through(&mut serve.stderr, "[y/N] ");
+        assert!(review.contains("local.txt (9 B)") && review.contains("collective unshare"));
+        assert!(read_available(&mut serve.stdout).is_empty());
+        assert_eq!(peer::network_sockets(serve.child.id()), 0);
+        if let Some(host) = &host {
+            assert_eq!(peer::network_sockets(host.child.id()), 0);
+        }
         account.enter(&mut serve, "y");
         let link = read_through(&mut serve.stdout, "\n");
         let link = link.strip_suffix('\n').unwrap();
@@ -446,7 +456,7 @@ fn joining_a_different_snapshot_with_the_same_name_keeps_only_the_confirmed_shar
         assert_eq!(account.run(&["status"]).finish().0, before);
         let (out, _) = publisher.run(&["open", link, "local.txt"]).finish();
         assert_eq!(out.as_bytes(), OTHER);
-        account.run(&["unserve"]).finish();
+        account.run(&["unshare"]).finish();
         peer::assert_closed(address);
         if attached {
             account.stop_command();
@@ -874,7 +884,7 @@ impl Account<'_> {
         let ended = match role {
             "host" => "Foreground host ended. Its readers and shares are closed.",
             "reader" => "Standalone reader ended.",
-            "share" => "Standalone serve ended. Others may still have copies.",
+            "share" => "Standalone share ended. Others may still have copies.",
             _ => panic!("unknown owner role"),
         };
         assert_eq!(log.lines().last(), Some(ended));
@@ -934,7 +944,7 @@ impl Running {
         assert_eq!(peer::network_sockets(self.child.id()), 1);
         assert_eq!(
             read_available(&mut self.stderr),
-            b"Serving town. No live updates. To withdraw: collective unserve\n"
+            b"Serving town. No live updates. To withdraw: collective unshare\n"
         );
         line.strip_suffix('\n').unwrap().to_owned()
     }

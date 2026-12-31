@@ -1,4 +1,4 @@
-//! Bounded terminal input for the reader prompt and the calling `serve` process.
+//! Bounded terminal input for the reader prompt and the calling `share` process.
 
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
@@ -97,7 +97,7 @@ fn help(shortcut: Option<&str>, first_file: Option<&str>, verbose: bool) -> io::
     if verbose {
         writeln!(
             err,
-            "Use a shell for redirection, 'collective unserve' to withdraw a share,\n\
+            "Use a shell for redirection, 'collective unshare' to withdraw a share,\n\
              or 'collective stop' to end all sessions for this account."
         )?;
     }

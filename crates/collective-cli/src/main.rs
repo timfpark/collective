@@ -28,20 +28,21 @@ Read or share a frozen public snapshot on Linux or macOS:
   ls <alias[/path]>         List a joined directory, e.g. collective ls town
   open <alias>/<path>       Read a file, e.g. collective open town/page-07.txt
   open <public-link> <path> Read once without joining
-  serve <directory>         Review and confirm a share for anyone on this machine
+  share <directory>         Review and confirm a share for anyone on this machine
   host                      Keep readers and a share in this foreground host
   storage init              Review protected local storage in a terminal
   storage status            Verify local storage without setting it up
   status                    See what's running and who owns it
   leave <alias>             Close one reader, not a share
-  unserve                   Withdraw the share, not readers or the host
+  unshare                   Withdraw the share, not readers or the host
   stop                      End all sessions for this account
   stop --recover-stale      Stop all without prompting; clear proven stale sockets
   help, -h, --help          Show this help
   version, -V, --version    Print the version
 
+Aliases: serve <directory> for share <directory>, unserve for unshare.
 Up to eight readers, one share per account. Ctrl-C ends what this terminal owns.
-Keep join or serve open unless a host owns it. Only your account controls it.
+Keep join or share open unless a host owns it. Only your account controls it.
 Reading shares nothing and donates 0 B. Edit originals, not snapshots.
 Snapshots stay in memory. No commits, publishing, durable backup, private access or Tor.
 No background service starts automatically.
@@ -50,15 +51,17 @@ Add --verbose for details on stderr, e.g. collective status --verbose
 
 const HELP_DETAILS: &str = "\
 Use the whole quoted link: collective join '<public-link>'
-Without a host, join and serve stay in separate terminals. With a host,
+Without a host, join and share stay in separate terminals. With a host,
 closing the calling tab does NOT end a reader or share.
 Up to eight readers share a 16 MiB temporary cache. Use the exact name
 shown by join. Open writes only verified file bytes to stdout.
 
+Share captures the actual folder, including hidden files, not a saved edition.
+Working-folder exclusions and ignore rules do not apply. Press Enter to decline.
 Already sharing ./town? Edit the original files. In another terminal on
-the same account, run 'collective unserve', then 'collective serve ./town'.
+the same account, run 'collective unshare', then 'collective share ./town'.
 Review and confirm, then send the new link. Old links do not follow changes.
-Serving again is not a commit and saves no past versions or durable backup.
+Sharing again is not a commit and saves no past versions or durable backup.
 
 After a crash, 'collective stop --recover-stale' leaves uncertain sockets
 in place and reports UNKNOWN. Plain stop never recovers stale sockets.
@@ -133,21 +136,36 @@ fn parse_command(args: impl Iterator<Item = OsString>) -> Result<(Command, bool)
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some("host") => Command::Local(Operation::Start(Owner::Host, &[])),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        Some("serve") => {
-            const USAGE: CommandError =
-                CommandError::Usage("Expected 'collective serve <directory>'.");
+        Some("share" | "serve") => {
+            const USAGE: CommandError = CommandError::Usage(
+                "Expected 'collective share <directory>' or 'collective serve <directory>'. No connection attempted.",
+            );
             let path = args.next().ok_or(USAGE)?;
             let remaining = args.len();
             if session::tor_only() || path == "--tor-only" || args.any(|a| a == "--tor-only") {
                 return Err(TOR_ONLY);
             }
-            if path.is_empty() || path.as_encoded_bytes().starts_with(b"-") || remaining != 0 {
+            let input = path.as_encoded_bytes();
+            if remaining != 0
+                || input.is_empty()
+                || input.starts_with(b"-")
+                || input.windows(3).any(|part| part == b"://")
+                || input.ends_with(b".collective-grant")
+                || input.ends_with(b".collective-bundle")
+            {
                 return Err(USAGE);
             }
             Command::Local(Operation::Serve(path.into()))
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        Some("unserve") => Command::Local(Operation::Unserve),
+        Some("unshare" | "unserve") => {
+            if args.len() != 0 {
+                return Err(CommandError::Usage(
+                    "Check 'collective status'. To withdraw the sole share, use 'collective unshare' with no additional arguments.",
+                ));
+            }
+            Command::Local(Operation::Unserve)
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some("status") => Command::Local(Operation::Status),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -155,7 +173,9 @@ fn parse_command(args: impl Iterator<Item = OsString>) -> Result<(Command, bool)
             recover_stale: args.next_if(|arg| arg == "--recover-stale").is_some(),
         }),
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        Some("host" | "serve" | "unserve" | "status" | "stop" | "storage") => {
+        Some(
+            "host" | "share" | "serve" | "unshare" | "unserve" | "status" | "stop" | "storage",
+        ) => {
             return Err(UNAVAILABLE);
         }
         Some("--tor-only") => return Err(TOR_ONLY),

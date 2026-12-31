@@ -322,7 +322,13 @@ async fn leave(root: &Path, dir: &Path, host: bool, action: &Action) -> Result<S
 
 async fn unserve(root: &Path) -> Result<Selection, Error> {
     let host = root.join(Owner::Host.directory());
+    let owner = Owner::Standalone(Role::Share);
+    let standalone = root.join(owner.directory());
     let withdrawn = if control::occupied(&host)? {
+        // A bare withdrawal must identify exactly one possible share owner.
+        if control::occupied(&standalone)? {
+            return Err(Error::Unknown);
+        }
         match control::request(&host, UNSERVE, &[]).await??.as_slice() {
             [1] => true,
             [0] => false,
@@ -330,8 +336,7 @@ async fn unserve(root: &Path) -> Result<Selection, Error> {
         }
     } else {
         // Withdraw first, even if the independent reader cannot be reached.
-        let owner = Owner::Standalone(Role::Share);
-        stop(&root.join(owner.directory()), owner, None).await?
+        stop(&standalone, owner, None).await?
     };
     let message = if withdrawn {
         "Sharing withdrawn. Peer listener closed. Others may still have copies."
