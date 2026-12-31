@@ -1,6 +1,6 @@
 ---
-title: No new durable compression, encryption or recipient profile
-description: Why the combined trial cannot qualify a new way to save or share files, and what would lift the hold.
+title: Provisional algorithm selection, pending qualification
+description: Why we will evaluate adaptive Brotli, CTX and HPKE with ML-KEM-768 together before committing to a permanent way to save and share files.
 author: Collective contributors
 ms.date: 2026-12-31
 ms.topic: reference
@@ -22,18 +22,24 @@ subsystems:
 
 ## Decision summary
 
-**No-go. Keep only the frozen, uncompressed plaintext public baseline.**
-Do not select a new durable profile (a combination of formats readers
-must support). The combined trial exceeded its memory limit. It has
-neither protected confirmation on unseen inputs nor independent security
-review. Smaller files and successful offline reads cannot offset any
-of these gaps.
+**Prioritize one tested combination for further engineering.** In the
+next private save trial, use **adaptive Brotli** to compress eligible content
+when it saves space, **XChaCha20-Poly1305-BLAKE2b-256 CTX** to encrypt
+each object, and **Hybrid Public Key Encryption (HPKE) with ML-KEM-768**
+to deliver keys to authorized readers. This provisional selection tells
+us what to test next, not what to write to users' archives.
 
-**Keep qualification and delivery blocked.** Closing
-[#545 (DPC-6)](https://github.com/timfpark/collective/issues/545) is
-not a positive decision. Require human approval of this stop and its
-evidence. Only a subsequent human-approved decision on new evidence
-can lift it. Do not ship public-only saves in place of private defaults.
+**No-go for durable adoption.** The combined trial exceeded its memory
+limit and lacks both confirmation on unseen inputs and independent
+security review. Keep uncompressed plaintext public v1 as the only
+durable profile (a combination of formats readers must support).
+It cannot substitute for private saves and adaptive compression in the
+first general-purpose release.
+
+Require human approval of this decision and its evidence. Closing
+[#545 (DPC-6)](https://github.com/timfpark/collective/issues/545) does
+not unblock qualification or delivery. Only a positive, human-approved
+follow-up ADR based on new evidence can start qualification.
 
 **Scope.** This records the result of
 [#544](https://github.com/timfpark/collective/issues/544) against
@@ -52,7 +58,7 @@ retained object against its original content identifier (CID) and open
 the page without contacting a service. We can retire a writer but must
 maintain its decoder, including the original limits and error rules.
 
-| Edition | Supported combination in this decision |
+| Edition | Approved for durable use today |
 | --- | --- |
 | Plaintext public | Only [public object v1](../../spec/formats/public-object-v1.md) and [public history v1](../../spec/formats/public-history-v1.md): SHA-256, v1 envelope and codec, canonical namespaced serialization, compression `none`, encryption `none`, public references without keys, no recipient envelope. No compressed alternative. |
 | Capability-encrypted public | **None.** The trial did not test an openly distributed bundle. Private grants cannot qualify this path. |
@@ -154,6 +160,23 @@ This was not an account-store benchmark. Peak resident memory reached
 appeared during temporary I/O. The peak includes earlier work and cannot
 be attributed to one codec. `resource_gate_passed = false`.
 
+## Why prioritize this combination?
+
+- **Adaptive Brotli** was the only compressor to meet both savings
+  targets across all checkpoints combined through five readers. Its
+  slower archive writes and the small savings on a blog with 1,000
+  readers are reasons to keep comparing it with LZ4 and no compression.
+- **CTX** was the only candidate in the combined trial that met the
+  key commitment requirement even when the writer chose the links.
+  This favors the scheme for review, not the unaudited implementation
+  for production.
+- **HPKE with ML-KEM-768** keeps post-quantum protection with smaller
+  envelopes and faster opens than X-Wing in the 1,000-reader trial.
+  It forgoes X-Wing's additional classical protection. Keep X-Wing as
+  the hybrid alternative for comparison. Neither has demonstrated that
+  the complete envelope hides who can read it.
+
+Reconsider these choices if the combination fails the checks below.
 Even a compressed plaintext default would commit us to reproducing
 exact encoder output across upgrades without a passing resource run or
 protected confirmation. Choosing the fastest components separately
@@ -161,7 +184,7 @@ would not even reproduce a tested combination. Waiting costs storage
 for public text and delays private saves, but avoids making an
 unqualified format a permanent dependency.
 
-## What must a replacement preserve?
+## What must any candidate preserve?
 
 These are requirements for reconsideration, **not** new durable rules
 for v1 or permission to write experimental objects.
@@ -202,7 +225,7 @@ between required children and visible links.
 
 The trial bounded a compressed leaf to 1,048,601 decoded bytes, a 2 MiB
 trial frame and a 1 MiB decoder window. Neither those limits nor the
-process memory budget qualify a decoder. Before selection bound raw
+process memory budget qualify a decoder. Before durable selection bound raw
 and decoded bytes, window, working memory, concurrent work, staging,
 links, slots and nesting. Check lengths and arithmetic before allocation.
 Reject excess, unknown formats or schemas, missing or wrong keys,
@@ -250,12 +273,14 @@ exact count. Review that exposure explicitly. Veto any extra disclosure
 of private names, contents, keys, recipients or pin state. Scanning
 every slot and finding no literal identifiers does not prove anonymity.
 
-## What would lift the hold?
+## What would allow qualification to start?
 
 Require **all** of the following for a new human decision:
 
-1. Repeat the integrated comparison on a frozen build, including real
-   measurements on supported devices. Meet the memory cap without
+1. Isolate the source of peak memory use during temporary I/O rather
+   than assuming a particular algorithm caused it. Repeat the integrated
+   comparison on a frozen build with real measurements on supported
+   devices. Meet the memory cap without
    relaxing limits or dropping workloads. Preserve
    [scorecard floors](./0008-scorecard-for-evaluating-changes.md) and
    [safety vetoes](./0034-qualifying-scorecard-dimensions.md). One lost
