@@ -51,8 +51,8 @@ ledger, see [`record` and `history`](./milestones.md).
 
 To inspect a measure before it has a floor, use the separate
 [`product-evidence` commands](./reports.md#opt-in-product-evidence).
-Choose the synthetic example or the installed public CLI walkthrough.
-Neither runs a scorecard suite.
+Choose the synthetic example, [retained access after revocation](./reports.md#retained-access-and-revocation)
+or the installed public CLI walkthrough. None runs a scorecard suite.
 
 ## Supplemental runs
 

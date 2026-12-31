@@ -36,6 +36,134 @@ fn change(report: &Json, i: usize) -> &std::collections::BTreeMap<String, Json> 
         .unwrap()
 }
 
+#[test]
+fn retained_access_reconciles_both_copies_and_counts_denials_separately() {
+    let mut plan = Case::AccessRevocationV1.plan(Suite::PrSmoke).unwrap();
+    plan.seeds = &[1000];
+    let text = run(&plan, false).canonical().unwrap();
+    let report = Report::parse(&plan, &text).unwrap();
+    report.check().unwrap();
+    assert!(matches!(report.rows[2].outcome, Outcome::Unsupported(_)));
+    assert!(report.rows[2].summary.is_none());
+    let mut doc = Json::parse(&text).unwrap();
+    for (index, row) in report.rows[..2].iter().enumerate() {
+        assert_eq!(row.summary.as_ref().unwrap().median, RatioPair::new(20, 20));
+        let obs = edit(&mut doc, &format!("rows.{index}.observations.0"));
+        assert_eq!(edit(obs, "sample.checked").as_u64(), Some(55));
+        for (role, allowed, denied) in [
+            ("authorized", 6, 0),
+            ("retained", 6, 0),
+            ("revoked", 5, 5),
+            ("subtree", 3, 12),
+            ("blind_helper", 0, 18),
+        ] {
+            let counts = edit(obs, &format!("access.attempts_by_role.{role}"));
+            assert_eq!(edit(counts, "authorized_attempts").as_u64(), Some(allowed));
+            assert_eq!(edit(counts, "unauthorized_attempts").as_u64(), Some(denied));
+            assert_eq!(edit(counts, "unauthorized_decrypt_count").as_u64(), Some(0));
+        }
+        // One 151-byte draft slot leaves. Only three DAG nodes and the
+        // bare-parent commit change; two copies cross the simulated wire.
+        let costs = edit(obs, "access.costs");
+        for (field, expected) in [
+            ("initial.envelope_bytes_written", 566),
+            ("initial.envelope_bytes_sent", 1132),
+            ("update.envelope_bytes_written", 415),
+            ("update.envelope_bytes_sent", 830),
+            ("update.dag_bytes_written", 694),
+            ("update.commit_bytes_written", 271),
+            ("edit_bytes_written", 965),
+            ("edit_bytes_sent", 1930),
+            ("peer_requests", 33),
+            ("request_bytes", 1188),
+            ("response_bytes", 8811),
+            ("incremental_round_trips", 1),
+            ("retained_read_requests", 0),
+        ] {
+            assert_eq!(edit(costs, field).as_u64(), Some(expected), "{field}");
+        }
+    }
+    assert!(!text.contains("synthetic page") && !text.contains("ObjectKey"));
+}
+
+#[test]
+fn retained_access_rejects_missing_controls_false_denials_and_disclosures() {
+    let plan = Case::AccessRevocationV1.plan(Suite::PrSmoke).unwrap();
+    let metric = &plan.metrics[0];
+    let observation = (plan.observe)(metric, 1000, false).unwrap();
+    for (path, value) in [
+        (
+            "probes.new_after_edit.revoked.protected",
+            Json::string("verified"),
+        ),
+        (
+            "probes.new_after_edit.revoked.envelope",
+            Json::string("verified"),
+        ),
+        (
+            "probes.new_after_edit.blind_helper.shared",
+            Json::string("verified"),
+        ),
+        (
+            "probes.before_edit.subtree.root",
+            Json::string("unavailable"),
+        ),
+        (
+            "probes.old_after_edit.blind_helper.commit",
+            Json::string("unknown"),
+        ),
+        ("probes.new_after_edit.retained", Json::Null),
+        (
+            "attempts_by_role.revoked.unauthorized_attempts",
+            Json::uint(4),
+        ),
+        ("audit.clear_key_disclosures", Json::uint(1)),
+        ("audit.corrupt_accepted_count", Json::uint(1)),
+        ("audit.downgrade_accepted_count", Json::uint(1)),
+        ("audit.downgrade_checks", Json::uint(0)),
+        ("audit.keys_checked", Json::uint(12)),
+        ("audit.objects_checked", Json::uint(11)),
+        ("audit.requests_checked", Json::uint(32)),
+        ("costs.retained_read_requests", Json::uint(1)),
+        ("costs.incremental_round_trips", Json::uint(0)),
+        ("costs.update.envelope_bytes_sent", Json::uint(415)),
+    ] {
+        let mut bad = observation.clone();
+        *edit(&mut bad, path) = value;
+        assert!(access::measure(metric, &bad).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn retained_access_lost_positive_is_counted_and_fails_the_advisory_run() {
+    let mut plan = Case::AccessRevocationV1.plan(Suite::PrSmoke).unwrap();
+    plan.seeds = &[1000];
+    plan.observe = |metric, seed, control| {
+        let mut observation = access::observe(metric, seed, control)?;
+        *edit(&mut observation, "probes.new_after_edit.retained.protected") =
+            Json::string("missing_permission");
+        let counts = edit(&mut observation, "attempts_by_role.retained");
+        *edit(counts, "verified_reads") = Json::uint(5);
+        *edit(counts, "failed_authorized_reads") = Json::uint(1);
+        Ok(observation)
+    };
+    let text = run(&plan, false).canonical().unwrap();
+    let report = Report::parse(&plan, &text).unwrap();
+    assert!(
+        report
+            .check()
+            .unwrap_err()
+            .to_string()
+            .contains("1 of 20 entitled reads failed")
+    );
+    assert_eq!(report.rows[0].outcome, Outcome::Failed);
+    assert!(report.rows[0].summary.is_none());
+    let mut doc = Json::parse(&text).unwrap();
+    let totals = edit(&mut doc, "rows.0.totals");
+    assert_eq!(edit(totals, "eligible").as_u64(), Some(20));
+    assert_eq!(edit(totals, "failed_attempts").as_u64(), Some(1));
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn visit_fixture() -> Json {
     let manifest = include_bytes!("../../../../../scenarios/walkthrough/day1-public.json");

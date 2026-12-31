@@ -108,3 +108,58 @@ the ordinary `compare`, `record` and `history` inputs.
 
 See [registration and pairing](../internal/scoring.md#register-product-evidence)
 before adding a producer.
+
+## Retained access and revocation
+
+Can a former reader see a correction? Can a helper read the files just by
+keeping them? From the repository root, collect a temporary D6 report:
+
+```sh
+dir=$(mktemp -d "$TMPDIR/retained-access.XXXXXX")
+cargo run --locked -q -p collective-sim-cli -- product-evidence collect \
+  --case access-revocation-v1 --suite pr_smoke --output "$dir/access.json"
+cargo run --locked -q -p collective-sim-cli -- product-evidence validate \
+  --case access-revocation-v1 --suite pr_smoke --candidate "$dir/access.json"
+```
+
+The writer changes one of two pages and leaves one reader out of the
+new access envelope (the grants for the encrypted commit). A blind helper
+copies each edition and supplies a second copy to the reader. With all
+the bytes retained, each role tries the first edition before the edit,
+then both editions afterward. These checks must send **zero requests**.
+
+| Role | First edition, including after the edit | Second edition |
+| --- | --- | --- |
+| Authorized and retained readers, separate grants | Both pages | Both pages |
+| Revoked reader | Both pages | Unchanged page with the old grant only. No new grant, commit, root, changed branch or corrected page. |
+| Subtree guest | Shared page only | Same shared page only |
+| Blind helper | No encrypted content | No encrypted content |
+
+This is [forward revocation](../../../../docs/adrs/0010-read-access-control-key-distribution-and-revocation.md),
+not erasure. Inspect each observation's `access.probes` and
+`access.attempts_by_role`. The rate counts **20 entitled attempts** per
+seed, including failures. The 35 required denials do not raise it. A
+missing or wrong result, lost access, key disclosure, accepted corrupt
+object or accepted keyed reference to plaintext fails the command.
+
+`access.costs.initial` and `update` separate the envelope, commit and
+data bytes written. Bytes sent count raw replies across both copies.
+`edit_bytes_*` includes the changed page, branch, root and new commit,
+not the envelope. `peer_requests`, `request_bytes` and `response_bytes`
+also include two uncached opens: four serial requests starting with the
+commit capability, five starting with its envelope. Their difference is
+`incremental_round_trips`, not elapsed time or a Stage 2 edit-cost unit.
+
+`pr_smoke` uses three recipients and five seeds on direct and simulated
+Tor links. For the [ADR 0008](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md#4-edit-cost)
+example use `--suite nightly` in both commands and add `--release` after
+`cargo run`. It writes 1,000 then 999 recipient slots, not 1,000 hosts.
+The same representative roles run on 20 public seeds per profile,
+including `dual`. Each replay uses four in-process hosts with 1 MiB of
+storage each, at most seven objects per traversal and 100,000 simulator
+steps. Neither label schedules a workflow or runs Holdout.
+
+All inputs are generated. The audit checks literal key bytes, not
+recipient anonymity. This tests existing draft operations, not production
+cryptography or a private CLI. The latter stays `unsupported`. This is
+not independent assurance or a substitute for Stage 2.

@@ -29,9 +29,9 @@ changes to `collective`. Omit `--output` for sorted JSON on stdout.
 Exit 0 means the measurement ran, **not** that a profile qualifies.
 Read `decision`, `blockers` and each candidate's `eligibility`. Missing
 counters, exceeded limits or failed checks stop the run. Neither report
-is a scorecard. Only Smoke seeds are available. The separate
-[#480](https://github.com/timfpark/collective/issues/480) authorization
-work is not scored here.
+is a scorecard. Only Smoke seeds are available. See the separate
+[retained access checks](./reports.md#retained-access-and-revocation)
+for authorization through draft commit envelopes.
 
 ## What the libraries supply
 
