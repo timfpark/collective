@@ -13,7 +13,7 @@ use collective_runtime::{BoxFuture, DurationNs, Semaphore};
 use collective_storage::{LocalStore, LocalStoreError};
 use collective_transport::{
     BoxChunkStream, Bytes, CallOptions, DEFAULT_CALL_TIMEOUT, OperationId, PeerContext,
-    PeerHandler, PeerId, PeerTransport, TransportError,
+    PeerHandler, PeerId, PeerTransport, RequestReply, TransportError,
 };
 
 use crate::collection::wire::{CollectionAccess, InboundScope, is_collection_control_operation};
@@ -354,6 +354,23 @@ fn check_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), PeerClien
 ///
 /// Living-collection control calls require [`Self::with_collection_scope`]
 /// or a client from [`crate::Host::new_for_collection`].
+///
+/// # Outbound session boundary
+///
+/// `PeerClient` is intentionally generic over `T: PeerTransport` so contract
+/// doubles such as [`collective_transport::LoopbackPeerTransport`] can inject
+/// raw response faults without a handshake. It does **not** authenticate `T`.
+/// For durable public reads ([`FormatPolicy::DurableOnly`]), callers must
+/// construct `PeerClient` or [`crate::Host`] over a verified
+/// [`collective_transport::ContactScope::PublicDirect`]
+/// [`collective_transport::ClientRole::Reader`]
+/// [`collective_transport::RoutedSession`] opened via
+/// [`collective_transport::TransportRouter::open_session`] with no
+/// address-only fallback backend. `RoutedSession` rechecks the verified server
+/// identity, route generation and live validity before writing any request
+/// bytes, rejecting unverified, mismatched, expired or revoked routes without
+/// sending the requested [`Cid`]. Wiring and enforcing real TLS-bound HTTP
+/// public-reader sessions belongs to issue #556.
 #[derive(Clone)]
 pub struct PeerClient<T = Arc<dyn PeerTransport>> {
     pub(crate) transport: T,
@@ -501,6 +518,11 @@ impl<T: PeerTransport> PeerClient<T> {
     /// (ADR 0009: transport caps must never penalize honest peers), clamps
     /// larger caps, and marks `idempotent = true`. The public wire limit is
     /// always [`ObjectBounds::PUBLIC_V1`], not a configurable draft bound.
+    ///
+    /// In [`FormatPolicy::DurableOnly`], `PeerClient` remains transport-generic
+    /// and relies on the caller (and issue #556 for real HTTP + TLS) to supply
+    /// a verified public-direct reader [`collective_transport::RoutedSession`]
+    /// so unverified routes are rejected before sending the CID.
     ///
     /// # Errors
     ///
@@ -1126,8 +1148,25 @@ impl<S: LocalStore + 'static> PeerHandler for HostPeerHandler<S> {
         op: OperationId,
         payload: Bytes,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
+        Box::pin(async move {
+            self.handle_request_reply(ctx, op, payload)
+                .await?
+                .into_bytes()
+        })
+    }
+
+    fn handle_request_reply<'a>(
+        &'a self,
+        ctx: &'a PeerContext,
+        op: OperationId,
+        payload: Bytes,
+    ) -> BoxFuture<'a, Result<RequestReply, TransportError>> {
         if self.policy.allows_draft() && self.scope.is_none() && ctx.session().is_none() {
-            return self.dispatch_request(ctx, op, payload);
+            return Box::pin(async move {
+                self.dispatch_request(ctx, op, payload)
+                    .await
+                    .map(RequestReply::new)
+            });
         }
         Box::pin(async move {
             if ctx.is_cancelled() {

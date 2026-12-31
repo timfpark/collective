@@ -10,7 +10,10 @@
 - [`PeerClient`](../../src/peer.rs) rejects unverifiable CIDs and undersized
   response caps before dialing. Hash the exact response before decoding the
   envelope. Only integrity mismatches and malformed responses warrant peer
-  penalties, not payload or envelope failures after verification.
+  penalties, not payload or envelope failures after verification. `PeerClient`
+  stays transport-generic for contract doubles; outbound enforcement of real
+  TLS-bound public-direct `Reader` `RoutedSession`s (rejecting unverified
+  routes before sending the CID) belongs to `#556`.
 - `HostPeerHandler` serves `GetObject` from `LocalStore` but delegates
   `HasObject` to [durability checks](../../src/replication/completeness.rs).
   An unflushed object is absent for this probe. An unfamiliar envelope cannot
@@ -22,7 +25,9 @@
 - The public object scope uses the [same admission gate](../../src/collection/wire/share.rs)
   as collection shares, without a draft collection binding. Only draft
   handlers may dispatch unscoped calls. Check the exact CID grant before
-  returning `NotFound` even for unfamiliar durable CIDs. The
+  returning `NotFound` even for unfamiliar durable CIDs, and return a
+  `RequestReply` carrying the narrower grant and concurrency slot through
+  delivery or cancellation. The
   [contract tests](../../tests/host_orchestration/public_object_read.rs)
   use the published binaries and session doubles.
 
@@ -35,8 +40,8 @@
 - [`share.rs`](../../src/collection/wire/share.rs) checks the accepting
   listener, live admission, operation, decoded resource, consent and limits
   before storage access. Keep cancellation, byte limits and the concurrency
-  slot through the last stream pull. Never infer authority from a source
-  label, request bytes or read keys.
+  slot through the last reply byte (via `RequestReply`) or stream pull.
+  Never infer authority from a source label, request bytes or read keys.
 - [All four calls](../../src/collection/wire/mod.rs) are control traffic.
   The [handler](../../src/collection/wire/handler.rs) holds the write permit
   only for local reads. Rebuild proof evidence at the requested position,

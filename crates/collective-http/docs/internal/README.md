@@ -23,8 +23,9 @@
   input before dispatch and holds the permit through response writes. Tie
   the handler's cancellation token to the exchange, not to peer headers.
   Derive a child context per request. Guard the connection while waiting
-  for input, then refresh admission before dispatch and keep that narrower
-  lease through response writes.
+  for input, then refresh admission before dispatch and keep both that
+  session lease and any narrower `RequestReply` grant and resource permit
+  through response writes.
 - The [bulk writer](../../src/server/stream.rs) watches the request half
   for disconnect while waiting for the producer or flushing a record.
   Report a producer timeout only at a record boundary if the status can

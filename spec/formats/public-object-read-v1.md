@@ -67,13 +67,19 @@ success = raw
 ## Permission and lifetime
 
 Use a previously verified public session. Following
-[ADR 0022](../../docs/adrs/0022-peer-session-authentication.md), check
-the accepting listener, current admission, reader role, limits and live
-permission for this operation and **this CID** before lookup, even on
-reuse. Deny by default. A CID, a connection, a cached copy and a grant
-for a parent confer no permission. Never disclose presence on denial.
-Keep the concurrency slot and enforce consent until the reply completes.
-No discovery, change of pool or alternate route is part of the call.
+[ADR 0022](../../docs/adrs/0022-peer-session-authentication.md), on the
+outbound side select and verify a live public-direct `Reader` session
+before dispatch, rejecting unverified, mismatched, expired or revoked
+routes without sending the CID (real TLS + HTTP session establishment
+and route enforcement belong to
+[#556](https://github.com/timfpark/collective/issues/556)). On the
+inbound side check the accepting listener, current admission, reader
+role, limits and live permission for this operation and **this CID**
+before lookup, even on reuse. Deny by default. A CID, a connection, a
+cached copy and a grant for a parent confer no permission. Never
+disclose presence on denial. Keep the concurrency slot and enforce
+consent until the reply completes. No discovery, change of pool or
+alternate route is part of the call.
 
 One idempotent call has a finite end-to-end timeout (default 30 seconds)
 on the injected monotonic clock, including connection setup and receipt

@@ -3,11 +3,11 @@
 #[path = "../../../collective-transport/tests/support/sessions.rs"]
 mod sessions;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use collective_host::recovery::{OP_GET_RECOVERY_FRAGMENT, OP_GET_RECOVERY_RECORD};
@@ -19,13 +19,15 @@ use collective_host::{
     ShareResource, encode_get_object_request_with_policy,
 };
 use collective_object::{Cid, FormatPolicy, ObjectBounds};
-use collective_runtime::{CancellationToken, ChaCha20RngSource, DurationNs, InstantNs, TaskGroup};
+use collective_runtime::{
+    BoxFuture, CancellationToken, ChaCha20RngSource, DurationNs, InstantNs, TaskGroup,
+};
 use collective_storage::protection::scripted::{ScriptedEntropy, ScriptedKeyProvider};
 use collective_storage::{LocalStore, MemoryLocalStore, ProtectedMemoryStore};
 use collective_transport::{
-    Bytes, CallOptions, ContactScope, FaultAction, OperationId, PeerContext, PeerHandler, PeerId,
-    PeerTransport, Permission, RoutedSession, ScopedPeer, ServingRole, StreamOptions,
-    TransportError, TransportKind,
+    BoxChunkStream, Bytes, CallOptions, ContactScope, FaultAction, OperationId, PeerContext,
+    PeerHandler, PeerId, PeerTransport, Permission, RoutedSession, ScopedPeer, ServingRole,
+    StreamOptions, TransportError, TransportKind,
 };
 use serde_json::Value;
 
@@ -380,4 +382,181 @@ fn check_the_exact_grant_before_lookup_and_interrupt_pending_reads_on_reuse() {
     let cancelled = Err(PeerClientError::Transport(TransportError::Cancelled));
     assert_eq!(next.as_mut().poll(&mut cx), Poll::Ready(cancelled.clone()));
     assert_eq!(block_on_ready(get(&allowed)), cancelled);
+}
+
+struct BackpressuredTransport {
+    peer: PeerId,
+    handler: Arc<dyn PeerHandler>,
+    pause_next: Mutex<Option<CancellationToken>>,
+    delivered: Arc<Mutex<Vec<u8>>>,
+}
+
+impl PeerTransport for BackpressuredTransport {
+    fn request<'a>(
+        &'a self,
+        peer: &'a PeerId,
+        op: OperationId,
+        payload: Bytes,
+        opts: CallOptions,
+    ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
+        Box::pin(async move {
+            if peer != &self.peer {
+                return Err(TransportError::Unreachable);
+            }
+            let ctx = PeerContext::new(TransportKind::DirectTcp, opts.cancel.child_token());
+            let reply = self.handler.handle_request_reply(&ctx, op, payload).await?;
+            let pause = self.pause_next.lock().unwrap().take();
+            let deliver = async {
+                let bytes = reply.bytes();
+                let split = pause
+                    .as_ref()
+                    .map_or(bytes.len(), |_| bytes.len().saturating_sub(1).max(1));
+                reply.check()?;
+                self.delivered
+                    .lock()
+                    .unwrap()
+                    .extend_from_slice(&bytes[..split]);
+                if let Some(release) = pause {
+                    release.cancelled().await;
+                }
+                if split < bytes.len() {
+                    reply.check()?;
+                    self.delivered
+                        .lock()
+                        .unwrap()
+                        .extend_from_slice(&bytes[split..]);
+                }
+                Ok(bytes.clone())
+            };
+            let result = match reply.validity() {
+                Some(validity) => validity.guard(deliver).await,
+                None => deliver.await,
+            };
+            drop(reply);
+            result
+        })
+    }
+
+    fn open_stream<'a>(
+        &'a self,
+        _: &'a PeerId,
+        _: OperationId,
+        _: Bytes,
+        _: StreamOptions,
+    ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
+        Box::pin(async { Err(TransportError::Rejected) })
+    }
+}
+
+#[test]
+fn backpressured_reply_holds_slot_and_stops_on_cid_grant_revocation() {
+    let net = TestNet::new();
+    let archive = public_store(3);
+    let suite = manifest();
+    let first_row = &suite["valid"][0];
+    let second_row = &suite["valid"][1];
+    let first_cid = target(first_row);
+    let second_cid = target(second_row);
+    let first_raw = fixture("public-object-v1", first_row["response"].as_str().unwrap());
+    let second_raw = fixture("public-object-v1", second_row["response"].as_str().unwrap());
+    assert!(first_raw.len() > 1);
+    block_on_ready(async {
+        archive
+            .store()
+            .put_object(&first_cid, Arc::from(first_raw.as_ref()))
+            .await
+            .unwrap();
+        archive
+            .store()
+            .put_object(&second_cid, Arc::from(second_raw.as_ref()))
+            .await
+            .unwrap();
+    });
+
+    let peer = PeerId::new("archive");
+    let service = sessions::Service::new(
+        net.clock.clone(),
+        ScopedPeer {
+            scope: ContactScope::PublicDirect,
+            role: ServingRole::Server,
+            peer_id: peer.clone(),
+        },
+    );
+    let limits = ShareLimits {
+        max_request_bytes: 1024,
+        max_response_bytes: ObjectBounds::PUBLIC_V1.max_raw_object_bytes,
+        max_stream_bytes: 0,
+        max_concurrent: 1,
+    };
+    let first_revoked = CancellationToken::new();
+    let second_revoked = CancellationToken::new();
+    let grants = BTreeMap::from([
+        (first_cid.clone(), first_revoked.clone()),
+        (second_cid.clone(), second_revoked),
+    ]);
+    let host = net
+        .host(
+            HostConfig::new(peer.clone()).with_policy(DURABLE),
+            1,
+            archive.store(),
+        )
+        .with_public_object_share(service.listener.clone(), limits, move |call| {
+            let ShareResource::Object(cid) = call.resource else {
+                panic!("not an object read")
+            };
+            grants.get(&cid).map(|revoked| Permission {
+                until: InstantNs(1_000_000_000),
+                revoked: revoked.clone(),
+            })
+        })
+        .unwrap();
+
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let pause = CancellationToken::new();
+    let transport = Arc::new(BackpressuredTransport {
+        peer: peer.clone(),
+        handler: service.handler(host.peer_handler()),
+        pause_next: Mutex::new(Some(pause.clone())),
+        delivered: Arc::clone(&delivered),
+    });
+    let channel =
+        block_on_ready(service.connect(None, b"backpressure-window", transport, false)).unwrap();
+    let client = PeerClient::new(channel.clone()).with_policy(DURABLE);
+
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut first = pin!(client.get_object(&peer, &first_cid));
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+
+    // Lookup completed and a partial prefix was delivered, but the last byte
+    // is still blocked on backpressure while the single concurrency slot stays held.
+    let delivered_before_revoke = delivered.lock().unwrap().len();
+    assert!(delivered_before_revoke > 0);
+    assert!(delivered_before_revoke < first_raw.len());
+    assert_eq!(
+        block_on_ready(client.get_object(&peer, &second_cid)),
+        Err(PeerClientError::Transport(TransportError::Overloaded))
+    );
+
+    // Revoke only the first CID's grant while keeping the verified session alive.
+    first_revoked.cancel();
+    assert!(channel.verified().check().is_ok());
+    assert_eq!(
+        first.as_mut().poll(&mut cx),
+        Poll::Ready(Err(PeerClientError::Transport(TransportError::Cancelled)))
+    );
+
+    // Clearing backpressure delivers no additional bytes for the revoked reply.
+    pause.cancel();
+    assert_eq!(delivered.lock().unwrap().len(), delivered_before_revoke);
+
+    // The single concurrency slot is released and the still-valid session can
+    // fetch another permitted CID, while the revoked CID stays cancelled.
+    assert_eq!(
+        block_on_ready(client.get_object(&peer, &second_cid)),
+        Ok(second_raw)
+    );
+    assert_eq!(
+        block_on_ready(client.get_object(&peer, &first_cid)),
+        Err(PeerClientError::Transport(TransportError::Cancelled))
+    );
 }

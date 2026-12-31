@@ -72,7 +72,9 @@ for restoration without addresses. No statement authenticates a session.
   instance, not by name. Keep all verifier doubles in tests.
 - [`validity`](../../src/session/validity.rs) races pending work against
   revocations and the earliest deadline. Check again after polling so
-  late bytes cannot escape. See the [race tests](../../tests/contacts/sessions.rs).
+  late bytes cannot escape. [`RequestReply`](../../src/contract.rs) carries
+  any narrower handler-owned validity lease and resource guard across
+  bounded reply delivery. See the [race tests](../../tests/contacts/sessions.rs).
 
 ## Inject faults deterministically
 

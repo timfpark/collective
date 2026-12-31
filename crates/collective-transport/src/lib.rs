@@ -29,7 +29,7 @@ pub use contact::{
     ContactRecord, ContactRevision, ContactRoutes, ContactScope, ContactTimeNs, ContactUpdate,
     ContactVerifier, Freshness, ResolvedContact, ScopedPeer, ServingRole, SessionRoute,
 };
-pub use contract::{PeerHandler, PeerTransport};
+pub use contract::{PeerHandler, PeerTransport, RequestReply};
 pub use dialer::{
     AcceptedStream, AsyncByteStream, BoxAsyncStream, SessionStream, StreamDialer, StreamListener,
     box_async_stream,

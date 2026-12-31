@@ -10,8 +10,8 @@ use collective_object::{Cid, CollectionId, FormatPolicy, ShardId};
 use collective_runtime::{OwnedSemaphorePermit, Semaphore};
 use collective_transport::{
     BoxChunkStream, Bytes, ChunkStream, ClientRole, ContactScope, DEFAULT_MAX_REQUEST_BYTES,
-    OperationId, PeerContext, PeerId, Permission, ServingRole, SessionAcceptor, SessionValidity,
-    TransportError, VerifiedSession,
+    OperationId, PeerContext, PeerId, Permission, RequestReply, ServingRole, SessionAcceptor,
+    SessionValidity, TransportError, VerifiedSession,
 };
 
 use super::{CollectionRequest, CollectionScope, InboundScope, is_collection_control_operation};
@@ -291,12 +291,15 @@ impl CallPermit {
     pub(crate) async fn request(
         self,
         work: impl Future<Output = Result<Bytes, TransportError>>,
-    ) -> Result<Bytes, TransportError> {
+    ) -> Result<RequestReply, TransportError> {
         let bytes = self.validity.guard(work).await?;
         if bytes.len() > self.limits.max_response_bytes {
             return Err(TransportError::Rejected);
         }
-        Ok(bytes)
+        self.validity.check()?;
+        Ok(RequestReply::new(bytes)
+            .with_validity(self.validity)
+            .with_guard(self.slot))
     }
 
     pub(crate) async fn stream(

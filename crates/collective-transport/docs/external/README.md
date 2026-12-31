@@ -10,7 +10,9 @@ module links to Rust `//!` and `///` comments for exact contracts and defaults.
   interprets the address bytes in an `EndpointDescriptor`.
 - [`contract`](../../src/contract.rs): Use `PeerTransport::request` for a
   bounded response or `open_stream` for chunks. Implement `PeerHandler` to
-  serve both with the caller information in `PeerContext`.
+  serve both with the caller information in `PeerContext`, returning a
+  `RequestReply` from `handle_request_reply` when a narrower validity lease
+  or concurrency permit must stay active through reply delivery.
 - [`options`](../../src/options.rs): Set timeouts, byte caps, and cancellation
   with `CallOptions` or `StreamOptions`. Mark a request `idempotent` only if
   it is safe to repeat.
