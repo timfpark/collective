@@ -77,8 +77,8 @@ struct Weekly {
 }
 
 impl Device {
-    fn stop(&self) -> u64 {
-        self.lost_at.unwrap_or(END).min(END)
+    fn stop(&self, end: u64) -> u64 {
+        self.lost_at.unwrap_or(end).min(end)
     }
 
     /// Shift a whole session, not its duration. Include adjacent weeks so
@@ -99,8 +99,8 @@ impl Device {
         }
     }
 
-    fn power(&mut self, id: HostId, events: &mut Vec<(u64, Action)>) {
-        let stop = self.stop();
+    pub(super) fn power(&mut self, id: HostId, end: u64, events: &mut Vec<(u64, Action)>) {
+        let stop = self.stop(end);
         let mut times = BTreeSet::from([0]);
         times.extend(&self.reboots);
         for spans in [&mut self.awake, &mut self.away, &mut self.crashes] {
@@ -136,7 +136,7 @@ impl Device {
                 state = HostState::Running;
             }
         }
-        if stop < END {
+        if stop < end {
             events.push((stop, Action::Lose(id)));
         }
     }
@@ -158,7 +158,7 @@ impl Calendar {
         let mut events = Vec::new();
         let reader = Device::default();
         for (i, id) in PROVIDERS.into_iter().enumerate() {
-            self.devices[i].power(id, &mut events);
+            self.devices[i].power(id, END, &mut events);
             // Union cuts per link, independent of power. Neither endpoint
             // can heal a link still down at the other end.
             let device = &self.devices[i];
@@ -170,7 +170,7 @@ impl Calendar {
                     .chain(&other.outages)
                     .copied()
                     .collect();
-                let stop = device.stop().min(other.stop());
+                let stop = device.stop(END).min(other.stop(END));
                 for (start, end) in merge_intervals(cuts) {
                     if start < end && start < stop {
                         events.push((start, Action::Cut(peer, id)));

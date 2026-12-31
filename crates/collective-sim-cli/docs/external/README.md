@@ -67,6 +67,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`publication-experiment`](./publication-experiment.md) compares two
   approved blog releases with and without a separate history of local saves.
   It checks what readers can see and measures storage, recovery and traffic.
+- [`catch-up-experiment`](./catch-up-experiment.md) reopens a blog after
+  one or 90 days. Compare a fixed citation, following on use and fetching
+  every missed public tree, including when some evidence or files are gone.
 - [`content-encryption-experiment`](./content-encryption-experiment.md)
   pairs experiment-only CTX and AEGIS-256 with public v1 for synthetic
   imports, reads and edits. Use `--local` for processor and memory costs

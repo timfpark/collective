@@ -28,6 +28,10 @@ cargo test --locked -p collective-sim-cli --test sim_cli_e2e calendar \
   -- --ignored
 ```
 
+For [blog catch-up](../external/catch-up-experiment.md), `during_absence`
+expands one away window through the return instant. Include the wake
+at day 90 without extending the ordinary calendar's scoring period.
+
 ## Count storage and surviving data
 
 - [`SamplingLocalStore`](../../src/stage2/observer.rs) wraps `SimLocalStore`

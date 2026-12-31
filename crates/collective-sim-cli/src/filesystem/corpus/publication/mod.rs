@@ -1,6 +1,7 @@
 //! ADR 0033 advisory trial. Keep local operations off the network, and the
 //! extra audit traffic outside both readers' timed publication windows.
 
+pub(crate) mod catch_up;
 mod fixture;
 mod history;
 mod network;

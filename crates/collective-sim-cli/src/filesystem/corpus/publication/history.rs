@@ -42,13 +42,15 @@ pub(super) fn collection() -> Result<CollectionId, Error> {
 // The role-separated test-vector convention, not real signatures.
 pub(super) struct Verify;
 
-fn ticket(key: &PublisherPublicKey, body: &[u8]) -> Cid {
+pub(super) fn ticket(key: &PublisherPublicKey, body: &[u8]) -> Cid {
     Cid::from_draft_sha256(&[b"fixture-pub-sig-v1\0".as_slice(), key.as_bytes(), body].concat())
 }
 
 impl CollectionVerifier for Verify {
-    fn verify_governance(&self, _: &GovernancePublicKey, _: &[u8], _: &[u8]) -> bool {
-        false // Only the pinned genesis policy is in this trial.
+    fn verify_governance(&self, key: &GovernancePublicKey, body: &[u8], sig: &[u8]) -> bool {
+        Cid::from_draft_sha256(&[b"fixture-gov-sig-v1\0".as_slice(), key.as_bytes(), body].concat())
+            .digest()
+            == sig
     }
 
     fn verify_publisher(&self, key: &PublisherPublicKey, body: &[u8], sig: &[u8]) -> bool {

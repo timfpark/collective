@@ -200,6 +200,16 @@ samples the same store before and after retirement. See the
 [trial limits](../external/publication-experiment.md) and
 [failure tests](../../src/filesystem/corpus/publication/tests.rs).
 
+The [catch-up driver](../../src/filesystem/corpus/publication/catch_up/mod.rs)
+starts each arm with the same P1 pin. Keep the [timeline and answers](../../src/filesystem/corpus/publication/catch_up/fixture.rs)
+out of the [reader](../../src/filesystem/corpus/publication/catch_up/reader.rs).
+Accept the newest signed head before fetching its target. Check historical
+proofs without resubmitting them as current heads. Bind the file before
+pausing. The [grant and fault hook](../../src/filesystem/corpus/publication/catch_up/wire.rs)
+use exact requests, not call ordinals. Reconcile two traffic batches
+at the proof/content boundary. See the [paired results](../external/catch-up-experiment.md)
+and [failure tests](../../src/filesystem/corpus/publication/catch_up/tests.rs).
+
 The [content trial](../../src/filesystem/corpus/content/mod.rs) freezes one
 [workload](../../src/filesystem/corpus/content/fixture.rs) before writing
 public v1 and two experimental private graphs. Pin the

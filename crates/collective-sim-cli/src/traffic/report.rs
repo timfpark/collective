@@ -315,6 +315,8 @@ pub(crate) struct Batch {
     pub wire: Wire,
     pub failed: usize,
     pub retries: usize,
+    pub not_found: usize,
+    pub not_found_wire: Wire,
     pub details: Json,
 }
 
@@ -361,11 +363,19 @@ impl Probe {
             return Err(RunError::new("unreconciled traffic batch"));
         }
         let attempts = &ledger.attempts;
+        let missing = Outcome::Error(TransportError::NotFound);
         Ok(Batch {
             requests: attempts.len() as u64,
             wire: summary.total.all,
             failed: attempts.iter().filter(|a| a.outcome.failed()).count(),
             retries: attempts.iter().filter(|a| a.retry_of.is_some()).count(),
+            not_found: attempts.iter().filter(|a| a.outcome == missing).count(),
+            not_found_wire: summary
+                .outcomes
+                .get(missing.label())
+                .copied()
+                .unwrap_or_default()
+                .all,
             details: object([
                 ("attempts", Attempt::counts(attempts)),
                 ("total", summary.total.json()),

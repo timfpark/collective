@@ -47,6 +47,13 @@ before applying the 5% test. Keep each edit, retention and network case
 separate. The deliberately disclosing commit tests the auditor only.
 Do not score it or count the second run of a seed.
 
+The [catch-up comparison](../../src/filesystem/corpus/publication/catch_up/report.rs)
+counts one pair only after both private histories produce identical
+reader observations and each run replays exactly. Never credit fallback
+as a current page or drop failed seeds. Only the [90-day, 90-release
+case](../external/catch-up-experiment.md#paired-results) decides the
+advisory verdict. A single safety violation stops the experiment.
+
 The [filesystem summaries](../../src/filesystem/corpus/gate/observations.rs)
 use `paired_raw_statistics` on integer nanoseconds without setting a
 practical threshold or declaring a winner. Compare per-seed median file
