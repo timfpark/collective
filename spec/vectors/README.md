@@ -40,6 +40,10 @@ against the same frozen examples. The Node.js verifier and the Rust
 library check the bindings, each manifest and every listed binary.
 Add new versions alongside the frozen suites, never in their place.
 
+The [public collection checks](../README.md#check-the-public-collection-candidate)
+use a separate test-only table. Node.js and Rust check the same records,
+signature inputs, update traces and policy chain limit offline.
+
 `draft-object-v0`, `draft-entity-v0`, `draft-namespaced-library-v0`,
 `draft-file-v0`, `draft-file-cutoffs-v0`,
 `draft-file-index-v0`, `draft-directory-v0`, `draft-ordered-directory-v0`,

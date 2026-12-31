@@ -5,19 +5,17 @@ import { objectBounds, requiredLinks } from "./public.mjs";
 
 const standalone = new Set(["cid", "text_cid", "reference"]);
 
-export function loadSuite(format, bounds) {
+export function loadExamples(format, bounds, status, groups) {
   const dir = join(import.meta.dirname, "../vectors", format);
   const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
   assert.equal(manifest.format, format);
-  assert.equal(manifest.status, "frozen");
+  assert.equal(manifest.status, status);
   assert.equal(manifest.bindings, "bindings.json");
   assert.equal(manifest.table_version, 1);
   assert.deepEqual(manifest.bounds, bounds);
 
   const cases = [];
-  const names = new Map();
-  const objects = new Map();
-  for (const group of ["valid", "boundary", "malformed"]) {
+  for (const group of groups) {
     const rows = manifest[group];
     assert(rows.length > 0, `Empty ${format}/${group}`);
     const files = readdirSync(join(dir, group)).filter(name => name.endsWith(".bin"));
@@ -26,12 +24,21 @@ export function loadSuite(format, bounds) {
       assert.equal(row.file, `${group}/${row.id}.bin`);
       assert.equal("expected_error" in row, group === "malformed", row.file);
       const raw = readFileSync(join(dir, row.file));
-      cases.push({ row, raw });
-      if (group !== "malformed") {
-        assert(!names.has(row.id), `Duplicate example: ${row.id}`);
-        names.set(row.id, row.cid);
-        if (!standalone.has(row.kind)) objects.set(row.cid, raw);
-      }
+      cases.push({ group, row, raw });
+    }
+  }
+  return { dir, manifest, cases };
+}
+
+export function loadSuite(format, bounds) {
+  const { manifest, cases } = loadExamples(format, bounds, "frozen", ["valid", "boundary", "malformed"]);
+  const names = new Map();
+  const objects = new Map();
+  for (const { group, row, raw } of cases) {
+    if (group !== "malformed") {
+      assert(!names.has(row.id), `Duplicate example: ${row.id}`);
+      names.set(row.id, row.cid);
+      if (!standalone.has(row.kind)) objects.set(row.cid, raw);
     }
   }
   function cid(name) {
@@ -91,8 +98,9 @@ function logicalFields(row) {
 
 // Encode checked logical values only. Neither the visible links nor any hex
 // chunk from the example is an input to this reconstruction.
-function u(value) {
+export function u(value) {
   let n = BigInt(value);
+  assert(n >= 0n && n < (1n << 64n));
   const bytes = [];
   do {
     const group = Number(n & 0x7fn);
@@ -102,11 +110,11 @@ function u(value) {
   return Buffer.from(bytes);
 }
 
-function binary(hex) {
+export function binary(hex) {
   return Buffer.from(hex, "hex");
 }
 
-function text(value) {
+export function text(value) {
   const bytes = Buffer.from(value);
   return Buffer.concat([u(bytes.length), bytes]);
 }

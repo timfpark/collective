@@ -109,16 +109,25 @@ the count including genesis must fail before reading any new bytes.
 
 ## Offline checks
 
-With workspace dependencies cached, run from the repository root:
+From the repository root, run the independent reader with Node.js 24
+alone. The Rust comparison needs cached workspace dependencies.
 
 ```sh
+node --test spec/verifiers/collection.test.mjs
 cargo test --locked --offline -p collective-object -p collective-parity \
   --test candidate_public_collection_v1
 ```
 
+The [Node.js suite](../../verifiers/collection.test.mjs) checks all 184
+binary examples, 47 traces and the expanded 1,024-policy chain. It uses
+the built-in signer only to reproduce the synthetic chain. Its
+[strict verifier](../../verifiers/ed25519.mjs) checks points, scalars
+and the exact signature equation with `BigInt` and SHA-512.
+[The conformance command](../../../tools/check-spec-conformance) includes
+this suite alongside the frozen public examples.
+
 The [object tests](../../../crates/collective-object/tests/candidate_public_collection_v1.rs)
 check wire conformance and isolation. The [parity tests](../../../crates/collective-parity/tests/candidate_public_collection_v1.rs)
-provide strict signature verification and replay the traces. These are
-two Rust test targets, **not** independent qualification. A separate
-reader written from the specifications and examples alone must agree
-before [review of final bytes](../../../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers).
+verify signatures and replay the traces in Rust. Agreement on these
+test bindings is not [review of final bytes](../../../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers)
+or permission to use them for durable data.
