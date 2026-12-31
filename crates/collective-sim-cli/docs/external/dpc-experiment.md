@@ -9,6 +9,83 @@ established anonymity. Human review must cover their composition, key
 handling, private compression policy and observable metadata. Timings
 and negative tests cannot supply it.
 
+## Full and build-host evidence for DPC-6
+
+**Reject this run on memory; no durable recommendation.** The local
+process peaked at **958,529,536 B (914.125 MiB)** against 768 MiB.
+`resource_gate_passed = false`. The first over-limit sample was during
+temporary I/O. The high-water mark includes all preceding arms, so it
+cannot identify an individual codec's allocation. No independent human
+review or protected run took place.
+
+Full at `8a370b0fa5e725aa11b19cb505623b85631301ab`, release, 20 workers.
+All 840 arm/network/seed results matched replay and the local archive
+fingerprints. Each network had 420 runs, each with 115 supported requests,
+two unavailable cold opens, one rejected corrupt reply and two retries
+(one read, one edit). All 115 reopened offline after recovery. Retained
+repeats sent zero bytes. No scope, extra-request, p95 or deadline veto.
+The largest object was 1,208,321 B.
+
+**Byte screen only.** Median percentage reductions, retained / cold
+sender bytes. Direct and simulated Tor gave identical byte deltas,
+tested separately, not pooled. Private rows include CTX and grants.
+
+| Protection, initial readers | Blog LZ4 | Blog Brotli | Mixed LZ4 | Mixed Brotli |
+| --- | ---: | ---: | ---: | ---: |
+| Public | 91.92 / 78.73 | 92.28 / 79.03 | 28.95 / 33.64 | 31.40 / 36.48 |
+| ML-KEM, 1 | 75.57 / 46.45 | 75.85 / 46.62 | 28.94 / 33.60 | 31.38 / 36.44 |
+| ML-KEM, 5 | 50.23 / 21.01 | 50.42 / 21.09 | 28.90 / 33.49 | 31.34 / 36.32 |
+| ML-KEM, 1,000 | 0.60 / 0.15 | 0.60 / 0.15 | 22.07 / 18.84 | 23.93 / 20.43 |
+| X-Wing, 1 | 75.34 / 46.07 | 75.63 / 46.24 | 28.94 / 33.60 | 31.38 / 36.44 |
+| X-Wing, 5 | 49.74 / 20.62 | 49.93 / 20.70 | 28.90 / 33.49 | 31.34 / 36.32 |
+| X-Wing, 1,000 | 0.58 / 0.15 | 0.58 / 0.15 | 22.00 / 18.62 | 23.86 / 20.19 |
+
+Both writers cleared both margins on mixed and on blogs through five
+readers. Prefer `none` for the 1,000-reader blog and dense media (zero
+savings). Across **all** checkpoints only Brotli through five readers
+cleared both margins. Every passing endpoint had `n = 20`, two-sided
+`p = 0.00000190735`. Network draws varied time, not these byte counts.
+For example, ML-KEM-5 blog Brotli's paired 95% intervals were
+[-56,996, -56,996] B retained and [-65,138, -65,138] B cold. They do
+not measure uncertainty across different folders.
+
+For Brotli with five ML-KEM readers, protection added 103,980 graph
+bytes, 104,259 envelope bytes, 8,736 separate key bytes and 210 pin
+bytes over public. The one-byte correction changed six objects (7,052 B),
+reusing one. Undo added 7,047 B versus zero for public. Per useful byte
+the complete workflow retained 0.906 B, sent 4.919 B and spent 0.906 B
+of that traffic repairing the lost copy.
+
+Cold journal, five requests public or six private. Virtual p95 to the
+first verified MiB in ms, whole-read throughput in decimal MB/s and
+p95 repair in seconds. Each cell is **direct / simulated Tor**.
+
+| Arm | First MiB | MB/s | Repair |
+| --- | ---: | ---: | ---: |
+| Public none | 628 / 1,369 | 1.74 / 0.97 | 29.34 / 66.12 |
+| Public Brotli | 113 / 855 | 11.82 / 1.85 | 28.02 / 64.81 |
+| ML-KEM, 5, none | 653 / 1,648 | 1.71 / 0.88 | 29.66 / 68.90 |
+| ML-KEM, 5, Brotli | 139 / 1,134 | 10.59 / 1.55 | 28.33 / 67.59 |
+| X-Wing, 1,000, Brotli | 780 / 1,774 | 2.98 / 1.13 | 39.22 / 78.48 |
+
+**Local, not virtual:** Apple M5 Max, 18 cores, 128 GiB, macOS 26.7.4
+arm64, APFS, Rust 1.100.0. All 1,803 leaf encode/decode pairs and 72
+grant cases met their CPU and applicable wall limits. Grant maxima:
+62,289 us CPU and 63.451 ms wall. Median journal open CPU with ML-KEM-5
+was 11.012 ms uncompressed and 2.640 ms Brotli. Median write / sync /
+read wall times for those archives were 5.314 / 6.389 / 2.912 ms and
+111.027 / 7.640 / 2.918 ms. Smaller objects did not guarantee faster I/O.
+
+SHA-256 of the executable and reports (local timings are run-specific).
+Input prefixes: personal web `2c4442308593`, mixed `a0dab3589643`,
+extended `99c906facbdb`, direct `f2574ac3d27e`, Tor `b8a3115014ba`.
+
+```text
+release  367b47b516958868af0b33ade0fb651c19ff010363d0452a7e39a9ce19119f35
+Full     145310e35f88cee6642a66bad1ccfa90f485c591f4fbd6754e6c97ad057eb08c
+local    697ccee7adc7596711e6ba3b0027a47e085ea0905fb362555e23bc2f3381df04
+```
+
 ## Reproduce the comparison
 
 Use one release executable from the repository root. Full requires
