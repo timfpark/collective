@@ -36,19 +36,27 @@ or network access is needed. [The full check](../tools/check) runs both suites.
 
 ## Check the public collection candidate
 
-Run the two **offline test targets** against the [same synthetic records](./vectors/candidate-public-collection-v1/README.md):
+Run the independent Node.js 24 verifier and the two Rust test targets
+offline against the [same synthetic records](./vectors/candidate-public-collection-v1/README.md):
 
 ```sh
+node --test spec/verifiers/collection.test.mjs
 cargo test --locked --offline -p collective-object -p collective-parity \
   --test candidate_public_collection_v1
 ```
 
 The [candidate](./formats/candidate-public-collection-v1.md) binds a
 public number and commit to a collection without changing frozen
-citations. The object tests check exact bytes; the parity tests check
-Ed25519 signatures and updates. Neither enables a runtime reader or
-writer. Independent verification and human-reviewed registration are
-still required. The frozen verifier above does not qualify this candidate.
+citations. The [Node.js reader](./verifiers/collection.mjs) checks the
+records, [Ed25519 signatures](./verifiers/ed25519.mjs) and
+[update proofs](./verifiers/collection-proof.mjs) without a Rust build
+or package install. `./tools/check-spec-conformance` runs it alongside
+the frozen suites. `./tools/check` also runs the Rust tests.
+
+Only the test bindings are checked. Durable registration still requires
+rebuilding and checking the proposed bytes in both languages and
+[human review](../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers).
+No runtime reader or writer accepts the candidate.
 
 ## Status
 

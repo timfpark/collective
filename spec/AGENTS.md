@@ -51,12 +51,16 @@ formats, durable saves or sharing.
 - Keep the [public](../crates/collective-object/tests/public_v1/main.rs)
   and [draft](../crates/collective-object/tests/draft_object_v0_vectors.rs)
   Rust conformance suites synchronized with their own specifications.
-- Keep the [public verifier](./verifiers/public.mjs) independent.
+- Keep the [public verifier](./verifiers/public.mjs) and
+  [collection verifier](./verifiers/collection.mjs) independent of Rust.
   Use only the published specifications, fixture tables and examples, and
   Node.js 24 built-ins. Never import, generate from or invoke the Rust codecs.
+  Select the [collection test table](./vectors/candidate-public-collection-v1/bindings.json)
+  explicitly. Do not register its symbols in the frozen reader.
 
 ```sh
 ./tools/check-spec-conformance
 cargo test --locked -p collective-object
+cargo test --locked -p collective-parity --test candidate_public_collection_v1
 ./tools/check
 ```

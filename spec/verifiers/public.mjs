@@ -28,7 +28,7 @@ function octet(value) {
 }
 
 // Unfamiliar non-draft identifiers can still be framed inside a CID.
-function recognized(step, value, expected) {
+export function recognized(step, value, expected) {
   const id = octet(value);
   if (id === expected) return true;
   if (value === 0 || value === 0xff) malformed(step);
@@ -36,7 +36,7 @@ function recognized(step, value, expected) {
   return false;
 }
 
-class Input {
+export class Input {
   constructor(raw, step, ids) {
     this.raw = raw;
     this.offset = 0;
@@ -80,10 +80,10 @@ class Input {
     return Number(n);
   }
 
-  cid() {
+  cid(expectedVersion = this.ids.CID) {
     const start = this.offset;
     const [version, hash, length] = this.take(3);
-    recognized(this.step, version, this.ids.CID);
+    recognized(this.step, version, expectedVersion);
     const sha256 = recognized(this.step, hash, this.ids.SHA256);
     if (!length || (sha256 && length !== 32)) malformed(this.step);
     this.take(length);
@@ -108,6 +108,17 @@ class Input {
     // Buffer replaces invalid sequences. Accept only a lossless UTF-8 decoding.
     if (!Buffer.from(text).equals(bytes)) malformed(this.step);
     return text;
+  }
+
+  schema() {
+    const uuid = this.take(16);
+    if ((uuid[6] >> 4) !== 4 || (uuid[8] >> 6) !== 2) malformed(this.step);
+    const namespace_uuid = uuid.toString("hex");
+    const type = this.take(this.count(1, 64)).toString("latin1");
+    if (!/^[a-z][a-z0-9-]*$/.test(type)) malformed(this.step);
+    const version = this.uvarint().toString();
+    if (version === "0") malformed(this.step);
+    return { namespace_uuid, type, version };
   }
 }
 
@@ -158,6 +169,16 @@ export function requiredLinks(entity) {
       return entity.entries.concat(entity.prev_index ?? []).sort();
     default:
       throw new Error(`No link projection for ${entity.schema}`);
+  }
+}
+
+export function checkLinks(links, children) {
+  const required = new Set(children);
+  const visible = new Set(links);
+  const missing = [...required.difference(visible)];
+  const extra = [...visible.difference(required)];
+  if (missing.length || extra.length) {
+    throw new VerificationError(6, "LinkMismatch", { missing, extra });
   }
 }
 
@@ -250,7 +271,7 @@ export class PublicReader {
     return { cid, raw, links, envelopeLength: input.offset };
   }
 
-  prefix({ cid, raw, links, envelopeLength }, { keyed, output_limit, supported } = {}) {
+  entity({ raw, envelopeLength }, { keyed, output_limit } = {}) {
     const input = new Input(raw.subarray(envelopeLength), 3, this.ids);
     const header = input.take(4);
     const stages = ["PayloadCodecVersion", "Serialization", "Compression", "Encryption"];
@@ -271,31 +292,26 @@ export class PublicReader {
     }
 
     input.step = 6;
-    const uuid = input.take(16);
-    if ((uuid[6] >> 4) !== 4 || (uuid[8] >> 6) !== 2) malformed(6);
-    const namespace_uuid = uuid.toString("hex");
-    const type = input.take(input.count(1, 64)).toString("latin1");
-    if (!/^[a-z][a-z0-9-]*$/.test(type)) malformed(6);
-    const version = input.uvarint().toString();
-    if (version === "0") malformed(6);
+    const schema = input.schema();
+    return { schema, fields: input.raw.subarray(input.offset) };
+  }
+
+  prefix(envelope, options = {}) {
+    const { cid, links } = envelope;
+    const { schema: { namespace_uuid, type, version }, fields } = this.entity(envelope, options);
+    const { supported } = options;
     const schema = this.decoders.get(`${namespace_uuid}:${type}:${version}`);
     if (!schema || (supported && !supported.has(schema))) {
       throw new VerificationError(6, "UnsupportedSchema", { cid, namespace_uuid, type, version });
     }
-    return { schema, links, fields: input.raw.subarray(input.offset) };
+    return { schema, links, fields };
   }
 
   decode({ schema, links, fields }, role) {
     const input = new Input(fields, 6, this.ids);
     const entity = readFields(input, schema);
     input.end();
-    const required = new Set(requiredLinks(entity));
-    const visible = new Set(links);
-    const missing = [...required.difference(visible)];
-    const extra = [...visible.difference(required)];
-    if (missing.length || extra.length) {
-      throw new VerificationError(6, "LinkMismatch", { missing, extra });
-    }
+    checkLinks(links, requiredLinks(entity));
     if (role && role !== schema) throw new VerificationError(6, "WrongEntityType");
     return entity;
   }
