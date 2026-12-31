@@ -2,7 +2,7 @@
 title: Peer session authentication and per-operation authorization
 description: How to verify the library at the other end and decide whether to send the next page.
 author: Collective contributors
-ms.date: 2026-12-26
+ms.date: 2026-12-31
 ms.topic: reference
 keywords:
   - adr
@@ -37,7 +37,13 @@ loopback addresses on this machine. No discovery, persistent identity or
 new network access. Only confirmed sharing opens a peer listener. Reject
 private and Tor-only inputs before dialing.
 
-Status: Accepted
+Status: Accepted; amended 2026-12-31 by
+[ADR 0041](./0041-direct-loopback-sessions.md)
+
+*ADR 0041 selects rustls, contact-specific trust and a standard proof
+to qualify for the first direct loopback read. The test root and
+experimental proof below remain lab candidates only. No implementation
+or lab is authorized.*
 
 ## Why the second request matters
 
