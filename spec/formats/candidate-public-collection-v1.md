@@ -293,7 +293,10 @@ overlapping keys. Bound retained evidence and stop rather than discard
 unresolved conflicts. Either governance outcome freezes **all** automatic
 policy and head changes until trusted out-of-band recovery. Publisher
 equivocation freezes automatic advancement in that epoch; recovery needs
-a later authorized policy over the last clean head. Disjoint publishers
+a later authorized policy over the last clean head. Replaying earlier
+equivocation evidence preserves an already verified later-epoch recovery
+built on the last clean head, while any proof depending on a conflicted
+head is invalidated. Disjoint publishers
 still require a warning and a complete audit of **all** tips and metadata
 before selection, even on supersession. This linear profile supplies no
 automatic merge or tie-break. Preserve the last readable choice. No
@@ -371,7 +374,11 @@ Check a claimed policy CID's format before comparing its digest or
 requiring the raw policy. A framing error, reserved octet or draft ID
 is not a pin mismatch. On a valid replay retry any missing proof from
 the last contiguous public predecessor. Do not compare a replay to
-itself as a successor.
+itself as a successor. Across a rotation, a present predecessor hash
+that does not match the last proven head is `MissingHead` while an
+intervening clean head could still exist, and `PredecessorMismatch` when
+the direct predecessor is known (same epoch, `seq = 2^64 - 1`, or a
+conflicted next position).
 
 Only oversized raw objects, mismatched CIDs and a mismatched genesis
 digest from a peer are `Peer` faults. For collection records, `UnsupportedFormat`,

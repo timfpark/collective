@@ -4375,6 +4375,60 @@
       }
     },
     {
+      "id": "catch-up-across-rotation",
+      "genesis": "genesis",
+      "steps": [
+        {
+          "head": "h1",
+          "commit": "p1",
+          "expect": "Advance"
+        },
+        {
+          "epoch": "1",
+          "policy": "rotate",
+          "certificate": "daily",
+          "expect": "Advance"
+        },
+        {
+          "head": "rotated",
+          "commit": null,
+          "expect": {
+            "step": "continuity",
+            "code": "MissingHead",
+            "fault": "Gap"
+          }
+        },
+        {
+          "head": "h2",
+          "commit": null,
+          "expect": {
+            "step": "head",
+            "code": "HeadRollback",
+            "fault": "Protocol"
+          }
+        },
+        {
+          "head": "h2",
+          "commit": "p2",
+          "historical": true,
+          "expect": "Historical"
+        },
+        {
+          "head": "rotated",
+          "commit": null,
+          "expect": "Replay"
+        }
+      ],
+      "final": {
+        "epoch": "1",
+        "floor": [
+          "1",
+          "7"
+        ],
+        "proven": "rotated"
+      }
+    },
+    {
       "id": "floor-before-target",
       "genesis": "genesis",
       "steps": [
@@ -5419,6 +5473,17 @@
           "head": "clean-recovery",
           "commit": "p2",
           "expect": "Advance"
+        },
+        {
+          "head": "refresh",
+          "commit": null,
+          "historical": true,
+          "expect": "EquivocationProof"
+        },
+        {
+          "head": "clean-recovery",
+          "commit": null,
+          "expect": "Replay"
         }
       ],
       "final": {
@@ -5428,6 +5493,56 @@
           "7"
         ],
         "proven": "clean-recovery"
+      }
+    },
+    {
+      "id": "late-conflict-invalidates-dependent",
+      "genesis": "genesis",
+      "steps": [
+        {
+          "head": "h1",
+          "commit": "p1",
+          "expect": "Advance"
+        },
+        {
+          "head": "h2",
+          "commit": "p2",
+          "expect": "Advance"
+        },
+        {
+          "epoch": "1",
+          "policy": "rotate",
+          "certificate": "daily",
+          "expect": "Advance"
+        },
+        {
+          "head": "rotated",
+          "commit": null,
+          "expect": "Refresh"
+        },
+        {
+          "head": "refresh",
+          "commit": null,
+          "historical": true,
+          "expect": "EquivocationProof"
+        },
+        {
+          "head": "rotated",
+          "commit": null,
+          "expect": {
+            "step": "continuity",
+            "code": "PredecessorMismatch",
+            "fault": "Protocol"
+          }
+        }
+      ],
+      "final": {
+        "epoch": "1",
+        "floor": [
+          "1",
+          "7"
+        ],
+        "proven": "h1"
       }
     },
     {

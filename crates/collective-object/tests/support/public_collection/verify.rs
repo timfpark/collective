@@ -303,7 +303,11 @@ impl<'a, V: Verifier> Reader<'a, V> {
             .merge(head.body(), &head.signatures)
             .map_err(|e| Failure("order", e))?;
         if group.conflicted() {
-            self.proven.retain(|prior| prior.position() < position);
+            if group.overlapping.is_empty()
+                || self.proven.iter().any(|prior| prior.position() == position)
+            {
+                self.proven.retain(|prior| prior.position() < position);
+            }
             return Ok(if group.overlapping.is_empty() {
                 Outcome::ConcurrentHeadConflict
             } else {
@@ -324,8 +328,11 @@ impl<'a, V: Verifier> Reader<'a, V> {
         let mut outcome = Outcome::Replay;
         if self.proven().is_none_or(|prev| prev.position() < position) {
             let minimum = self.branch[position.policy_seq as usize].1.minimum;
-            let refresh =
-                continuity(self.proven(), &head, minimum).map_err(|e| Failure("continuity", e))?;
+            let direct = self
+                .proven()
+                .is_some_and(|prev| self.direct_predecessor(prev, &head));
+            let refresh = continuity(self.proven(), &head, minimum, direct)
+                .map_err(|e| Failure("continuity", e))?;
             if !refresh {
                 let raw = commit.ok_or(Failure("target", Error::MissingTarget))?;
                 check_commit(self.proven(), &head, raw)?;
@@ -350,18 +357,52 @@ impl<'a, V: Verifier> Reader<'a, V> {
         }
         Ok(outcome)
     }
+
+    fn direct_predecessor(&self, previous: &Head, head: &Head) -> bool {
+        let prev = previous.position();
+        if prev.policy_seq == head.authority.epoch {
+            return prev.seq.checked_add(1) == Some(head.seq);
+        }
+        let prev_epoch_closed = prev.seq.checked_add(1).is_none_or(|next| {
+            self.heads
+                .get(&HeadPosition::new(prev.policy_seq, next))
+                .is_some_and(Evidence::conflicted)
+        });
+        let intermediates_closed = (prev.policy_seq + 1..head.authority.epoch).all(|epoch| {
+            let min = self.branch[epoch as usize].1.minimum;
+            self.heads
+                .get(&HeadPosition::new(epoch, min))
+                .is_some_and(Evidence::conflicted)
+        });
+        prev_epoch_closed && intermediates_closed
+    }
 }
 
-fn continuity(previous: Option<&Head>, head: &Head, minimum: u64) -> Result<bool> {
+fn continuity(
+    previous: Option<&Head>,
+    head: &Head,
+    minimum: u64,
+    direct_predecessor: bool,
+) -> Result<bool> {
     let expected_seq = match previous {
         Some(prev) if prev.authority.epoch == head.authority.epoch => prev.seq.checked_add(1),
         _ => Some(minimum),
     };
-    if Some(head.seq) != expected_seq || (previous.is_none() && head.previous.is_some()) {
+    if Some(head.seq) != expected_seq {
         return Err(Error::MissingHead);
     }
-    if head.previous != previous.map(|prev| head_hash(&prev.body())) {
-        return Err(Error::PredecessorMismatch);
+    match (previous, &head.previous) {
+        (None, None) => {}
+        (None, Some(_)) => return Err(Error::MissingHead),
+        (Some(_), None) => return Err(Error::PredecessorMismatch),
+        (Some(prev), Some(hash)) if *hash == head_hash(&prev.body()) => {}
+        (Some(_), Some(_)) => {
+            return Err(if direct_predecessor {
+                Error::PredecessorMismatch
+            } else {
+                Error::MissingHead
+            });
+        }
     }
     let refresh = previous.is_some_and(|prev| prev.target == head.target);
     let expected_number = match previous {
