@@ -256,7 +256,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli library-replay [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-corpus [--case <quick|personal-web-tiny|personal-web|edits|parts|million|history|fill|chunks|hybrid|sizes|trees|combined|catalogs|manifests>] [--output <json>]\n  \
-     collective-sim-cli filesystem-benchmark --case <sizes|trees|combined|quick|million|personal-web-tiny|personal-web> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--output <json>]\n  \
+     collective-sim-cli filesystem-benchmark --case <sizes|trees|combined|quick|million|personal-web-tiny|personal-web> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--fsx-19 <dry-run|measure>] [--output <json>]\n  \
      collective-sim-cli compression-experiment [--case <personal-web-tiny|personal-web>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli dpc-experiment <smoke|full> --run-dir <dir> [--jobs <n>]\n  \
      collective-sim-cli dpc-experiment holdout --run-dir <dir> --frozen-full <json> --extra-seeds <list> [--jobs <n>]\n  \
@@ -309,6 +309,8 @@ pub fn usage_text() -> &'static str {
      Public archive inputs (outside the scorecard):\n  \
        filesystem-corpus          Generate logical editions and check public snapshot identity locally\n  \
        filesystem-benchmark       Local CPU, peak RSS and temporary I/O only; 3..=9 repeats (default 5)\n  \
+       --fsx-19 <dry-run|measure> Combined only, 5 repeats. Check resources or collect matched cold-read proxies.\n  \
+                                  Use private local TMPDIR; macOS requires --features macos-cold-io.\n  \
        compression-experiment     With --features compression-trial: adaptive content encodings (default personal-web-tiny).\n  \
                                    Use the same cases with filesystem-benchmark --layout none|zstd|lz4|brotli for local costs.\n  \
        dpc-experiment             With --features dpc-trial: combined experimental reads, retention, repair and recovery. No durable recommendation.\n  \

@@ -105,6 +105,8 @@ including a return from above 256 MiB, original trees and directories are
 boundary diagnostics. [Personal web](./filesystem-experiment.md#personal-web)
 pairs flat with both adaptive changes on every batch. Neither it nor
 the separate [local benchmark](./filesystem-benchmark.md) replaces a primary.
+Use [FSX-19](./filesystem-hardware.md) to measure the original serial
+lookup sequences on local storage without rerunning protected trials.
 
 ## Dedicated acceptance gate only
 

@@ -437,6 +437,23 @@ shares `Probe::run` and `Probe::verify` with the simulator. Check the warmup
 and every sample before reporting. Only logical source data and independent
 buffers sized by access lengths reach [temporary files](../../src/filesystem/corpus/benchmark/disk.rs).
 
+The [FSX-19 plan](../../src/filesystem/corpus/benchmark/fsx19.rs) pins
+the Full policy and the local Smoke fixture, including each replayed
+control and its history comparisons. [Check resources](../../src/filesystem/corpus/benchmark/fsx19/resources.rs)
+before generation and the entire write schedule before I/O. Pass only
+the verified length sequences to [cold replay](../../src/filesystem/corpus/benchmark/cold.rs),
+which places each lookup in a page-aligned interleaved slot and disables
+kernel readahead (`F_RDAHEAD=0` / `POSIX_FADV_RANDOM`) so sequential reads
+do not coalesce. Keep counter snapshots outside both clocks; isolate
+warmup evidence from the five measured repetitions and handle
+`SIGINT`/`SIGTERM` via [cancel](../../src/filesystem/corpus/benchmark/cancel.rs)
+so temporary report files unwind cleanly. The optional
+[Mac bridge](../../src/filesystem/corpus/benchmark/cold/macos.swift)
+controls only the anonymous file and reads this process's I/O counter.
+Use `--features macos-cold-io` on macOS to exercise the native probe.
+See the [operator guide](../external/filesystem-hardware.md) for what
+these signals can establish.
+
 Run the [cross-checks](../../tests/sim_cli_e2e/filesystem_read.rs) explicitly
 without hardware thresholds:
 

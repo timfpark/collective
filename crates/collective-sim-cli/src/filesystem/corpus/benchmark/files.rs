@@ -2,6 +2,7 @@
 //! history gate and answer checks. Reopen the retained citations after editing.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use collective_fs::draft::reader::Reader;
 use collective_object::Cid;
@@ -9,9 +10,10 @@ use collective_storage::LocalStoreError;
 
 use super::super::graph::reader_answer;
 use super::super::{Answer, Case, Edit, Image, Origin, Request, combined, ready, trees};
+use super::cancel;
 use super::disk::{self, Proxies};
 use super::measure::{repeat, time};
-use super::{Error, Graph, Json, Profile, Workload, hash, object, require_match, sizes};
+use super::{Error, Graph, Json, Profile, Workload, fsx19, hash, object, require_match, sizes};
 use crate::filesystem::DRAFT;
 
 enum Published {
@@ -126,6 +128,7 @@ pub(super) fn run(
     profile: Profile,
     repeats: usize,
     proxies: &mut Proxies,
+    plan: Option<&fsx19::Plan>,
 ) -> Result<Json, Error> {
     let (control, setup) = time(|| match profile {
         Profile::Sizes(..) => ready(sizes::evaluate(profile, workload)),
@@ -140,6 +143,12 @@ pub(super) fn run(
     if !control.report.passed {
         return Err(control.report.summary.into());
     }
+    let control_sha256 = hash(&control.report.json)?;
+    let mut results = BTreeMap::new();
+    if let Some(plan) = plan {
+        let history = plan.check_control(profile, &control.report.json, &control_sha256)?;
+        results.insert("history_sha256".into(), Json::string(history));
+    }
     let rows = control
         .report
         .json
@@ -153,6 +162,7 @@ pub(super) fn run(
     let mut publications: Vec<Option<Published>> = Vec::new();
     let mut checkpoints = Vec::new();
     for (i, c) in workload.checkpoints.iter().enumerate() {
+        cancel::check()?;
         let Some(reference) = &control.graphs[i] else {
             checkpoints.push(rows[i].clone());
             publications.push(None);
@@ -212,6 +222,7 @@ pub(super) fn run(
     }
     let mut requests = Vec::new();
     for (i, request) in workload.requests.iter().enumerate() {
+        cancel::check()?;
         let costs = publications[request.target]
             .as_ref()
             .map(|p| request_cost(p.graph(), request, repeats, proxies))
@@ -232,12 +243,22 @@ pub(super) fn run(
         .iter()
         .find(|c| c.id == "original")
         .ok_or("missing original")?;
-    Ok(object([
-        ("history_independent", Json::Bool(true)),
-        ("control_sha256", Json::string(hash(&control.report.json)?)),
-        ("control_setup", setup.json()),
-        ("checkpoints", Json::Array(checkpoints)),
-        ("requests", Json::Array(requests)),
-        ("original_input_io", disk::input(&original.image, repeats)?),
-    ]))
+    if let Some(plan) = plan {
+        drop(publications);
+        drop(control);
+        let probes = plan.measure(&requests, proxies, original.inventory.bytes)?;
+        results.insert("fsx19".into(), probes);
+    }
+    results.extend([
+        ("history_independent".into(), Json::Bool(true)),
+        ("control_sha256".into(), Json::string(control_sha256)),
+        ("control_setup".into(), setup.json()),
+        ("checkpoints".into(), Json::Array(checkpoints)),
+        ("requests".into(), Json::Array(requests)),
+        (
+            "original_input_io".into(),
+            disk::input(&original.image, repeats)?,
+        ),
+    ]);
+    Ok(Json::Object(results))
 }

@@ -1,8 +1,11 @@
 //! FSX-12: one public layout per process. Reuse the simulation's control
 //! and oracle, but never put real observations into a replay fingerprint.
 
+mod cancel;
+mod cold;
 pub(super) mod disk;
 mod files;
+mod fsx19;
 pub(crate) mod measure;
 #[cfg(test)]
 mod tests;
@@ -10,7 +13,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env::consts::{ARCH, OS};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use collective_fs::draft::catalog::Layout;
 use collective_fs::draft::file::FileSchema;
@@ -104,6 +107,7 @@ pub(crate) struct Benchmark {
     hardware: String,
     rustc: String,
     repeats: usize,
+    fsx19: Option<fsx19::Mode>,
     output: Option<PathBuf>,
 }
 
@@ -112,6 +116,7 @@ impl Benchmark {
         let mut seen = BTreeSet::new();
         let (mut case, mut layout, mut hardware, mut rustc) = (None, None, None, None);
         let mut repeats = 5;
+        let mut fsx19 = None;
         let mut output = None;
         let mut idx = 0;
         while let Some(token) = items.get(idx) {
@@ -172,6 +177,13 @@ impl Benchmark {
                         .filter(|n| (3..=9).contains(n))
                         .ok_or_else(|| CliError::new("--repeats must be in 3..=9"))?;
                 }
+                "--fsx-19" => {
+                    fsx19 = Some(match value.as_str() {
+                        "dry-run" => fsx19::Mode::DryRun,
+                        "measure" => fsx19::Mode::Measure,
+                        _ => return Err(CliError::new("expected --fsx-19 dry-run or measure")),
+                    });
+                }
                 "--output" => output = Some(PathBuf::from(value)),
                 _ => {
                     return Err(CliError::new(format!(
@@ -183,6 +195,16 @@ impl Benchmark {
         }
         let case = case.ok_or_else(|| CliError::new("missing --case"))?;
         let layout = layout.ok_or_else(|| CliError::new("missing --layout"))?;
+        if let Some(mode) = fsx19 {
+            if case != Case::Combined || repeats != fsx19::REPEATS {
+                return Err(CliError::new(
+                    "FSX-19 requires --case combined and five repeats",
+                ));
+            }
+            if mode == fsx19::Mode::DryRun && output.is_some() {
+                return Err(CliError::new("FSX-19 dry-run writes only to stdout"));
+            }
+        }
         Ok(CliCommand::FilesystemBenchmark(Self {
             case,
             candidate: Candidate::select(case, &layout)?,
@@ -190,13 +212,26 @@ impl Benchmark {
             hardware: hardware.ok_or_else(|| CliError::new("missing --hardware"))?,
             rustc: rustc.ok_or_else(|| CliError::new("missing --rustc"))?,
             repeats,
+            fsx19,
             output,
         }))
     }
 
     pub(crate) fn execute(&self) -> Result<(), Error> {
+        cancel::install()?;
         let mut profiles = BTreeMap::new();
         let links = Links::load()?;
+        let plan = if let Some(mode) = self.fsx19 {
+            let plan = fsx19::Plan::prepare(mode, self, &links)?;
+            if mode == fsx19::Mode::DryRun {
+                io::stdout().write_all(plan.json().to_canonical_pretty()?.as_bytes())?;
+                return Ok(());
+            }
+            Some(plan)
+        } else {
+            None
+        };
+        cancel::check()?;
         for (name, _) in PROFILES {
             let (hash, _) = links.broadband(name, PUBLISHER_BUDGET)?;
             profiles.insert(
@@ -213,10 +248,20 @@ impl Benchmark {
             let fingerprint = hash(&workload.json(self.case))?;
             Ok((workload, fingerprint))
         })?;
+        cancel::check()?;
+        if plan.is_some() {
+            fsx19::check_fixture(&fingerprint)?;
+        }
         let mut proxies = disk::Proxies::default();
         let (results, failures) = match self.candidate {
-            Candidate::File(profile) => files::run(&workload, profile, self.repeats, &mut proxies)
-                .map(|json| (json, Vec::<String>::new())),
+            Candidate::File(profile) => files::run(
+                &workload,
+                profile,
+                self.repeats,
+                &mut proxies,
+                plan.as_ref(),
+            )
+            .map(|json| (json, Vec::<String>::new())),
             Candidate::Directory(layout) => directories::benchmark::run(
                 &workload,
                 self.case,
@@ -237,7 +282,12 @@ impl Benchmark {
             )
         })?;
         drop(workload);
+        cancel::check()?;
         let proxies = proxies.run(self.repeats)?;
+        cancel::check()?;
+        if let Some(plan) = &plan {
+            plan.check_revision()?;
+        }
         let resources = if cfg!(any(target_os = "linux", target_os = "macos")) {
             "getrusage: process user + system us; peak RSS includes setup and prior operations, not isolated allocations"
         } else {
@@ -272,6 +322,8 @@ impl Benchmark {
             ("process_peak_rss_bytes", Json::opt_uint(measure::peak_rss_bytes()?)),
             ("cache", Json::string(if memory_only {
                 "resident inputs and objects; no disk or network"
+            } else if plan.is_some() {
+                "application-cold readers over resident objects; disk_proxies buffered; only results.fsx19 probes with physical read evidence can be storage-cold"
             } else {
                 "fresh readers, resident objects; buffered I/O after write and sync_all; cold disk unsupported"
             })),
@@ -281,11 +333,7 @@ impl Benchmark {
             ("disk_proxies", proxies),
         ]).to_canonical_pretty()?;
         if let Some(path) = &self.output {
-            let mut file =
-                NamedTempFile::new_in(path.parent().ok_or("expected a report filename")?)?;
-            file.write_all(report.as_bytes())?;
-            file.persist_noclobber(path)
-                .map_err(|e| format!("failed to save new benchmark report: {}", e.error))?;
+            persist_report(path, &report)?;
             println!(
                 "Local {} {} {fingerprint} ({} repeats, not scored)",
                 self.case.name(),
@@ -293,6 +341,7 @@ impl Benchmark {
                 self.repeats
             );
         } else {
+            cancel::check()?;
             io::stdout().write_all(report.as_bytes())?;
         }
         if failures.is_empty() {
@@ -301,6 +350,25 @@ impl Benchmark {
             Err(format!("{} disqualified: {}", self.layout, failures.join("; ")).into())
         }
     }
+}
+
+fn persist_report(path: &Path, report: &str) -> Result<(), Error> {
+    persist_report_with(path, report, cancel::check)
+}
+
+fn persist_report_with(
+    path: &Path,
+    report: &str,
+    check_cancel: impl Fn() -> Result<(), Error>,
+) -> Result<(), Error> {
+    check_cancel()?;
+    let mut file = NamedTempFile::new_in(path.parent().ok_or("expected a report filename")?)?;
+    file.write_all(report.as_bytes())?;
+    file.as_file().sync_all()?;
+    check_cancel()?;
+    file.persist_noclobber(path)
+        .map_err(|e| format!("failed to save new benchmark report: {}", e.error))?;
+    Ok(())
 }
 
 pub(super) fn require_match<P: PartialEq>(

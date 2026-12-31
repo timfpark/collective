@@ -132,6 +132,8 @@ These commands produce separate reports, never inputs to `compare`:
 - [`filesystem-benchmark`](./filesystem-benchmark.md) measures one file or
   directory layout per process on declared hardware. It uses generated
   public data and temporary files, not the network or a disk object store.
+  For matched Mac and Raspberry Pi runs, use the
+  [FSX-19 runbook and report template](./filesystem-hardware.md).
 - [`compression-experiment`](./compression-experiment.md) compares leaving
   content alone with adaptive Zstandard, LZ4 and Brotli on the same personal
   web. Enable `compression-trial` for this command and its in-memory

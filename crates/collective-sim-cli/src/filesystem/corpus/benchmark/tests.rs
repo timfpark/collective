@@ -63,7 +63,7 @@ fn a_failed_simulation_history_withholds_all_costs() {
         panic!("missing sizing policy")
     };
     let mut proxies = disk::Proxies::default();
-    let err = files::run(&w, profile, 3, &mut proxies).unwrap_err();
+    let err = files::run(&w, profile, 3, &mut proxies, None).unwrap_err();
     assert!(err.to_string().contains("comparison-only, ineligible"));
     assert_eq!(proxies.run(3).unwrap(), Json::Array(vec![]));
 }
@@ -78,4 +78,30 @@ fn proxy_shapes_distinguish_order_and_reject_excess_before_allocating_buffers() 
     let mut too_large = disk::Proxies::default();
     too_large.register(vec![1, usize::MAX]).unwrap();
     assert!(too_large.run(3).is_err());
+}
+
+#[test]
+fn interrupted_report_persistence_leaves_no_orphaned_temp_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("report.json");
+    let calls = std::cell::Cell::new(0u8);
+    let err = persist_report_with(&target, "{\"ok\":true}", || {
+        let n = calls.get();
+        calls.set(n + 1);
+        if n == 1 {
+            Err("benchmark interrupted by signal".into())
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("interrupted"));
+    assert!(!target.exists());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    // Clean run persists the file and refuses to overwrite it on repeat.
+    persist_report_with(&target, "{\"ok\":true}", || Ok(())).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"ok\":true}");
+    assert!(persist_report_with(&target, "{\"ok\":false}", || Ok(())).is_err());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }

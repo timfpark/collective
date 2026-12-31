@@ -1,6 +1,7 @@
 //! No object store here. Only source contents and, separately, an independent
 //! byte stream sliced at observed access lengths may reach anonymous files.
 
+use std::fs::File;
 use std::io::{BufWriter, Read, Seek, Write};
 
 use collective_runtime::{ChaCha20Rng, DeterministicRng};
@@ -8,6 +9,7 @@ use sha2::{Digest, Sha256};
 use tempfile::tempfile;
 
 use super::super::{Image, MIB, Node, WINDOW};
+use super::cancel;
 use super::measure::{summary, time};
 use super::{Error, Json, object};
 
@@ -42,6 +44,7 @@ pub fn input(image: &Image, repeats: usize) -> Result<Json, Error> {
     let mut read = vec![0; length];
     let mut samples = Vec::new();
     for i in 0..=repeats {
+        cancel::check()?;
         file.rewind()?;
         let (_, sample) = time(|| {
             for chunk in read.chunks_mut(WINDOW) {
@@ -69,6 +72,10 @@ pub fn input(image: &Image, repeats: usize) -> Result<Json, Error> {
 pub struct Proxies(Vec<Vec<usize>>);
 
 impl Proxies {
+    pub(super) fn shapes(&self) -> &[Vec<usize>] {
+        &self.0
+    }
+
     pub fn register(&mut self, sizes: Vec<usize>) -> Result<Json, Error> {
         if sizes.is_empty() || sizes.len() > MAX_ACCESSES || sizes.contains(&0) {
             return Err("invalid number or size of filesystem accesses".into());
@@ -90,6 +97,15 @@ impl Proxies {
     }
 }
 
+fn read_shape(file: &mut File, sizes: &[usize], received: &mut [u8]) -> Result<(), Error> {
+    let mut start = 0;
+    for &size in sizes {
+        file.read_exact(&mut received[start..start + size])?;
+        start += size;
+    }
+    Ok(())
+}
+
 fn proxy(sizes: &[usize], repeats: usize) -> Result<Json, Error> {
     let mut digest = Sha256::new();
     let mut len = 0;
@@ -105,6 +121,7 @@ fn proxy(sizes: &[usize], repeats: usize) -> Result<Json, Error> {
     let mut received = vec![0; len];
     let (mut writes, mut flushes, mut reads) = (Vec::new(), Vec::new(), Vec::new());
     for i in 0..=repeats {
+        cancel::check()?;
         let mut file = tempfile()?;
         rng.fill_bytes(&mut source);
         let (_, write) = time(|| {
@@ -117,14 +134,7 @@ fn proxy(sizes: &[usize], repeats: usize) -> Result<Json, Error> {
         })?;
         let (_, flush) = time(|| Ok(file.sync_all()?))?;
         file.rewind()?;
-        let (_, read) = time(|| {
-            let mut start = 0;
-            for &size in sizes {
-                file.read_exact(&mut received[start..start + size])?;
-                start += size;
-            }
-            Ok(())
-        })?;
+        let (_, read) = time(|| read_shape(&mut file, sizes, &mut received))?;
         if received != source {
             return Err("synthetic I/O readback mismatch".into());
         }

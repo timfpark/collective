@@ -17,6 +17,11 @@ target/release/collective-sim-cli filesystem-benchmark \
 Omit `--output` for JSON on stdout. Use a new filename for each report.
 The two descriptions are operator declarations. Keep reports temporary.
 
+**Need cold storage evidence?** Use the [FSX-19 runbook](./filesystem-hardware.md)
+for matched `combined` runs on macOS/APFS and Raspberry Pi/Linux.
+The ordinary `disk_proxies` below are buffered, even in that mode.
+Only the additional probes check for physical reads and a hot repeat.
+
 For `personal-web-tiny` or `personal-web`, see the separate
 [compression trial](./compression-experiment.md). Its feature-gated
 benchmark measures memory-resident encodes and verified decodes, not
