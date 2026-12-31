@@ -171,8 +171,14 @@ pub struct Reader {
     frozen_epochs: BTreeSet<u64>,
     pending_audits: BTreeSet<HeadPosition>,
     floor: Option<HeadPosition>,
-    proven: Vec<(Head, HeadHash)>,
+    proven: Vec<Proven>,
     remaining: usize,
+}
+
+struct Proven {
+    head: Head,
+    hash: HeadHash,
+    root: Cid,
 }
 
 fn charge(remaining: &mut usize, step: Step, raw: &[u8]) -> Check<()> {
@@ -235,7 +241,14 @@ impl Reader {
     /// Last contiguous public commit proof, not a freshness or readability claim.
     #[must_use]
     pub fn proven(&self) -> Option<&Head> {
-        self.proven.last().map(|(head, _)| head)
+        self.proven.last().map(|step| &step.head)
+    }
+
+    /// Bare data root from the last proven public commit. Its application
+    /// schema and availability must still be checked before selection.
+    #[must_use]
+    pub fn proven_root(&self) -> Option<&Cid> {
+        self.proven.last().map(|step| &step.root)
     }
 
     #[must_use]
@@ -396,9 +409,9 @@ impl Reader {
                 || self
                     .proven
                     .iter()
-                    .any(|(prior, _)| prior.position() == position)
+                    .any(|prior| prior.head.position() == position)
             {
-                self.proven.retain(|(prior, _)| prior.position() < position);
+                self.proven.retain(|prior| prior.head.position() < position);
             }
             return Ok(if group.overlapping.is_empty() {
                 self.pending_audits.insert(position);
@@ -426,11 +439,15 @@ impl Reader {
                 .is_some_and(|prev| self.direct_predecessor(prev, &head));
             let refresh = continuity(self.proven.last(), &head, policy.minimum, direct)
                 .map_err(|e| Failure(Continuity, e))?;
-            if !refresh {
+            let root = if refresh {
+                self.proven_root()
+                    .expect("refresh of a proven commit")
+                    .clone()
+            } else {
                 let raw = commit.ok_or(Failure(Target, Error::MissingTarget))?;
                 charge(&mut self.remaining, Target, raw)?;
-                check_commit(self.proven(), &head, raw)?;
-            }
+                check_commit(self.proven(), &head, raw)?
+            };
             if advances {
                 outcome = if refresh {
                     Outcome::Refresh
@@ -438,7 +455,11 @@ impl Reader {
                     Outcome::Advance
                 };
             }
-            self.proven.push((head, head_hash(body)));
+            self.proven.push(Proven {
+                head,
+                hash: head_hash(body),
+                root,
+            });
         }
         if request.historical {
             return Ok(Outcome::Historical);
@@ -470,12 +491,12 @@ impl Reader {
 }
 
 fn continuity(
-    proof: Option<&(Head, HeadHash)>,
+    proof: Option<&Proven>,
     head: &Head,
     minimum: u64,
     direct_predecessor: bool,
 ) -> Result<bool> {
-    let previous = proof.map(|(head, _)| head);
+    let previous = proof.map(|step| &step.head);
     let expected_seq = match previous {
         Some(prev) if prev.authority.epoch == head.authority.epoch => prev.seq.checked_add(1),
         _ => Some(minimum),
@@ -487,7 +508,7 @@ fn continuity(
         (None, None) => {}
         (None, Some(_)) => return Err(Error::MissingHead),
         (Some(_), None) => return Err(Error::PredecessorMismatch),
-        (Some((_, expected)), Some(hash)) if hash == expected => {}
+        (Some(step), Some(hash)) if hash == &step.hash => {}
         (Some(_), Some(_)) => {
             return Err(if direct_predecessor {
                 Error::PredecessorMismatch
@@ -508,7 +529,7 @@ fn continuity(
     Ok(refresh)
 }
 
-fn check_commit(previous: Option<&Head>, head: &Head, raw: &[u8]) -> Check<()> {
+fn check_commit(previous: Option<&Head>, head: &Head, raw: &[u8]) -> Check<Cid> {
     let (_, commit) = decode_commit_object(
         &head.target,
         raw,
@@ -531,5 +552,5 @@ fn check_commit(previous: Option<&Head>, head: &Head, raw: &[u8]) -> Check<()> {
     {
         return Err(Failure(Continuity, Error::ParentMismatch));
     }
-    Ok(())
+    Ok(commit.data_root().cid().clone())
 }

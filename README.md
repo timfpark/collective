@@ -137,7 +137,9 @@ the record protection with disposable keys and synthetic data. The preview
 still keeps objects in memory.
 The format library supports the frozen [public object and history formats](./spec/README.md#check-the-frozen-public-formats)
 and [public collection records](./spec/README.md#check-public-collection-v1).
-It can verify signed releases offline. The preview still uses drafts.
+It can verify signed releases offline. The host library also checks
+[public release evidence](./crates/collective-host/docs/external/peer.md#public-release-reads)
+over supplied, verified sessions in memory. The preview still uses drafts.
 Non-loopback TCP, Tor, production disk storage, durable filesystem
 editions and filesystem mounts are not yet available in `collective`. The
 [architecture decision records](./docs/adrs/README.md) track the choices we

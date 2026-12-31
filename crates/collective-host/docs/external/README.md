@@ -12,8 +12,9 @@ Start at the [crate root](../../src/lib.rs) for re-exports. The linked Rust
 | [Save commits, walk history, or enroll readers](./commit.md) | `Host::commit_edition` |
 | [Inspect a saved edition without contacting peers](./commit.md#local-only-reads) | `Host::local_reader` |
 | [Fetch or authorize exact public v1 objects](./peer.md#exact-public-object-reads) | `Host::fetch_object_bytes` and `Host::with_public_object_share` |
+| [Verify or offer one public v1 release](./peer.md#public-release-reads) | `PublicReleaseReader`, `PeerClient::get_public_release` and `Host::with_public_release_share` |
 | [Follow or publish a living collection](./collection.md) | `Host::accept_policy_chain`, `Host::accept_head`, `Host::publish_head` |
-| [Exchange policies, heads and proofs](./peer.md#living-collections) | `Host::new_for_collection` and `PeerClient` |
+| [Exchange draft policies, heads and proofs](./peer.md#living-collections) | `Host::new_for_collection` and `PeerClient` |
 | [Resolve competing heads or review a supersession](./collection.md#resolving-competing-heads) | `Host::prepare_head_resolution`, `Host::audit_conflict_resolution` |
 | [Unpin editions and reclaim space](./retire.md) | `Host::retire_roots` |
 | [Fetch or serve objects and shards over the peer protocol](./peer.md) | `PeerClient` and `HostPeerHandler` |

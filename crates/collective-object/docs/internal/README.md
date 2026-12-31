@@ -39,6 +39,8 @@ the library. Callers supply bytes, timestamps, keys, and nonces explicitly.
   and [strict Ed25519](../../src/public_collection/ed25519.rs) before
   retaining votes. Bind signatures and hashes to the original head body.
   Keep the signed floor separate from contiguous public ancestry.
+  Retain the checked data root with its proof step so a refresh reuses
+  it and a late conflict invalidates both together.
 
 ## Object verification order
 

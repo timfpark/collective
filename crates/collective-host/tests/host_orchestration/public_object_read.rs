@@ -1,11 +1,6 @@
 //! Public object read v1 through the host, session and in-memory transport contracts.
 
-#[path = "../../../collective-transport/tests/support/sessions.rs"]
-mod sessions;
-
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::Path;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
@@ -22,8 +17,7 @@ use collective_object::{Cid, FormatPolicy, ObjectBounds};
 use collective_runtime::{
     BoxFuture, CancellationToken, ChaCha20RngSource, DurationNs, InstantNs, TaskGroup,
 };
-use collective_storage::protection::scripted::{ScriptedEntropy, ScriptedKeyProvider};
-use collective_storage::{LocalStore, MemoryLocalStore, ProtectedMemoryStore};
+use collective_storage::{LocalStore, MemoryLocalStore};
 use collective_transport::{
     BoxChunkStream, Bytes, CallOptions, ContactScope, FaultAction, OperationId, PeerContext,
     PeerHandler, PeerId, PeerTransport, Permission, RoutedSession, ScopedPeer, ServingRole,
@@ -31,18 +25,11 @@ use collective_transport::{
 };
 use serde_json::Value;
 
-use crate::harness::{ControllableStore, TestNet, block_on_ready};
+use crate::harness::{ControllableStore, TestNet, block_on_ready, fixture, public_store};
+use crate::sessions;
 
 const DURABLE: FormatPolicy = FormatPolicy::DurableOnly;
 const SUITE: &str = "public-object-read-v1";
-
-fn fixture(suite: &str, file: &str) -> Bytes {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../spec/vectors")
-        .join(suite)
-        .join(file);
-    fs::read(path).expect(file).into()
-}
 
 fn manifest() -> Value {
     serde_json::from_slice(&fixture(SUITE, "manifest.json")).unwrap()
@@ -50,13 +37,6 @@ fn manifest() -> Value {
 
 fn target(row: &Value) -> Cid {
     Cid::from_text_with_policy(row["cid"].as_str().unwrap(), DURABLE).unwrap()
-}
-
-fn public_store(seed: u64) -> ProtectedMemoryStore {
-    let keys = Arc::new(ScriptedKeyProvider::new(ScriptedEntropy::new(seed)));
-    let owner = ProtectedMemoryStore::with_policy(8 << 20, keys, DURABLE);
-    owner.create().unwrap();
-    owner
 }
 
 fn share(

@@ -36,14 +36,16 @@ is not the collection identifier.
 1. Start a [`Reader`](../../src/public_collection/verify.rs) with that ID,
    the raw genesis policy and a byte budget for the entire walk.
 2. Pass each next policy and its detached endorsement to `Reader::policy`.
-   Keep the same reader across pages, gaps and retries.
+   Check `Policy::check_schedule` before requesting a successor. Keep
+   the same reader across pages, gaps and retries.
 3. Pass signed heads and public commits to `Reader::head`. Supply the
    time and any minimum live position in `Request`. Use `historical`
    for missing steps below the signed floor, not for live updates.
 
-`floor()` can advance even if the commit is missing. `proven()` reports
-contiguous public ancestry, not a verified directory or an instruction
-to switch readers. Check the outcome, including stale and conflicting
+`floor()` can advance even if the commit is missing. `proven()` and
+`proven_root()` report contiguous public ancestry and the commit's bare
+root, not a verified directory or an instruction to switch readers.
+Check the outcome, including stale and conflicting
 records. `Failure` identifies the first check and its fault attribution.
 See the [proof examples](../../../../spec/vectors/public-collection-v1/README.md#checking-a-trace).
 

@@ -531,6 +531,28 @@ fn proof_replies_must_match_the_requested_position_signers_and_ordered_raw_polic
 }
 
 #[test]
+fn a_draft_scope_cannot_authorize_the_frozen_collection_profile() {
+    let f = Fixture::new();
+    let id = collective_object::public_collection::decode_collection_id(
+        include_bytes!("../../../../spec/vectors/public-collection-v1/valid/binary-id.bin"),
+        FormatPolicy::DurableOnly,
+    )
+    .unwrap();
+    let peer = PeerId::new("draft");
+    let listener = service(&f, &peer, ContactScope::PublicDirect);
+    assert_eq!(
+        Host::new_for_collection(
+            HostConfig::new(peer).with_policy(FormatPolicy::DurableOnly),
+            f.capabilities(),
+            share(&id, &listener),
+            Arc::new(Verify),
+        )
+        .unwrap_err(),
+        CollectionPeerError::Transport(TransportError::Rejected)
+    );
+}
+
+#[test]
 fn private_endpoints_fail_closed_before_dial_or_unauthenticated_store_probes() {
     run(async {
         let f = Fixture::new();

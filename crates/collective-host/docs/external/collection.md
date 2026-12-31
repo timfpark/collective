@@ -1,5 +1,8 @@
 # Following and publishing a living collection
 
+For the frozen public profile, use [public release reads](./peer.md#public-release-reads).
+The local publication APIs below use the separate draft record layouts.
+
 A `CollectionId` names a collection across editions. Supply a
 [`CollectionVerifier`](../../src/collection/mod.rs) for the separate
 governance and publisher signatures. Assign local names explicitly with
