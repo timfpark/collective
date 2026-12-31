@@ -170,10 +170,14 @@ The folder is the draft. Saving locally and publishing remain separate.*
 output. Review a saved edition against the last public release. Report
 signing, announcement, sharing and confirmed copies separately.*
 
-*ADR 0041 replaces the mounted walkthrough and its step count for the
-first trial. Attach selected readers explicitly to one read-only view.
-Try Linux FUSE only, with synthetic snapshots. No mount on join, writable
-overlay or automatic browser fallback. Count setup and confirmation.*
+*ADR 0041 replaces the mounted walkthrough and its step count for read-only
+mounts. Attach selected readers explicitly to one read-only view with
+bounded on-demand fetching on cache misses, verified-on-ingress OS
+caching, bounded read-ahead, read-only `mmap`, explicit FUSE
+invalidation and an `--offline` opt-in. No mount on join, writable
+overlay or automatic browser fallback. Count setup and confirmation. The
+`#519` / `#527` first trial evaluates Linux FUSE first using synthetic
+in-memory fixtures before shipping.*
 
 ## Problem and constraints
 
