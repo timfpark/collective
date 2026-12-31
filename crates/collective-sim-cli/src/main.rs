@@ -13,8 +13,8 @@
 //!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `filesystem-experiment`, `directory-experiment`,
 //!   `filesystem-benchmark`, `compression-experiment`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
 //!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`,
-//!   `publication-experiment`, `content-encryption-experiment`, `calendar-experiment`,
-//!   `compare`, `record`, and `history`.
+//!   `publication-experiment`, `recipient-experiment`, `content-encryption-experiment`,
+//!   `calendar-experiment`, `compare`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
 //! - `reconnect`: verified returns to a known service with and without scoped updates.
 //! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
@@ -52,6 +52,7 @@
 //!   DAG APIs.
 //! - `library_replay`: opt-in reads of public and keyed library citations.
 //! - `read_sim`: host and profile setup shared by supplemental read fixtures.
+//! - `recipient`: opt-in offline grants, blind transfers and separate local benchmarks.
 //! - `json`: self-contained RFC 8259 JSON parser and deterministic sorted-key
 //!   canonical UTF-8 JSON serializer preserving exact 64-bit and 128-bit
 //!   integer counters.
@@ -95,6 +96,8 @@ mod json;
 mod library_replay;
 mod milestone;
 mod read_sim;
+#[cfg(feature = "recipient-trial")]
+mod recipient;
 mod reconnect;
 mod recovery;
 mod runner;
@@ -219,6 +222,10 @@ fn main() -> ExitCode {
         }
         Ok(CliCommand::PublicationExperiment { output }) => {
             finish_experiment(filesystem::corpus::publication::execute(output.as_deref()))
+        }
+        #[cfg(feature = "recipient-trial")]
+        Ok(CliCommand::RecipientExperiment { mode, output }) => {
+            finish_experiment(recipient::execute(mode, output.as_deref()))
         }
         Ok(CliCommand::ContentEncryptionExperiment { local, output }) => finish_experiment(
             filesystem::corpus::content::execute(local, output.as_deref()),

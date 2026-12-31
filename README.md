@@ -197,7 +197,9 @@ On macOS, install the Xcode command line tools for the in-process Swift
 bridge. Ordinary builds and tests need no signing identity.
 
 [GitHub Actions](./.github/workflows/ci.yml) runs the same command in the
-dev container on pushes and pull requests.
+dev container on pull requests, pushes to `main` and tags. Pushing to a
+PR branch triggers one check, not a second push build. CI can reuse
+[compiled dependencies](./docs/check-timing.md#read-a-ci-check) from `main`.
 The separate [unsigned macOS checks](./.github/workflows/macos.yml) test
 the Swift Keychain bridge, storage parity and bundle packaging on pushes
 to `main`, on relevant pull requests and on demand. They fetch crates through the

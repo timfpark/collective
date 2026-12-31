@@ -244,24 +244,41 @@ describe("collective.dx v1", () => {
       assert.equal(report(check(), retry, [], marks, first).retry_of, null);
     });
 
-    function reporter(t) {
+    function reporter(t, targetOrigin = "empty") {
       const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "dx-report-"));
       t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
       const local = check(true);
+      local.environment.target_origin = targetOrigin;
       fs.mkdirSync(path.join(cwd, "target/dx"), { recursive: true });
       fs.writeFileSync(path.join(cwd, "target/dx", local.evidence), JSON.stringify(local));
-      function publish(attempt, revision, summary) {
+      function publish(attempt, revision, summary, cacheKey = "") {
         const tmp = path.join(cwd, attempt);
         fs.mkdirSync(tmp);
         return spawnSync(process.execPath, [require.resolve("../dx/ci"), "report"], {
           cwd, encoding: "utf8", env: {
             GITHUB_REPOSITORY: identity.repo, GITHUB_SHA: revision, GITHUB_RUN_ID: "10", GITHUB_RUN_ATTEMPT: "1",
             DX_JOB: "20", DX_CHECK: "failure", RUNNER_TEMP: tmp, GITHUB_STEP_SUMMARY: path.join(cwd, summary),
+            DX_CARGO_CACHE_KEY: cacheKey,
           },
         });
       }
       return { cwd, publish };
     }
+
+    it("distinguishes restored dependencies from cold or unexplained build directories", (t) => {
+      const key = `cargo-deps-v1-Linux-X64-${"a".repeat(64)}`;
+      for (const [start, matched, expected] of [
+        ["existing", key, "restored"], ["empty", "", "empty"],
+        ["existing", "", "existing"], ["empty", key, "unknown"],
+      ]) {
+        const { cwd, publish } = reporter(t, start);
+        const result = publish("run", identity.revision, "summary", matched);
+        assert.equal(result.status, 0, result.stderr);
+        const dir = path.join(cwd, "run", "dx-ci");
+        assert.equal(read(path.join(dir, "check.json")).environment.target_origin, expected);
+        assert.equal(fs.readFileSync(path.join(dir, "details.txt"), "utf8").includes(key), Boolean(matched));
+      }
+    });
 
     it("identifies the pinned base and both recipe files independently of the runner", (t) => {
       const { cwd, publish } = reporter(t);

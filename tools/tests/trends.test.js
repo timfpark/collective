@@ -69,6 +69,8 @@ test("a condition change breaks the series, including when the old conditions re
   }
   const changed = { ...check(21), recipe: { ...template.recipe, features: "extra" } };
   assert.match(compare(changed, history), /Baseline break: recipe.features/);
+  const serialSmoke = history.map((run) => ({ ...run, recipe: { ...run.recipe, version: 1 } }));
+  assert.match(compare(check(21), serialSmoke), /Baseline break: recipe.version/);
   assert.match(compare({ ...check(21), environment: { ...environment, image: null } }, history), /unknown conditions/);
 });
 

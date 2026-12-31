@@ -18,7 +18,7 @@ function record(metadata, spec, samples, failure) {
   return validate({
     ...metadata, invocation: `build.${spec.id}`, evidence: compiling ? `${spec.id}.html` : null,
     recipe: {
-      ...metadata.recipe, name: "build", profile: release ? "release" : spec.edit ? "dev" : spec.id,
+      ...metadata.recipe, name: "build", version: 1, profile: release ? "release" : spec.edit ? "dev" : spec.id,
       members: release && spec.scope !== "workspace" ? "collective-cli" : "default",
       features: spec.feature ?? "default",
     },
