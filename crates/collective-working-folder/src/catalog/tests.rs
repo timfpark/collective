@@ -1,5 +1,8 @@
+use std::cell::Cell;
+use std::io;
 use std::path::PathBuf;
 use std::task::{Context, Poll, Waker};
+use std::time::{Duration, SystemTime};
 
 use collective_object::{
     Commit, CommitParentRef, CompressionCodec, ObjectRef, Schema, WriteEncryption,
@@ -10,6 +13,7 @@ use collective_storage::protection::scripted::{ScriptedEntropy, ScriptedKeyProvi
 use collective_storage::{ProtectedMemoryStore, ProtectionCut};
 
 use super::*;
+use crate::Identity;
 
 fn run(future: impl Future<Output = ()>) {
     let mut future = std::pin::pin!(future);
@@ -21,25 +25,37 @@ fn run(future: impl Future<Output = ()>) {
     );
 }
 
-// The memory double never writes either directory.
-async fn fixture() -> (ProtectedMemoryStore, PathBuf, Directory) {
+fn new_owner() -> ProtectedMemoryStore {
     let owner = ProtectedMemoryStore::with_policy(
         1 << 20,
         Arc::new(ScriptedKeyProvider::new(ScriptedEntropy::new(349))),
         FormatPolicy::DurableOnly,
     );
     owner.create().unwrap();
-    let root = std::env::current_dir().unwrap();
-    let account = root.join("docs");
+    owner
+}
+
+async fn register(
+    owner: &ProtectedMemoryStore,
+    account: &Path,
+    root: &Path,
+) -> Result<FolderKey, Error> {
     Catalog::register(
-        &account,
+        account,
         &mut owner.store(),
-        Directory::open(&root.join("src")).unwrap(),
+        Directory::open(root)?,
         &["notes"],
         &mut ChaCha20Rng::from_seed_u64(349),
     )
     .await
-    .unwrap();
+}
+
+// The memory double never writes either directory.
+async fn fixture() -> (ProtectedMemoryStore, PathBuf, Directory) {
+    let owner = new_owner();
+    let root = std::env::current_dir().unwrap();
+    let account = root.join("docs");
+    register(&owner, &account, &root.join("src")).await.unwrap();
     (
         owner,
         account,
@@ -105,6 +121,147 @@ async fn stage(store: &dyn LocalStore, objects: &[EncodedObject], changes: SaveM
             .await
             .unwrap();
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum VolumeChange {
+    Device,
+    Inode,
+    CreationTime,
+    NoCreationTime,
+}
+
+// Only replace the OS observations, never the binding or the comparison.
+// `run` completes the whole probe in one poll on this thread.
+thread_local! {
+    static CHANGE: Cell<Option<VolumeChange>> = const { Cell::new(None) };
+}
+
+fn simulate(change: VolumeChange) -> impl Drop {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CHANGE.set(None);
+        }
+    }
+    assert!(CHANGE.replace(Some(change)).is_none());
+    Reset
+}
+
+pub(super) fn observed_identity((device, inode): Identity) -> Identity {
+    match CHANGE.get() {
+        Some(VolumeChange::Device) => (device ^ 1, inode),
+        Some(VolumeChange::Inode) => (device, inode ^ 1),
+        _ => (device, inode),
+    }
+}
+
+pub(super) fn observed_creation(created: io::Result<SystemTime>) -> io::Result<SystemTime> {
+    match CHANGE.get() {
+        Some(VolumeChange::NoCreationTime) => Err(io::ErrorKind::Unsupported.into()),
+        Some(VolumeChange::CreationTime) => created.map(|time| time + Duration::from_nanos(1)),
+        _ => created,
+    }
+}
+
+#[test]
+fn unavailable_creation_time_prevents_first_registration() {
+    run(async {
+        let owner = new_owner();
+        let before = owner.recover().unwrap();
+        let root = std::env::current_dir().unwrap();
+        let _change = simulate(VolumeChange::NoCreationTime);
+        let result = register(&owner, &root.join("docs"), &root.join("src")).await;
+        assert!(matches!(result, Err(Error::Inaccessible { path, source })
+            if path == root.join("src") && source.kind() == io::ErrorKind::Unsupported));
+        let store = owner.store();
+        assert!(store.list_metadata_keys(&FOLDERS).await.unwrap().is_empty());
+        assert!(!store.storage_usage().await.unwrap().has_unflushed_changes);
+        assert_eq!(owner.recover().unwrap(), before);
+    });
+}
+
+#[test]
+fn remount_requires_the_original_device_inode_and_creation_time() {
+    run(async {
+        let (owner, account, caller) = fixture().await;
+        let store = owner.store();
+        let first = objects(None, "saved");
+        let view = Catalog::open(&account, &store).await.unwrap();
+        let history = view.history(&caller).unwrap();
+        let saved = history.propose([1; 16], 1, &first[1]).unwrap();
+        let changes = Catalog::prepare_save(&account, &store, &caller, &saved)
+            .await
+            .unwrap();
+        stage(&store, &first, changes).await;
+        store.flush().await.unwrap();
+        let checkpoint = owner.recover().unwrap();
+        let view = Catalog::open(&account, &store).await.unwrap();
+        let root = view.registry().require(&caller).unwrap().root().to_owned();
+        let next = objects(Some(first[1].cid()), "next");
+        let request = view
+            .history(&caller)
+            .unwrap()
+            .propose([2; 16], 2, &next[1])
+            .unwrap();
+
+        let inventory = async || {
+            let mut rows = Vec::new();
+            for ns in [FOLDERS, EDITIONS, LOCAL_COMMITS_NAMESPACE] {
+                for key in store.list_metadata_keys(&ns).await.unwrap() {
+                    let value = required(&store, &ns, &key).await.unwrap();
+                    rows.push((ns.clone(), key, value));
+                }
+            }
+            (rows, store.pinned_cids().await.unwrap())
+        };
+        let before = inventory().await;
+        for change in [
+            VolumeChange::Device,
+            VolumeChange::Inode,
+            VolumeChange::CreationTime,
+            VolumeChange::NoCreationTime,
+        ] {
+            let refused = |error| match change {
+                VolumeChange::NoCreationTime => {
+                    matches!(error, Error::Inaccessible { path, source }
+                        if path == root && source.kind() == io::ErrorKind::Unsupported)
+                }
+                _ => matches!(error, Error::Changed(path) if path == root),
+            };
+            let probe = simulate(change);
+            assert!(
+                Catalog::open(&account, &store).await.is_err_and(refused),
+                "{change:?}"
+            );
+            assert!(
+                Catalog::prepare_save(&account, &store, &caller, &request)
+                    .await
+                    .is_err_and(refused),
+                "{change:?}"
+            );
+            assert!(
+                register(&owner, &account, &root).await.is_err_and(refused),
+                "{change:?}"
+            );
+            assert!(inventory().await == before, "{change:?}");
+            assert!(!store.storage_usage().await.unwrap().has_unflushed_changes);
+            drop(probe);
+
+            assert_eq!(owner.recover().unwrap(), checkpoint);
+            let restored = Catalog::open(&account, &store).await.unwrap();
+            let history = restored.history(&caller).unwrap();
+            assert_eq!(history.edition(1).unwrap(), first[1].cid());
+            assert!(history.saved_base() == history.outcome(&saved).unwrap());
+            assert_eq!(
+                Catalog::prepare_save(&account, &store, &caller, &request)
+                    .await
+                    .unwrap()
+                    .pin,
+                *next[1].cid()
+            );
+        }
+    });
 }
 
 #[test]

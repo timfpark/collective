@@ -370,6 +370,102 @@ async fn stage(store: &FsLocalStore, object: &EncodedObject, changes: SaveMutati
 }
 
 #[tokio::test]
+async fn an_empty_mount_point_or_identical_copy_blocks_the_whole_catalog() -> Result {
+    if !disk_supported().await? {
+        return Ok(());
+    }
+    disposable(async |root| {
+        let (account, keys) = setup(root)?;
+        let mut store = open(&account, &keys)?;
+        let town = root.path.join("town");
+        let away = root.path.join("away");
+        let other = root.path.join("other");
+        fs::create_dir(&other)?;
+        let key = register(&account, &mut store, Directory::open(&town)?).await?;
+        let other_key = register(&account, &mut store, Directory::open(&other)?).await?;
+        let other = Directory::open(&other)?;
+        let trace = Trace::new()?;
+        append(&account, &store, &Directory::open(&town)?, &trace, 1).await?;
+        let first = commit(&trace.old, None)?;
+        let second = commit(&trace.new, Some(first.cid()))?;
+        let view = Catalog::open(&account.path, &store).await?;
+        let edit = view
+            .history(&Directory::open(&town)?)?
+            .propose(SECOND, 2, &second)?;
+        let unrelated = view.history(&other)?.propose(FIRST, 1, &first)?;
+        drop(view);
+        let before = store
+            .verified_generation()
+            .await?
+            .ok_or(Failure::Check("missing inventory"))?;
+
+        let blocked = async |store: &mut FsLocalStore| -> Result {
+            let changed = |error| matches!(error, Error::Changed(path) if path == town);
+            require(
+                Catalog::open(&account.path, store)
+                    .await
+                    .is_err_and(changed),
+                "opened a partial or rebound catalog",
+            )?;
+            for (caller, request) in [(&Directory::open(&town)?, &edit), (&other, &unrelated)] {
+                require(
+                    Catalog::prepare_save(&account.path, store, caller, request)
+                        .await
+                        .is_err_and(changed),
+                    "prepared a save with an unresolved registration",
+                )?;
+            }
+            for path in [&town, &away] {
+                require(
+                    register(&account, store, Directory::open(path)?)
+                        .await
+                        .is_err_and(changed),
+                    "registered the replacement or displaced original",
+                )?;
+            }
+            require(
+                store
+                    .verified_generation()
+                    .await?
+                    .is_some_and(|now| before.matches(&now)),
+                "changed the account during a failed identity check",
+            )
+        };
+        fs::rename(&town, &away)?;
+        require(
+            matches!(Catalog::prepare_save(&account.path, &store, &other, &unrelated).await,
+                Err(Error::Inaccessible { path, .. }) if path == town),
+            "prepared an unrelated save while a root was missing",
+        )?;
+        fs::create_dir(&town)?;
+        blocked(&mut store).await?;
+        fs::remove_dir(&town)?;
+        fs::rename(root.path.join("copy"), &town)?;
+        blocked(&mut store).await?;
+        fs::rename(&town, root.path.join("copy"))?;
+        fs::rename(&away, &town)?;
+
+        drop(store);
+        let store = open(&account, &keys)?;
+        let restored = Catalog::open(&account.path, &store).await?;
+        let caller = Directory::open(&town)?;
+        let history = restored.history(&caller)?;
+        let resumed = Catalog::prepare_save(&account.path, &store, &other, &unrelated).await?;
+        require(
+            restored.history(&other)?.key() == other_key
+                && resumed.pin == *first.cid()
+                && history.key() == key
+                && restored.registry().require(&caller)?.exclusions() == [EXCLUDED]
+                && history.edition(1)? == first.cid()
+                && history.outcome(&edit)?.is_none()
+                && store.pinned_cids().await? == [first.cid().clone()].into(),
+            "original registrations or saved history did not resume",
+        )
+    })
+    .await
+}
+
+#[tokio::test]
 async fn interrupted_registration_nested_restart_and_older_label_damage() -> Result {
     if !disk_supported().await? {
         return Ok(());

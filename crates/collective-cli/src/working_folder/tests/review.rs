@@ -238,6 +238,38 @@ async fn a_cid_valid_directory_with_inconsistent_links_cannot_supply_a_base() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn an_empty_mount_point_cannot_turn_saved_files_into_removals() {
+    let (dir, mut registry) = fixture();
+    let town = dir.0.join("town");
+    let away = dir.0.join("away");
+    fs::write(town.join("page"), b"1890").unwrap();
+    registry.bind(at(&town), &[]).unwrap();
+    let editions = Editions::new();
+    let saved = editions
+        .save(&import_directory(&town).unwrap(), "first")
+        .await;
+    let caller = at(&town);
+    let review = |base| registry.review(&caller, base, CancellationToken::new());
+    let reviewed = review(editions.base(&saved).await).unwrap();
+
+    fs::rename(&town, &away).unwrap();
+    fs::create_dir(&town).unwrap();
+    assert!(matches!(
+        registry.review(&at(&town), editions.base(&saved).await, CancellationToken::new()),
+        Err(Error::Changed(path)) if path == town
+    ));
+    assert!(matches!(
+        reviewed.revalidate(editions.base(&saved).await),
+        Err(Error::Changed(path)) if path == town
+    ));
+
+    fs::remove_dir(&town).unwrap();
+    fs::rename(&away, &town).unwrap();
+    let restored = review(editions.base(&saved).await).unwrap();
+    assert!(matches!(restored.changes()["page"], Change::Unchanged(_)));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_different_commit_even_with_the_same_root_or_an_inconsistent_scope_cannot_be_used() {
     let (dir, mut registry) = fixture();
     let town = dir.0.join("town");
