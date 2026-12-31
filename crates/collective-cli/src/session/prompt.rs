@@ -43,17 +43,30 @@ fn stdin_lines(once: bool) -> Result<mpsc::Receiver<io::Result<Vec<u8>>>, Error>
     Ok(receive)
 }
 
-pub(super) async fn confirmed() -> Result<bool, Error> {
-    let line = stdin_lines(true)?
+async fn input() -> Result<Vec<u8>, Error> {
+    stdin_lines(true)?
         .recv()
         .await
         .ok_or(Error::Input)?
-        .map_err(|_| Error::Input)?;
-    Ok(line.len() <= MAX_LINE
-        && str::from_utf8(&line).is_ok_and(|text| {
-            let answer = text.trim_ascii();
-            answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")
-        }))
+        .map_err(|_| Error::Input)
+}
+
+pub(super) async fn answer() -> Result<String, Error> {
+    let line = input().await?;
+    if line.len() > MAX_LINE {
+        return Err(Error::Input);
+    }
+    String::from_utf8(line).map_err(|_| Error::Input)
+}
+
+pub(super) fn yes(text: &str) -> bool {
+    let answer = text.trim_ascii();
+    answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")
+}
+
+pub(super) async fn confirmed() -> Result<bool, Error> {
+    let line = input().await?;
+    Ok(line.len() <= MAX_LINE && str::from_utf8(&line).is_ok_and(yes))
 }
 
 fn help(shortcut: Option<&str>, first_file: Option<&str>, verbose: bool) -> io::Result<()> {

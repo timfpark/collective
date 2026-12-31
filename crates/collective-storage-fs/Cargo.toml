@@ -21,7 +21,7 @@ collective-storage = { path = "../collective-storage" }
 alkali.workspace = true
 getrandom.workspace = true
 guarded-memory.workspace = true
-nix = { workspace = true, features = ["fs"] }
+nix = { workspace = true, features = ["fs", "user"] }
 region.workspace = true
 rusqlite = { workspace = true, features = ["limits"] }
 rustix = { workspace = true, features = ["fs", "std"] }

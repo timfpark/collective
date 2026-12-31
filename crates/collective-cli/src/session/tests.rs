@@ -684,7 +684,7 @@ async fn leave_requires_an_acknowledgement_and_standalone_endpoint_release() {
                 if let Request::Command(READER_ACTION, b"leave fixture") = request {
                     return Ok(Response::Stop);
                 }
-                sessions.handle(request).await
+                sessions.handle(&root, request).await
             }),
         )
         .await

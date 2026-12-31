@@ -12,7 +12,7 @@ use collective_storage::{LocalStoreError, StoreProtection};
 use super::capacity::{self, PAGE_SIZE};
 use super::database::{COPY, COPY_WAL, Database, Files, page_count, read};
 use super::decision::{Decision, Head, SWITCH};
-use super::{Index, corrupt, io_error, optional, remove, sync, sync_dir};
+use super::{AccountLock, Index, corrupt, io_error, optional, remove, sync, sync_dir};
 use crate::{PrivateDirectory, Result};
 
 fn discard(dir: &PrivateDirectory, name: &str) -> Result<()> {
@@ -28,11 +28,13 @@ fn copy(
     source: &File,
     len: u64,
     lease: &dyn StoreProtection,
+    owner: &AccountLock,
 ) -> Result<File> {
     let mut file = dir.create_file(name).map_err(io_error)?;
     let mut buf = vec![0; 1024 * 1024];
     let mut offset = 0;
     while offset < len {
+        owner.check()?;
         lease.recheck()?;
         let n = (len - offset).min(buf.len() as u64) as usize;
         source
@@ -61,16 +63,17 @@ fn verify(
     lengths: (u64, u64),
     decision: Decision,
     lease: &dyn StoreProtection,
+    owner: &AccountLock,
 ) -> Result<Verified> {
     let dir = &source.dir;
     let (data_len, wal_len) = lengths;
-    let data = copy(dir, COPY, &source.data, data_len, lease)?;
-    let wal = copy(dir, COPY_WAL, &source.wal, wal_len, lease)?;
+    let data = copy(dir, COPY, &source.data, data_len, lease, owner)?;
+    let wal = copy(dir, COPY_WAL, &source.wal, wal_len, lease, owner)?;
     cut!(BeforeReplay);
     let db = Database::open(Files::isolated(dir.clone(), data, wal))?;
     cut!(AfterReplay);
     let root = read(&db.conn, &[])?.ok_or_else(corrupt)?;
-    let index = Index::open(&db.conn, lease, &root)?;
+    let index = Index::open(&db.conn, lease, &root, owner)?;
     let pages = page_count(&db.conn)?;
     // During checkpointing the main file can be between the two image
     // sizes. An uncommitted WAL cannot have extended the base at all.
@@ -99,7 +102,9 @@ pub(super) fn recover(
     dir: PrivateDirectory,
     mut head: Head,
     lease: &dyn StoreProtection,
+    owner: &AccountLock,
 ) -> Result<(Database, Head, Arc<[u8]>, Index)> {
+    owner.check()?;
     let source = Files::existing(dir.clone())?;
     let lengths @ (data_len, wal_len) = source.lengths()?;
     if wal_len >= 32 {
@@ -129,7 +134,7 @@ pub(super) fn recover(
         data_len,
         wal_len,
     )?;
-    let verified = verify(&source, lengths, head.decision, lease);
+    let verified = verify(&source, lengths, head.decision, lease, owner);
     discard(&dir, COPY_WAL)?;
     discard(&dir, COPY)?;
     let Verified {
@@ -139,6 +144,7 @@ pub(super) fn recover(
         pages,
     } = verified?;
 
+    owner.check()?;
     lease.recheck()?;
     source.check()?;
     if source.lengths()? != lengths {
@@ -152,7 +158,7 @@ pub(super) fn recover(
         return Err(LocalStoreError::OutcomeUnknown);
     }
     index.check_count(&db.conn)?;
-    index.verify_rows(&db.conn, lease)?;
+    index.verify_rows(&db.conn, lease, owner)?;
     cut!(AfterLiveReplay);
     db.barrier(pages)
         .map_err(|_| LocalStoreError::OutcomeUnknown)?;

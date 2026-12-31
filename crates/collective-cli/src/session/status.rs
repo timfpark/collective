@@ -24,11 +24,12 @@ pub(super) fn source(network: bool) -> &'static str {
 impl<F> Sessions<F> {
     pub(super) async fn status(&self) -> Reply {
         let readers = self.readers.status().await;
+        let activity = u8::from(readers.joining) | (u8::from(self.storage.active()) << 1);
         let mut reply = vec![
             self.owner.tag(),
             readers.joined.len() as u8,
             0,
-            u8::from(readers.joining),
+            activity,
             readers.leaving,
         ];
         reply.extend_from_slice(&readers.total.to_be_bytes());
@@ -54,6 +55,7 @@ impl<F> Sessions<F> {
 #[derive(Default)]
 pub(super) struct Status {
     pub(super) host: bool,
+    pub(super) storage: bool,
     pub(super) readers: ReaderStatus,
     pub(super) share: u8,
     link: Option<PublicLink>,
@@ -117,11 +119,18 @@ impl Reading {
 
 impl Status {
     pub(super) fn include(&mut self, owner: Owner, reply: &[u8]) -> Result<(), Error> {
+        if owner == Owner::Storage {
+            if self.host || self.storage || reply != [owner.tag()] {
+                return Err(Error::Unknown);
+            }
+            self.storage = true;
+            return Ok(());
+        }
         let &[
             tag,
             count,
             share @ 0..=2,
-            joining @ 0..=1,
+            activity @ 0..=3,
             leaving,
             ref details @ ..,
         ] = reply
@@ -130,8 +139,11 @@ impl Status {
         };
         let (total, mut remaining) = details.split_first_chunk().ok_or(Error::Unknown)?;
         let total = u64::from_be_bytes(*total);
+        let joining = activity & 1;
+        let storage = activity & 2 != 0;
         if tag != owner.tag()
             || self.host
+            || (storage && owner != Owner::Host)
             || total > STORE_BYTES
             || usize::from(count) + usize::from(joining) + usize::from(leaving) > SLOTS
         {
@@ -168,8 +180,9 @@ impl Status {
             return Err(Error::Unknown);
         };
         match owner {
-            Owner::Host if !self.readers.occupied() && self.share == 0 => {
+            Owner::Host if !self.readers.occupied() && self.share == 0 && !self.storage => {
                 self.host = true;
+                self.storage = storage;
                 self.readers = readers;
                 self.share = share;
                 self.link = link;
@@ -193,11 +206,12 @@ impl Status {
     fn summary(&self) -> String {
         let readers = &self.readers;
         let owner = match (self.host, readers.occupied(), self.share != 0) {
-            (true, false, false) => "Foreground host (idle)",
+            (true, false, false) if !self.storage => "Foreground host (idle)",
             (true, _, _) => "Foreground host",
             (false, true, true) => "Standalone reader and serve (separate terminals)",
             (false, true, false) => "Standalone reader (join terminal)",
             (false, false, true) => "Standalone serve",
+            (false, false, false) if self.storage => "Standalone storage",
             (false, false, false) => {
                 return format!(
                     "{STOPPED}\nDRAFT PUBLIC | Offline copies: none | Donated: 0 B | Announcing: no\n"
@@ -205,6 +219,14 @@ impl Status {
             }
         };
         let mut status = format!("Owner: {owner} | {}\n", readers.summary());
+        if self.storage {
+            let owner = if self.host {
+                "foreground host"
+            } else {
+                "standalone storage terminal"
+            };
+            status.push_str(&format!("Account storage owner: {owner}.\n"));
+        }
         for joined in &readers.joined {
             status.push_str(&format!(
                 "Joined {} at {} (root verified).\n",
@@ -265,7 +287,7 @@ impl Status {
 
     /// A result for the caller, not a second listing of names or endpoints.
     pub(super) fn remaining(&self) -> String {
-        if self.share == 0 && !self.readers.occupied() {
+        if self.share == 0 && !self.readers.occupied() && !self.storage {
             return if self.host {
                 "Foreground host still running (idle). To end it: collective stop.".into()
             } else {
@@ -280,6 +302,13 @@ impl Status {
         }
         if self.readers.occupied() {
             remaining.push_str(&format!("{}. ", self.readers.summary()));
+        }
+        if self.storage {
+            remaining.push_str(if self.host {
+                "Host still owns account storage. "
+            } else {
+                "Standalone storage still running. "
+            });
         }
         match self.share {
             0 => remaining.push_str("Sharing nothing."),

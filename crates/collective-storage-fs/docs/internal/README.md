@@ -6,7 +6,9 @@
   before inspecting or creating the store. Verify the persisted key on
   first use. The [adapter](../../src/objects/adapter.rs) serializes calls
   without yielding mid-write. Cancellation or an uncertain decision
-  fences the handle. Access loss closes the session.
+  fences the handle. `LockedAccount` hands the same lock to creation or
+  recovery without a gap. Check cancellation between recovery copy chunks,
+  inventory rows and setup stages. Access loss closes the session.
 - [SQLite](../../src/objects/database.rs): Open the checked file without
   following links or creating a missing database. Verify the
   [WAL settings](../../../../docs/adrs/0031-select-sqlite-wal-for-local-storage.md)
@@ -109,6 +111,9 @@
 - [Paths](../../src/private.rs): Check owner, exact modes, link count,
   mounts and access control lists on open descriptors. Reject inherited
   permissions before creating children. Never reopen via a resolved alias.
+  The [location walk](../../src/private/location.rs) keeps the existing
+  prefix open across review. Check its identity and volume, create only
+  missing components after consent and sync each parent.
 
 The [isolated bus](../../src/secret_service/tests.rs),
 [Keychain double](../../src/keychain/tests.rs) and [record tests](../../tests/protection.rs)

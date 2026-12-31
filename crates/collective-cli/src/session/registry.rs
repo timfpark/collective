@@ -10,7 +10,7 @@ use tokio::time::{sleep, timeout};
 
 use super::{
     Action, Error, Handlers, Operation, Owner, READER_ACTION, Role, STATUS, STOP, Sessions, Status,
-    UNSERVE, reader, share, status::STOPPED,
+    UNSERVE, reader, share, status::STOPPED, storage::Failure,
 };
 use crate::control::{self, Attachment, Endpoint, Lease, Rejection, Server};
 
@@ -76,10 +76,11 @@ fn darwin_temp_dir(stdout: &[u8]) -> io::Result<PathBuf> {
 }
 
 impl Owner {
-    const ALL: [Self; 3] = [
+    const ALL: [Self; 4] = [
         Self::Host,
         Self::Standalone(Role::Reader),
         Self::Standalone(Role::Share),
+        Self::Storage,
     ];
 
     fn directory(self) -> &'static str {
@@ -87,6 +88,7 @@ impl Owner {
             Self::Host => "host",
             Self::Standalone(Role::Reader) => "reader",
             Self::Standalone(Role::Share) => "share",
+            Self::Storage => "storage",
         }
     }
 }
@@ -112,6 +114,47 @@ pub(crate) async fn account_lock(root: &Path, create: bool) -> Result<Option<Lea
     })
     .await
     .map_err(|_| Error::Unknown)?
+}
+
+/// Discovery must not create so much as a runtime directory before review.
+/// Keep a selected host connection, never its name for a later lookup.
+pub(super) async fn storage_host(root: &Path) -> Result<Option<Attachment>, Error> {
+    let Some(gate) = account_lock(root, false).await? else {
+        return Ok(None);
+    };
+    gate.verify(root)?;
+    let host = root.join(Owner::Host.directory());
+    let running = control::occupied(&host)?;
+    if control::occupied(&root.join(Owner::Storage.directory()))? {
+        return Err(if running {
+            Error::Unknown
+        } else {
+            Failure::Busy.into()
+        });
+    }
+    if running {
+        let client = Attachment::connect(&host).await?;
+        gate.verify(root)?;
+        return Ok(Some(client));
+    }
+    Ok(None)
+}
+
+/// Recheck a standalone selection after consent. A new host cannot inherit
+/// that consent. This slot protects selection, not the durable directory.
+pub(super) async fn reserve_storage(root: &Path) -> Result<Server, Error> {
+    let gate = account_lock(root, true).await?.ok_or(Error::Unknown)?;
+    gate.verify(root)?;
+    if control::occupied(&root.join(Owner::Host.directory()))? {
+        return Err(Error::Unknown);
+    }
+    let dir = root.join(Owner::Storage.directory());
+    if control::occupied(&dir)? {
+        return Err(Failure::Busy.into());
+    }
+    let server = Server::bind(&dir)?;
+    gate.verify(root)?;
+    Ok(server)
 }
 
 pub(super) async fn select(
@@ -215,7 +258,7 @@ pub(super) async fn select(
             return Ok(Selection::Output(listing.output(verbose)?));
         }
         Operation::Status => return Ok(Selection::Status(status)),
-        Operation::Stop { .. } | Operation::Unserve => unreachable!(),
+        Operation::Stop { .. } | Operation::Unserve | Operation::Storage(_) => unreachable!(),
     };
     if let Owner::Standalone(role) = owner
         && status.host
@@ -233,7 +276,10 @@ pub(super) async fn select(
         return Ok(Selection::Prepared(client, proposal));
     }
     let conflict = match owner {
-        Owner::Host => status.host || status.readers.occupied() || status.share != 0,
+        Owner::Host => {
+            status.host || status.storage || status.readers.occupied() || status.share != 0
+        }
+        Owner::Storage => return Err(Error::Unknown),
         Owner::Standalone(Role::Reader) => status.readers.occupied(),
         Owner::Standalone(Role::Share) => status.share != 0,
     };
@@ -336,6 +382,7 @@ impl Status {
         let reply = sessions.status().await.map_err(|_| Error::Unknown)?;
         status.include(sessions.owner, &reply)?;
         status.check(root, Owner::Standalone(Role::Share)).await?;
+        status.check(root, Owner::Storage).await?;
         Ok(status)
     }
 

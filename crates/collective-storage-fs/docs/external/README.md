@@ -4,7 +4,8 @@ The [public API](../../src/lib.rs) implements
 [`LocalStore`](../../../collective-storage/src/contract.rs) and the
 [storage protection contract](../../../collective-storage/src/protection/mod.rs).
 It does not save a working folder, certify a complete edition or start
-a share. The CLI still uses the in-memory preview.
+a share. The [storage commands](../../../collective-cli/docs/external/storage.md)
+use it separately from the in-memory preview.
 
 The non-default `parity-harness` feature is only for the
 [non-shipping storage checks](../../../collective-parity/docs/external/storage-parity.md).
@@ -22,6 +23,10 @@ enable it in an application or use it on an account store.
   process holds the account lock. Share the handle and hold the host's
   write gate across a batch. Changes are live until `flush` makes them
   durable together. Dropping the owner does not flush.
+- Use `FsLocalStore::lock` to acquire a `LockedAccount` before provider
+  lookup. `has_store` distinguishes an empty directory from an existing
+  store or abandoned files. Consume the lock with `open` or
+  `create_confirmed`. `cancel_on` binds cancellation to this owner only.
 - On `OutcomeUnknown`, stop. Reopen and check the recovered `checkpoint`
   and records before retrying. An interrupted flush can have committed even
   if its reply was lost. If verification fails, preserve the store and key.
@@ -41,7 +46,7 @@ enable it in an application or use it on an account store.
   [signed bundle](../../../../platform/macos/README.md).
 - `FsLocalStore` takes the lock before checking for an orphan or unlocking.
   It verifies the persisted key against the empty database before
-  publishing a new header. Neither provider is wired into the CLI.
+  publishing a new header. Never infer absence from an unlock failure.
 - Under exclusive ownership, supply [SodiumProtection](../../src/keys.rs)
   with callbacks for the provider item and the original access lease.
   `provision` is for confirmed creation or rotation only. `unlock` reads
@@ -73,3 +78,8 @@ selector at a time, including for staging and backups. Recheck retained
 handles before reuse. Only writable local APFS with ownership enabled
 or Linux ext-family and Btrfs mounts with the required checks qualify.
 Unknown and virtual filesystems are not evidence of safe storage.
+
+Use [PrivateLocation](../../src/private/location.rs) to inspect the login
+volume without creating directories. `existing` checks for an anchored
+directory. Only confirmed setup calls `prepare`. For an already trusted
+private tree, `inspect_descendant` confines the walk to that tree.

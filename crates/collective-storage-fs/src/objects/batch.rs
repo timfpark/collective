@@ -66,7 +66,8 @@ impl Session {
     }
 
     pub(super) fn verify_rows(&self) -> Result<()> {
-        self.flushed.verify_rows(&self.db.conn, self.lease.as_ref())
+        self.flushed
+            .verify_rows(&self.db.conn, self.lease.as_ref(), &self.owner)
     }
 
     pub(super) fn pins(&mut self) -> Result<BTreeSet<Cid>> {
@@ -338,7 +339,8 @@ impl Session {
                 .decision
                 .select(self.live.revision, &root, page_count(&self.db.conn)?)?;
         self.live.check_count(&self.db.conn)?;
-        self.live.verify_rows(&self.db.conn, self.lease.as_ref())?;
+        self.live
+            .verify_rows(&self.db.conn, self.lease.as_ref(), &self.owner)?;
         cut!(BeforeStableMarker);
         self.head = Head::install(
             &self.db.files.dir,

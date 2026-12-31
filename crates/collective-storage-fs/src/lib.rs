@@ -21,8 +21,8 @@ pub use keychain::{MacKeychain, MacKeychainError};
 pub use keys::{GenerationKey, SodiumProtection};
 #[cfg(feature = "parity-harness")]
 pub use objects::parity_harness;
-pub use objects::{FsLocalStore, Limits, RetentionSource};
-pub use private::PrivateDirectory;
+pub use objects::{FsLocalStore, Limits, LockedAccount, RetentionSource};
+pub use private::{PrivateDirectory, PrivateLocation, account_home};
 pub use protection::VerifiedInventory;
 #[cfg(target_os = "linux")]
 pub use secret_service::{LinuxCustodyError, LinuxEnrollment, LinuxSecretService, VaultChange};

@@ -5,13 +5,13 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use collective_object::Cid;
-use collective_runtime::BoxFuture;
+use collective_runtime::{BoxFuture, CancellationToken};
 use collective_storage::{
     CheckpointId, LocalStore, LocalStoreError, MetadataNamespace, StorageUsage, VerifiedGeneration,
 };
 
 use super::gc::Step;
-use super::{Limits, ObjectStore, RetentionSource};
+use super::{AccountLock, Limits, ObjectStore, RetentionSource, STORE, io_error, lock};
 #[cfg(target_os = "linux")]
 use crate::LinuxSecretService as Provider;
 #[cfg(target_os = "macos")]
@@ -31,7 +31,60 @@ pub struct FsLocalStore {
     retentions: Option<Box<dyn RetentionSource>>,
 }
 
+/// Reserve the stable account directory *before* connecting to a key
+/// provider. Opening or provisioning consumes this same lock without a gap.
+pub struct LockedAccount<'a> {
+    account: &'a PrivateDirectory,
+    owner: AccountLock,
+}
+
+impl LockedAccount<'_> {
+    /// Stop at the next safe boundary during setup, recovery or an inventory
+    /// scan. Cancelling ends this owner's entire lease, not just one lookup.
+    #[must_use]
+    pub fn cancel_on(mut self, cancel: CancellationToken) -> Self {
+        self.owner.cancel = cancel;
+        self
+    }
+
+    /// A store directory is not proof of a successful initialization.
+    /// Only an entirely empty account can be considered for first use.
+    pub fn has_store(&self) -> Result<bool> {
+        match self.account.open_dir(STORE) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if self.account.is_empty().map_err(io_error)? {
+                    Ok(false)
+                } else {
+                    Err(collective_storage::ProtectionError::IncompleteCreation.into())
+                }
+            }
+            Err(e) => Err(io_error(e)),
+        }
+    }
+
+    /// Verify an existing store. A missing or incomplete store is an error.
+    pub fn open(self, provider: &Provider) -> Result<FsLocalStore> {
+        ObjectStore::open_locked(self.account, self.owner, provider).map(FsLocalStore::new)
+    }
+
+    /// Only for a confirmed new location. Recheck both sides under the lock.
+    pub fn create_confirmed(self, provider: &Provider, limits: Limits) -> Result<FsLocalStore> {
+        ObjectStore::create_locked(self.account, self.owner, provider, limits)
+            .map(FsLocalStore::new)
+    }
+}
+
 impl FsLocalStore {
+    /// Take the nonblocking account lock before inspecting either side of
+    /// the store/key pair. Never release it between inspection and open.
+    pub fn lock(account: &PrivateDirectory) -> Result<LockedAccount<'_>> {
+        Ok(LockedAccount {
+            account,
+            owner: lock(account)?,
+        })
+    }
+
     /// Provision only after explicit confirmation at a known new location.
     pub fn create_confirmed(
         account: &PrivateDirectory,

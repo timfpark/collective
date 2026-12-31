@@ -5,7 +5,8 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 
-use collective_storage_fs::PrivateDirectory;
+use collective_storage::{LocalStoreError, ProtectionError};
+use collective_storage_fs::{FsLocalStore, PrivateDirectory};
 use rustix::io::{FdFlags, fcntl_getfd};
 
 #[test]
@@ -143,6 +144,68 @@ fn missing_or_substituted_directories_cannot_redirect_staging_writes() {
         assert!(staging.create_file("record").is_err());
         assert!(!root.join("store/stage/record").exists());
         assert!(!root.join("moved/stage/record").exists());
+    });
+}
+
+#[test]
+fn inspected_locations_bind_the_prefix_and_only_prepare_creates_children() {
+    fixture(|root, anchor| {
+        let path = root.join("parent/account");
+        let checked = anchor.inspect_descendant(&path).unwrap();
+        assert!(checked.existing().unwrap().is_none());
+        assert!(!root.join("parent").exists());
+        let account = checked.prepare().unwrap();
+        assert_eq!(
+            root.join("parent").metadata().unwrap().mode() & 0o7777,
+            0o700
+        );
+        assert_eq!(path.metadata().unwrap().mode() & 0o7777, 0o700);
+        assert!(account.is_empty().unwrap());
+        let held = FsLocalStore::lock(&account).unwrap();
+        assert!(!held.has_store().unwrap());
+        let reopened = anchor
+            .inspect_descendant(&path)
+            .unwrap()
+            .existing()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            FsLocalStore::lock(&reopened).err(),
+            Some(LocalStoreError::Busy)
+        );
+        drop(held);
+        account.create_file("reserve").unwrap();
+        let held = FsLocalStore::lock(&reopened).unwrap();
+        assert_eq!(
+            held.has_store(),
+            Err(ProtectionError::IncompleteCreation.into())
+        );
+        assert!(path.join("reserve").exists());
+    });
+}
+
+#[test]
+fn setup_rejects_redirection_and_replacements_during_review() {
+    fixture(|root, account| {
+        let parent = account.create_dir("parent").unwrap();
+        let path = root.join("parent/new");
+        let checked = account.inspect_descendant(&path).unwrap();
+        fs::rename(root.join("parent"), root.join("moved")).unwrap();
+        account.create_dir("parent").unwrap();
+        assert!(checked.prepare().is_err());
+        assert!(parent.recheck().is_err());
+        assert!(!path.exists() && !root.join("moved/new").exists());
+        let checked = account.inspect_descendant(&path).unwrap();
+        symlink("../moved", &path).unwrap();
+        assert!(checked.existing().is_err());
+        assert!(checked.prepare().is_err());
+        assert!(account.inspect_descendant(&path.join("new")).is_err());
+        assert!(
+            account
+                .inspect_descendant(&root.join("absent/../store"))
+                .is_err()
+        );
+        assert!(account.inspect_descendant(root.parent().unwrap()).is_err());
     });
 }
 

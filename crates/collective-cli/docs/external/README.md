@@ -10,6 +10,8 @@ You can't create a living collection or edit one in place. This preview
 has no versioned commits, revision history, publishing or durable backup.
 The [working-folder commands](../../../../docs/adrs/0023-working-folders-and-local-editions.md)
 are a design, not part of the preview. `status` reports sessions only.
+The separate [storage commands](./storage.md) can prepare and check an
+empty protected account store. They never save a preview snapshot.
 `serve` doesn't apply working-folder exclusions or Git ignore rules.
 
 **DRAFT PUBLIC** means the [preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
@@ -138,6 +140,10 @@ mkdir "$HOME/collective-preview" &&
 - `help`, `-h`, `--help`: show usage and preview limits.
 - `version`, `-V`, `--version`: print the executable name and version.
 - `host` (Linux and macOS): keep a host running in this terminal.
+- `storage init` (Linux and macOS): [review protected storage](./storage.md)
+  in a terminal. No folder registration or file import.
+- `storage status [--non-interactive]` (Linux and macOS): check access
+  without initializing storage.
 - `join <public-link>` (Linux and macOS): verify the root directory and
   keep a temporary reader.
 - `ls <alias[/path]>` (Linux and macOS): list a directory in a joined snapshot.
@@ -184,15 +190,17 @@ collective status
 ```
 
 A second host reports a conflict (exit `1`). Starting again restores no
-data or permissions.
+readers, shares or permissions. Only a storage command asks the host
+to open protected storage.
 
 ## Check participation and stop just what you intend
 
 Run `collective status` in a shell or type `status` at `reader>`. An idle
 foreground host is still running. Without a host, `join` and `serve` each
 own their session in a separate terminal. `Stopped` means neither a host
-nor a standalone session is running for this account. Help and status
-never contact peers.
+nor a standalone session is running for this account. `status` also shows
+an active storage owner without unlocking or verifying the store. Help
+and status never contact peers.
 
 `Serving: pending` means a separate `serve` request is not yet active.
 Joining cannot approve it. For an active share, compare the root on the
@@ -213,7 +221,7 @@ keeps no offline copies, donates 0 B and makes no announcements.
 | --- | --- |
 | `collective leave town` or `leave town` at `reader>` | Cancel that reader's reads. Discard its name, peer hint and any cached objects no other reader uses. The last leave ends standalone `join`, not a host or share. |
 | `collective unserve` from a shell | Close the public listener and discard the snapshot. Readers and a foreground host stay open. Other people may keep copies. |
-| Ctrl-C, termination (`SIGTERM`), terminal loss (`SIGHUP`) or owner exit | End just that standalone session, or **both roles** if this is the foreground host. Interruption exits `130`. Closing a client tab does not stop a host. |
+| Ctrl-C, termination (`SIGTERM`), terminal loss (`SIGHUP`) or owner exit | End just that standalone session, or all roles and key access if this is the foreground host. Interruption exits `130`. Closing a client tab does not stop a host. |
 | `collective stop` | End this account's host or all its standalone sessions. Wait for work to end and connections to close. Already stopped is a successful no-op. |
 
 `leave` and `unserve` report what remains running without contacting peers
@@ -234,9 +242,9 @@ though the session is gone. Ordinary commands, including `stop`, leave
 it alone. Run **`collective stop --recover-stale`** only when you want
 to stop **all** of this account's sessions. There's no second prompt.
 
-The command checks the host, reader and share. It waits for reachable
-owners to shut down and removes only private sockets it can prove are
-stale. If any check is uncertain, you still get
+The command checks the host, reader, share and standalone storage owner.
+It waits for reachable owners to shut down and removes only private
+sockets it can prove are stale. If any check is uncertain, you still get
 `UNKNOWN: check the owning terminal` (exit `1`), even if other sessions
 stopped. Only an all-clear prints
 `Stopped. No host, readers, shares or peer listener. No automatic start.`
@@ -462,9 +470,10 @@ Run `collective stop` to end all sessions for your account, then check
 executable alone does not stop a running process.
 
 Delete just the copy you installed (`~/collective` if you used your home
-folder). There is no startup item to disable. Empty temporary directories
-used for local coordination may remain. If you used the separate preview
-directory above, remove it once empty:
+folder). Keep any protected store, enrollment and key. Uninstalling does
+not retire them. There is no startup item to disable. Empty temporary
+directories used for local coordination may remain. If you used the
+separate preview directory above, remove it once empty:
 
 ```sh
 rm "$HOME/collective-preview/collective"
