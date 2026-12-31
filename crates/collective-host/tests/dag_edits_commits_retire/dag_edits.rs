@@ -293,14 +293,31 @@ fn offline_keyed_edit_mints_fresh_keys_preserves_sibling_keys_and_rotates_access
             ..
         })
     ));
-    let forged_r2_ref = ObjectRef::keyed(outcome.root_ref.cid().clone(), r1.key().unwrap().clone());
-    assert!(matches!(
-        block_on_ready(host.read_dag_node(&forged_r2_ref)),
-        Err(ReadError::Object {
-            source: ObjectError::DecryptionFailed,
-            ..
-        })
-    ));
+    for (old, new) in [
+        (&r1, &outcome.root_ref),
+        (&tree.branch_a, &new_ba),
+        (&tree.a_slot_0, &new_a0),
+    ] {
+        let stale = ObjectRef::keyed(new.cid().clone(), old.key().unwrap().clone());
+        assert!(matches!(
+            block_on_ready(host.read_dag_node(&stale)),
+            Err(ReadError::Object {
+                source: ObjectError::DecryptionFailed,
+                ..
+            })
+        ));
+    }
+    // Removing Bob from E2 cannot take away E1 or the unchanged sibling.
+    for (slot, value) in [("slot-0", b"1890"), ("slot-1", b"1894")] {
+        let old = block_on_ready(host.resolve_dag_node_path_via_envelope(
+            &e1,
+            &bob_resolver,
+            &["branch-a", slot],
+        ))
+        .unwrap();
+        assert_eq!(old.value, DagNode::leaf(value));
+        assert_eq!(old.telemetry.remote_fetches, 0);
+    }
 
     // ADR 0010 optional eager re-encryption of unchanged leaf under fresh key.
     let eager = block_on_ready(host.edit_dag_node(

@@ -54,7 +54,9 @@ Stage 2 ("Edits & departures") is active (`active_stage = 2`):
 
 Try the [opt-in product evidence example](../crates/collective-sim-cli/docs/external/reports.md#opt-in-product-evidence)
 to see uncertainty and series changes without a performance floor.
-The synthetic reports are not baselines, milestones or Stage 2 inputs.
+The [retained access companion](../crates/collective-sim-cli/docs/external/reports.md#retained-access-and-revocation)
+checks draft grants and forward revocation on generated editions. Neither
+report is a baseline, milestone or Stage 2 input.
 
 ## Running suites and comparisons locally
 

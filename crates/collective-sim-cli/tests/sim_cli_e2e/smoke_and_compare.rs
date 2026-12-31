@@ -123,6 +123,18 @@ fn product_evidence_round_trip_keeps_advisory_regressions_out_of_stage2() {
             .code(),
         Some(2)
     );
+    let invalid = run_cli(&[
+        "product-evidence",
+        "collect",
+        "--suite",
+        "pr_smoke",
+        "--case",
+        "access-revocation-v1",
+        "--control",
+        "--output",
+        next,
+    ]);
+    assert_eq!(invalid.status.code(), Some(2));
     assert_eq!(fs::read_to_string(candidate).unwrap(), report);
 }
 

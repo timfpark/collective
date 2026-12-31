@@ -2,6 +2,7 @@
 //! a report nor a comparison can supply a command, change the plan or replace
 //! a Stage 2 input.
 
+mod access;
 mod analysis;
 mod plan;
 mod preview;
@@ -103,10 +104,8 @@ impl Args {
         }
         let case = case.ok_or_else(|| CliError::new("missing --case"))?;
         let suite = suite.ok_or_else(|| CliError::new("missing --suite"))?;
-        if control && case == Case::PublicPreviewV1 {
-            return Err(CliError::new(
-                "the installed preview has no synthetic control",
-            ));
+        if control && !matches!(case, Case::SyntheticV1 | Case::SyntheticV2) {
+            return Err(CliError::new("--control requires a synthetic case"));
         }
         let input = || candidate.ok_or_else(|| CliError::new("missing --candidate"));
         let action = match mode {
