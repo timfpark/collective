@@ -492,6 +492,9 @@ dependencies = [
  "collective-working-folder",
  "futures-util",
  "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "tokio",
 ]
 

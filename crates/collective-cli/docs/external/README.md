@@ -56,6 +56,13 @@ only the root directory; opening fetched only the page, not `archive/`.
 Afterward, type `leave town` or press Ctrl-D to close the reader.
 Ctrl-C in the publisher's terminal ends sharing.
 
+**What counts?** The four visitor actions assume one ready-to-run copy
+and no installer prompts. Count any extra setup, confirmation or command
+you need. With the files provided, the publisher takes three separate
+actions: install, run `serve`, confirm. You can
+[check the count offline](../../../../scenarios/walkthrough/README.md)
+without starting either session.
+
 **Trying both roles on one account?** You can read up to eight snapshots
 but share only one. `Separate confirmed share` means `collective serve`
 in another terminal or the same foreground host is already offering a

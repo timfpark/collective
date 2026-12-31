@@ -35,7 +35,9 @@ Stage 2 ("Edits & departures") is active (`active_stage = 2`):
   plus additional separate `dual` coverage on Full ADR and Holdout.
 - **Inactive dimensions (5–8):** `fairness`, `attack_survival`, `privacy`, and
   `ease_of_use` stay explicitly marked `status: "not_yet_active"` until their
-  rollout stages land.
+  [separate qualification decisions](../docs/adrs/0034-qualifying-scorecard-dimensions.md).
+  The [offline walkthrough count](../scenarios/walkthrough/README.md) checks
+  synthetic actions only. It is neither a human trial nor input to `compare`.
 - **Pre-sharding Edit Cost unit:** `shards_changed_per_edit_p50` and
   `shards_changed_per_edit_p95` use `unit: "objects_pre_sharding"` in both
   baselines and `thresholds.json`. Switching to shard IDs requires a
