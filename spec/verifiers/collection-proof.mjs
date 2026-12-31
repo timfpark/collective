@@ -180,9 +180,9 @@ export class CollectionProof {
     for (const pending of this.pendingAudits.values()) {
       if (compare(pending, position) < 0n) reject("order", "AuditRequired");
     }
-    const proven = this.path.some(h => h.body_hex === head.body_hex);
+    const needsProof = !this.proven || compare([this.proven.policy_seq, this.proven.seq], position) < 0n;
     const refresh = head.target_cid === this.proven?.target_cid;
-    if (!proven) this.extend(head, policy, commit, refresh);
+    if (needsProof) this.extend(head, policy, commit, refresh);
     if (historical) return "Historical";
     if (head.valid_until !== null && BigInt(now) > BigInt(head.valid_until)) return "Stale";
     if (order === 0n) return "Replay";

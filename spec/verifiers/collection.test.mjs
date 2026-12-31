@@ -437,19 +437,32 @@ test("disjoint head conflicts allow historical catch-up before the conflict and 
     target_cid: p1Cid, prev_head_hash: h01.head_hash, history_index: null, issued_at: null, valid_until: null,
   }, [pubA]);
 
+  const h11 = reader.detached("head", h11Raw);
   const superseded = new CollectionProof(reader, collection_id, genesisRaw);
   assert.equal(superseded.update(h01Raw, bytes("p1")), "Advance");
   assert.equal(superseded.install("1", cert1Raw, policy1Raw), "Advance");
   assert.equal(superseded.update(h11Raw, null), "Refresh");
-  assert.equal(superseded.proven.body_hex, reader.detached("head", h11Raw).body_hex);
-  assert.throws(() => superseded.update(h02aRaw, null, { historical: true }), {
-    problem: { step: "continuity", code: "MissingHead", fault: "Gap" },
-  });
+  assert.equal(superseded.proven.body_hex, h11.body_hex);
+  assert.equal(superseded.update(h02aRaw, null, { historical: true }), "Historical");
+  assert.equal(superseded.proven.body_hex, h11.body_hex);
   assert.equal(superseded.update(h02bRaw, null, { historical: true }), "ConcurrentHeadConflict");
   assert.equal(superseded.proven.body_hex, h01.body_hex);
   assert.throws(() => superseded.update(h11Raw, null), {
     problem: { step: "order", code: "AuditRequired", fault: "Protocol" },
   });
+
+  // A late historical head at a superseded earlier-epoch min_head_seq also succeeds without altering proven.
+  const h11FirstRaw = signHead({
+    collection_id, policy_seq: "1", policy_cid: objects.cid(policy1Raw), seq: "1", publication_number: "1",
+    target_cid: p1Cid, prev_head_hash: null, history_index: null, issued_at: null, valid_until: null,
+  }, [pubA]);
+  const h11First = reader.detached("head", h11FirstRaw);
+  const supersededMin = new CollectionProof(reader, collection_id, genesisRaw);
+  assert.equal(supersededMin.install("1", cert1Raw, policy1Raw), "Advance");
+  assert.equal(supersededMin.update(h11FirstRaw, bytes("p1")), "Advance");
+  assert.equal(supersededMin.proven.body_hex, h11First.body_hex);
+  assert.equal(supersededMin.update(h01Raw, null, { historical: true }), "Historical");
+  assert.equal(supersededMin.proven.body_hex, h11First.body_hex);
 });
 
 test("multi-epoch gap checks intermediate epochs before reporting PredecessorMismatch", () => {
