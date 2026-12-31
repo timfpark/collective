@@ -44,17 +44,33 @@ pub fn check_interrupt() -> Result<()> {
 pub(crate) fn disposable<T>(
     operation: impl FnOnce(&Path, &PrivateDirectory) -> Result<T>,
 ) -> Result<T> {
+    disposable_owned(|path, private, _| operation(path, &private))
+}
+
+fn disposable_owned<T>(
+    operation: impl FnOnce(&Path, PrivateDirectory, (u64, u64)) -> Result<T>,
+) -> Result<T> {
     check_interrupt()?;
     let temp = tempfile::Builder::new()
         .prefix(PREFIX)
         .permissions(Permissions::from_mode(0o700))
         .tempdir_in(std::env::temp_dir().canonicalize()?)?;
-    let outcome = (|| {
-        let trusted = File::open(temp.path())?;
-        let private =
-            PrivateDirectory::anchor(temp.path(), &trusted).map_err(|_| Failure::Protection)?;
-        operation(temp.path(), &private)
-    })();
+    let trusted = File::open(temp.path())?;
+    let metadata = trusted.metadata()?;
+    let identity = (metadata.dev(), metadata.ino());
+    let private = PrivateDirectory::anchor(temp.path(), &trusted).map_err(|_| Failure::Protection);
+    drop(trusted);
+    let outcome = private.and_then(|private| operation(temp.path(), private, identity));
+    // TempDir also removes by name on drop. Never clean up a replacement,
+    // even if the eviction command failed or was interrupted.
+    if !temp
+        .path()
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == identity)
+    {
+        let _ = temp.keep();
+        return Err(Failure::Protection);
+    }
     temp.close()?;
     outcome
 }
@@ -166,19 +182,33 @@ pub(crate) fn read_job<T: serde::de::DeserializeOwned>() -> Result<(T, File)> {
     ))
 }
 
+fn checked_root(root: &Path, trusted: &File, identity: (u64, u64)) -> Result<PrivateDirectory> {
+    let metadata = trusted.metadata().map_err(|_| Failure::Protection)?;
+    if (metadata.dev(), metadata.ino()) != identity {
+        return Err(Failure::Protection);
+    }
+    PrivateDirectory::anchor(root, trusted).map_err(|_| Failure::Protection)
+}
+
+#[cfg(target_os = "macos")]
+fn reopen_root(root: &Path, identity: (u64, u64)) -> Result<PrivateDirectory> {
+    use rustix::fs::{Mode, OFlags, open};
+
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW_ANY;
+    let trusted = open(root, flags, Mode::empty()).map_err(|_| Failure::Protection)?;
+    checked_root(root, &File::from(trusted), identity)
+}
+
 pub(crate) fn worker_root(device: u64, inode: u64) -> Result<PrivateDirectory> {
     let root = std::env::current_dir()?;
-    let trusted = File::open(".")?;
-    let metadata = trusted.metadata()?;
     if root.parent() != Some(&std::env::temp_dir().canonicalize()?)
         || !root
             .file_name()
             .is_some_and(|s| s.as_encoded_bytes().starts_with(PREFIX.as_bytes()))
-        || (metadata.dev(), metadata.ino()) != (device, inode)
     {
         return Err(Failure::Protection);
     }
-    PrivateDirectory::anchor(&root, &trusted).map_err(|_| Failure::Protection)
+    checked_root(&root, &File::open(".")?, (device, inode))
 }
 
 fn measure() -> Result<Observation> {
@@ -252,17 +282,16 @@ fn arm(
     candidate: Candidate,
     protected: bool,
 ) -> Result<Observation> {
-    disposable(|path, private| {
+    disposable_owned(|path, private, identity| {
         private.create_dir(STORE)?;
-        let meta = path.metadata()?;
         let job = Job {
             condition: run.condition,
             candidate,
             protected,
             seed: run.seed,
             input: input.input_sha256,
-            device: meta.dev(),
-            inode: meta.ino(),
+            device: identity.0,
+            inode: identity.1,
         };
         let (reader, mut writer) = io::pipe()?;
         send_job(&mut writer, &job)?;
@@ -272,16 +301,19 @@ fn arm(
             Protection::Diagnostic
         };
         drop(writer);
-        if let Some(command) = run.eviction {
+        let private = if let Some(command) = run.eviction {
             let mut disk = Disk::create(&path.join(STORE), candidate, protection)?;
             runner::prepare(input, &mut disk, run.condition.phase)?;
             disk.finish_phase()?;
             drop(disk);
             check_interrupt()?;
-            cache::reset(path, private, command)?;
+            eprintln!("cold-cache candidate={candidate:?} protected={protected}");
+            cache::reset(path, private, identity, command)?
         } else {
             drop(protection);
-        }
+            private
+        };
+        private.recheck().map_err(|_| Failure::Protection)?;
         launch(path, reader)
     })
 }
@@ -376,6 +408,30 @@ pub fn run(run: Run<'_>, args: &[String]) -> std::result::Result<(), &'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reopening_and_cleanup_reject_a_replacement_at_the_same_path() {
+        use std::fs;
+        use std::os::unix::fs::DirBuilderExt;
+
+        let holding = tempfile::tempdir().unwrap();
+        let mut replacement = None;
+        let result = disposable_owned(|path, private, identity| {
+            drop(private);
+            drop(reopen_root(path, identity)?);
+            fs::rename(path, holding.path().join("original"))?;
+            fs::DirBuilder::new().mode(0o700).create(path)?;
+            replacement = Some(path.to_owned());
+            assert!(matches!(
+                reopen_root(path, identity),
+                Err(Failure::Protection)
+            ));
+            Ok(())
+        });
+        assert_eq!(result, Err(Failure::Protection));
+        fs::remove_dir(replacement.unwrap()).unwrap();
+    }
 
     #[test]
     fn restart_uses_the_original_disposable_key_and_errors_remove_all_files() {

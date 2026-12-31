@@ -85,7 +85,7 @@ fn device_bytes() -> Result<Option<(u64, u64)>> {
 }
 
 #[cfg(target_os = "macos")]
-fn device_bytes() -> Result<Option<(u64, u64)>> {
+pub(crate) fn device_bytes() -> Result<Option<(u64, u64)>> {
     super::macos_io::disk_io_bytes().map(Some)
 }
 
