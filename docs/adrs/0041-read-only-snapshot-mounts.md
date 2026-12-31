@@ -391,7 +391,8 @@ On close free the handle and its claims after outstanding work drains.
 
 ### A browser is not an automatic escape hatch
 
-If separately approved later, require explicit attachment to the same
+This section governs only a read-only file-browsing fallback. If
+separately approved later, require explicit attachment to the same
 account, aliases, roots, limits and lifetime. Loopback is **not** account
 authentication. Bind only `127.0.0.1` or `[::1]` on an OS-assigned port.
 Require account-private handoff of a fresh random session token, exact
@@ -401,11 +402,14 @@ clients that cannot enforce the boundary.
 
 Allow read-only `GET` and `HEAD`, and only bounded, nonrecursive
 metadata queries for WebDAV. Reject ambiguous escapes, cross-origin
-access, redirects, writes and administration. Render untrusted content
-as inert text, not active pages. Disable HTTP and browser disk caching.
-Cancel reads and revoke access on leave; invalidate the credential and
-close the listener on detach or owner exit. No extension of peer
-permissions.
+access, redirects, writes and administration. Within this fallback,
+render untrusted content as inert text, not active pages. Disable HTTP
+and browser disk caching. Cancel reads and revoke access on leave;
+invalidate the credential and close the listener on detach or owner
+exit. No extension of peer permissions. Serving active web applications
+to a browser from the standalone host is out of scope for this ADR — not
+permanently ruled out — and requires a separate future ADR covering
+origin isolation, subresource authentication and execution boundaries.
 
 ## Verification and handoff
 
