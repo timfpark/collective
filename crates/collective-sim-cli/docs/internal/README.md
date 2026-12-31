@@ -4,29 +4,54 @@
 and owns process exit codes. [`config`](../../src/config/mod.rs) validates
 scenario and profile JSON and hashes the original file bytes for provenance.
 [`json`](../../src/json.rs) preserves exact integer counters and sorts
-object keys on output.
+object keys on output. See the [command guide](../external/README.md)
+for inputs and outputs.
+
+| Scorecard task | Implementation | Tests |
+| --- | --- | --- |
+| [Trace a suite seed through replay](#follow-a-simulation-seed) | [`run_suite`](../../src/suite.rs) schedules two passes through [`run_single_seed`](../../src/runner/mod.rs). | [Workload replay](../../src/runner/tests/opening_speed_and_wire.rs), [parallel suites](../../tests/stage2_suites_e2e.rs) |
+| [Track Stage 2 edits and departures](./stage2.md) | [Event scheduling](../../src/runner/lifecycle.rs) and [`Stage2Observer`](../../src/stage2/observer.rs) | [Edit windows](../../src/runner/tests/edits.rs), [repair deadlines](../../src/runner/tests/departures.rs) |
+| [Score the primary runs](./scoring.md) | [`ScorecardReport::from_seed_results`](../../src/scorecard/mod.rs) | [Dimension summaries and missing measurements](../../src/scorecard/tests.rs) |
+| [Compare a candidate with its baseline](./scoring.md#compare-paired-seeds) | [`ParsedScorecardReport::from_path`](../../src/compare/report_parser.rs), then [`compare_scorecards`](../../src/compare/engine.rs) | [Coverage and floors](../../src/compare/tests/stage2_coverage.rs), [CLI diagnostics](../../tests/sim_cli_e2e/smoke_and_compare.rs) |
+| [Record a milestone and check history](./scoring.md#follow-a-metric-across-milestones) | [`record_milestone`](../../src/milestone/record.rs) and [`run_history_command`](../../src/milestone/history.rs) | [Series boundaries and ledger drift](../../tests/milestone_history_e2e.rs) |
+
+Product evidence and [supplemental experiments](../external/README.md#supplemental-runs)
+produce separate reports. They are neither inputs to the scorecard
+comparison nor official milestones.
+
+| Supplemental task | Implementation | Tests |
+| --- | --- | --- |
+| [Explain an adaptive filesystem verdict (FSX-18)](./scoring.md#adaptive-filesystem-verdict) | [`Task::Verdict`](../../src/filesystem/corpus/gate/adaptive.rs) passes sealed evidence to [`verdict::render`](../../src/filesystem/corpus/gate/adaptive/verdict.rs). | [Decision rules](../../src/filesystem/corpus/gate/adaptive/tests.rs), [incomplete evidence and opt-in Smoke](../../tests/sim_cli_e2e/filesystem_adaptive.rs) |
+| [Check a filesystem read](#follow-a-filesystem-read) | [`filesystem::execute`](../../src/filesystem.rs) | [Verified paths and replay](../../tests/sim_cli_e2e/filesystem_read.rs) |
+| [Change the public archive inputs](#reuse-the-public-archive-inputs) | [Corpus generator](../../src/filesystem/corpus.rs) and [logical model](../../src/filesystem/corpus/logical.rs) | [Edit histories and identity](../../tests/sim_cli_e2e/filesystem_corpus.rs) |
+| [Register product evidence](./scoring.md#register-product-evidence) | [Case registry](../../src/compare/product/plan.rs) and [comparison](../../src/compare/product/analysis.rs) | [Validation and rollback](../../src/compare/product/tests.rs) |
 
 ## Follow a simulation seed
 
-1. [`suite`](../../src/suite.rs) builds a primary and replay task for each
-   scenario, profile, and seed. `run` uses the same worker pool but only one
-   pass. Keep each simulator single-threaded and assemble results by task
-   index, never completion order.
-2. [`runner`](../../src/runner/mod.rs) creates a fresh `collective_sim::Simulator`
-   for each pass. Each host context supplies the clock, random streams, child
-   task group, transport, and store for `HostCapabilities`. The runner builds
-   a `collective_host::Host` and registers its peer handler on that context.
+1. [`run_suite`](../../src/suite.rs) builds a primary and replay task for
+   each scenario, profile and seed. `run` uses the same worker pool but
+   only one pass. Keep each simulator single-threaded and assemble results
+   by task index, never completion order.
+2. [`run_single_seed_inner`](../../src/runner/mod.rs) creates a fresh
+   `collective_sim::Simulator` for each pass. Each host context supplies
+   the clock, random streams, child task group, transport and store for
+   `HostCapabilities`. The runner builds a `collective_host::Host` and
+   registers its peer handler on that context.
    Suites and experiments use the ordinary `HostConfig` constructor.
-3. [`runner/workload`](../../src/runner/workload.rs) publishes the initial
-   edition with the [Stage 1 library fixture](../../src/fixture.rs) or
-   [Stage 2 synthetic Merkle DAG](../../src/dag_workload.rs). Seed initial
-   holders before starting background replication.
+3. [`publish_initial_dataset`](../../src/runner/workload.rs) uses the
+   [Stage 1 library fixture](../../src/fixture.rs) or
+   [Stage 2 synthetic Merkle DAG](../../src/dag_workload.rs). Seed the
+   initial holders before starting background replication.
 4. Follow the [Stage 2 lifecycle and observer](./stage2.md) through the last
-   virtual instant, then the [scoring and comparison path](./scoring.md).
-   The optional [traffic](../external/traffic-experiment.md) and
-   [storage](../external/storage-experiment.md) experiments use the same
-   path and check the result against an unmetered replay.
+   virtual instant. Capture the trace fingerprint before shutdown.
+5. Back in `run_suite`, [check the replay](#preserve-replay-order).
+   Only the primary contributes samples to [scoring](./scoring.md).
+   The [suite report](../../src/scorecard/suite_report.rs) counts a
+   replay mismatch as a safety failure.
 
+The optional [traffic](../external/traffic-experiment.md) and
+[storage](../external/storage-experiment.md) experiments use the same
+path and check the result against an unmetered replay.
 The [90-day calendar](./stage2.md#replay-a-synthetic-calendar) uses the
 same simulator and lifecycle actions outside the scorecard suites.
 
@@ -74,8 +99,9 @@ then reads in that order. Even same-time events affect the
 [trace fingerprint](../../../collective-sim/src/trace.rs).
 
 Suites compare fingerprints, measurements, safety, and Stage 2 telemetry
-between passes. The [cross-process tests](../../tests/sim_cli_e2e/main.rs)
-also exercise byte-identical JSON. See the
+between passes. The [library](../../tests/sim_cli_e2e/stage1_library.rs)
+and [DAG](../../tests/sim_cli_e2e/stage2_dag.rs) tests also check for
+byte-identical JSON across processes. See the
 [suite tests](../../tests/stage2_suites_e2e.rs) for parallel execution and
 holdout isolation, and the
 [shard replication simulation tests](../../tests/shard_replication_sim.rs)
@@ -392,7 +418,7 @@ publishes complete case/profile/seed files without clobbering them.
 Separate replay receipts bind fresh byte comparisons to the Full seal.
 The [reader](../../src/filesystem/corpus/gate/adaptive/observe/files.rs)
 validates every cache phase and derives the endpoints before
-[scoring](./scoring.md#compare-paired-seeds). Run the opt-in Smoke test:
+[scoring](./scoring.md#adaptive-filesystem-verdict). Run the opt-in Smoke test:
 
 ```sh
 cargo test --locked --release -p collective-sim-cli --test sim_cli_e2e \
