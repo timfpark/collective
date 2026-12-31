@@ -3,7 +3,7 @@
 
 pub(super) mod disk;
 mod files;
-pub(super) mod measure;
+pub(crate) mod measure;
 #[cfg(test)]
 mod tests;
 

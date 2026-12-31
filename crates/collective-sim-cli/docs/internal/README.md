@@ -48,6 +48,24 @@ filesystem reads, not the schemas. `Host::write_objects` and
 The [conformance and process tests](../../tests/sim_cli_e2e/library_replay.rs)
 compare each path with the published vectors, not another writer run.
 
+## Follow an offline grant
+
+With `recipient-trial`, the [DPC-4 driver](../../src/recipient/mod.rs)
+keeps the [encrypted folder](../../src/recipient/folder.rs) fixed.
+Check every [HPKE slot](../../src/recipient/envelope.rs) before sorting.
+Never give the reader that order. The [backup](../../src/recipient/network.rs)
+takes only encoded objects and bare roots. Restart both stores and check
+local hits before the [offline audit](../../src/recipient/audit.rs).
+Keep [machine counters](../../src/recipient/benchmark.rs) out of replay.
+Match the two [reports](../external/recipient-experiment.md) by archive
+hash. Neither is evidence of recipient anonymity.
+
+```sh
+cargo test --locked --release -p collective-sim-cli \
+  --features recipient-trial --bin collective-sim-cli \
+  --test sim_cli_e2e recipient
+```
+
 ## Preserve replay order
 
 Keep the named ChaCha20 substreams and draw order in `run_single_seed_inner`

@@ -48,6 +48,7 @@ brotli = { version = "=9.1.6", default-features = false, features = ["std"] }
 bytes = { version = "1", default-features = false }
 calcifer-macos-acl = { version = "0.1", default-features = false }
 cbc = { version = "0.2", default-features = false, features = ["block-padding", "zeroize"] }
+chacha20 = { version = "=0.10.2", default-features = false, features = ["rng", "zeroize"] }
 crypto-bigint = { version = "0.7", default-features = false, features = ["zeroize"] }
 flacenc = { version = "=0.5.1", default-features = false }
 futures-core = { version = "0.3", default-features = false }
@@ -58,6 +59,7 @@ getrandom = { version = "0.4", default-features = false }
 guarded-memory = { version = "2", default-features = false }
 hkdf = { version = "0.13", default-features = false }
 hmac = { version = "0.13", default-features = false, features = ["zeroize"] }
+hpke = { version = "=0.15.3", default-features = false, features = ["alloc", "chacha", "mlkem", "x25519"] }
 http = { version = "1", default-features = false }
 httparse = { version = "1", default-features = false }
 jpeg-encoder = { version = "=0.7.1", default-features = false, features = ["std"] }

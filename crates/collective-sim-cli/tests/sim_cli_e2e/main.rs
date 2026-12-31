@@ -43,6 +43,7 @@ mod filesystem_corpus;
 mod filesystem_read;
 mod harness;
 mod library_replay;
+mod recipient;
 mod reconnect;
 mod recovery;
 mod shard_experiment;
