@@ -23,6 +23,11 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amends
+[ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
+amended 2026-12-26 by [ADR 0016](./0016-application-entity-schemas.md);
+amended 2026-12-29 by [ADR 0033](./0033-public-releases-and-local-history.md)
+
 Record immutable edition lineage in a **separate, schema-agnostic `Commit`
 Merkle directed acyclic graph (DAG)** whose visible links cover only the data
 edition root — never historical parents — and advance living collections using
@@ -283,11 +288,6 @@ byte-level wire encodings and cross-language test vectors under `spec/formats/`
 ([ADR 0004](./0004-implementation-language-and-stored-formats.md)) are separate
 decisions that must satisfy the invariants set here. No runtime implementation
 changes are added by this record.
-
-Status: Accepted; amends
-[ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
-amended 2026-12-26 by [ADR 0016](./0016-application-entity-schemas.md);
-amended 2026-12-29 by [ADR 0033](./0033-public-releases-and-local-history.md)
 
 *For selected public releases from a working folder, ADR 0033 applies
 the pending-tip and ancestry checks to a separate public commit chain.

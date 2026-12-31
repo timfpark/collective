@@ -17,6 +17,11 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amended 2026-12-29 by
+[ADR 0030](./0030-provisional-macos-storage-trial-and-no-winner-stop.md)
+and [ADR 0031](./0031-select-sqlite-wal-for-local-storage.md);
+amended 2026-12-29 by [ADR 0033](./0033-public-releases-and-local-history.md)
+
 **Say "saved on this computer" only when the edition can be reopened
 offline after a crash.** The bytes, the pin that keeps them and the entry
 in the folder's history must survive together. An interrupted save leaves
@@ -35,11 +40,6 @@ It changes neither the user's ordinary files nor
 [ADR 0019's disposable preview](./0019-cli-sessions-and-hosting-consent.md#a-narrow-draft-exception).
 The preview stays public, in memory and on explicit same-machine
 loopback addresses only. Reject private and Tor-only inputs before dialing.
-
-Status: Accepted; amended 2026-12-29 by
-[ADR 0030](./0030-provisional-macos-storage-trial-and-no-winner-stop.md)
-and [ADR 0031](./0031-select-sqlite-wal-for-local-storage.md);
-amended 2026-12-29 by [ADR 0033](./0033-public-releases-and-local-history.md)
 
 *Under ADR 0033, publishing a selected edition consumes only the pending
 release, not the folder's pending tip or saved base. The same recovery

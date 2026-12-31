@@ -19,6 +19,9 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amended 2026-12-22 by
+[ADR 0007](./0007-workspace-layout-and-dependency-rules.md)
+
 Run real Collective host code unchanged on an owned, single-threaded
 **deterministic simulator** (a harness where one integer seed repeats every
 event, delivery, and failure in the exact same order) built from a small custom
@@ -56,9 +59,6 @@ simulator. Real binaries bridge these five boundaries onto a production async
 runtime (such as Tokio), disks, and real HTTP or Tor transports at the process
 edge. Real-machine benchmarks remain mandatory for CPU cost, disk I/O cost,
 live Tor dynamics, and calibration.
-
-Status: Accepted; amended 2026-12-22 by
-[ADR 0007](./0007-workspace-layout-and-dependency-rules.md)
 
 ## Why Collective simulates first
 

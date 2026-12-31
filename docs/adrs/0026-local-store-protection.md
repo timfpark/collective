@@ -18,6 +18,9 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amends [ADR 0012](./0012-threat-model-and-privacy-goals.md);
+amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md)
+
 **Encrypt and authenticate every durable account store, even for public
 editions.** Protect the contents, the names used to find them and every
 copy Collective makes while saving or recovering. Use a random storage
@@ -35,9 +38,6 @@ wording for durable stores. There is no opt-out. This decision neither
 selects an engine nor implements disk storage. It does not encrypt the
 user's ordinary files, make public data private on the wire or change the
 [disposable, in-memory preview](./0019-cli-sessions-and-hosting-consent.md).
-
-Status: Accepted; amends [ADR 0012](./0012-threat-model-and-privacy-goals.md);
-amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md)
 
 *ADR 0041 requires an interactive terminal for first use on both
 platforms. Keep Linux enrollment settings outside the store. Unattended

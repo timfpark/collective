@@ -20,6 +20,16 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amends
+[ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
+amends [ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
+amends [ADR 0023](./0023-working-folders-and-local-editions.md);
+amends [ADR 0028](./0028-browsing-joined-collections.md);
+amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md);
+amended 2026-12-30 by [ADR 0038](./0038-link-targets.md);
+amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md);
+amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md)
+
 **Teach version history first.** A collection is a body of work.
 Edit ordinary files. `commit` saves an immutable edition on this computer,
 even offline. An authorized publisher uses `publish` to announce which
@@ -36,16 +46,6 @@ copies or takes back a publication.
 decides command-line interface (CLI) language and actions. **All
 transcripts are proposed future behavior.** This design requires human
 merge. It changes no executable, permission, format or network boundary.
-
-Status: Accepted; amends
-[ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
-amends [ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
-amends [ADR 0023](./0023-working-folders-and-local-editions.md);
-amends [ADR 0028](./0028-browsing-joined-collections.md);
-amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md);
-amended 2026-12-30 by [ADR 0038](./0038-link-targets.md);
-amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md);
-amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md)
 
 *ADR 0037 saves the reader's choice for a living link. A follower uses
 the next verified, readable publication without another prompt. A

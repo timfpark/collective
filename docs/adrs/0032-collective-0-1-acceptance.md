@@ -22,6 +22,10 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amended 2026-12-30 by [ADR 0038](./0038-link-targets.md);
+amended 2026-12-31 by
+[ADR 0044](./0044-defer-newcomer-trial-from-filesystem-gate.md)
+
 **The test for Collective 0.1 ends with an offline read.** Sam saves
 privately, publishes only the blog he reviewed and separately offers
 that release. On a clean second computer Maya installs `collective`,
@@ -39,10 +43,6 @@ connection demonstrates this handoff.
 sets the acceptance criteria only. It records no passes, selects no
 algorithms and amends no earlier decision. Human review of this record
 does not authorize a lab, a new link, a listener or deployment.
-
-Status: Accepted; amended 2026-12-30 by [ADR 0038](./0038-link-targets.md);
-amended 2026-12-31 by
-[ADR 0044](./0044-defer-newcomer-trial-from-filesystem-gate.md)
 
 *ADR 0038 names the reader's exact citation `link --snapshot`. The
 handoff still transfers only the collection link. Maya derives the

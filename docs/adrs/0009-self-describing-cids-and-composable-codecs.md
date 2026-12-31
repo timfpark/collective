@@ -22,6 +22,10 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amended 2026-12-26 by
+[ADR 0016](./0016-application-entity-schemas.md); amended 2026-12-26 by
+[ADR 0019](./0019-cli-sessions-and-hosting-consent.md)
+
 Keep **verification identity** in the content identifier (CID) and **decoding
 rules** inside the stored object, splitting responsibility across four layers
 that preserve [ADR 0003](./0003-storage-objects-and-application-entities.md)'s
@@ -133,10 +137,6 @@ serialization identifies the layout, not the application. These registries
 do not allocate namespaced entity types. Existing draft serializations
 retain their original layouts. No runtime implementation is added by this
 record.
-
-Status: Accepted; amended 2026-12-26 by
-[ADR 0016](./0016-application-entity-schemas.md); amended 2026-12-26 by
-[ADR 0019](./0019-cli-sessions-and-hosting-consent.md)
 
 *Under ADR 0019, the sole additional use of draft objects is the disposable
 public CLI preview in memory on same-machine loopback. Durable readers

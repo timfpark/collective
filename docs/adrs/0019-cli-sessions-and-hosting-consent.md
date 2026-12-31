@@ -19,6 +19,15 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amends
+[ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
+amends [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md);
+amended 2026-12-28 by [ADR 0028](./0028-browsing-joined-collections.md);
+amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
+amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md);
+amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md);
+amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md)
+
 **Use one `collective` executable. Never start a background service.**
 Commands attach to the account's explicitly started `collective host` if
 it is running. Otherwise they run in the invoking process:
@@ -43,15 +52,6 @@ disposable, public preview in memory. Require explicit peer addresses on
 this machine's loopback interface. Reject private and Tor-only inputs
 before dialing. Durable readers still reject drafts. This changes no
 stored format and does not activate Stage 4.
-
-Status: Accepted; amends
-[ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
-amends [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md);
-amended 2026-12-28 by [ADR 0028](./0028-browsing-joined-collections.md);
-amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
-amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md);
-amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md);
-amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md)
 
 *ADR 0028 replaces the one-reader limit and the corresponding prompt,
 cache and `leave` rules below. One owner can keep several joined snapshots.

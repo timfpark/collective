@@ -23,6 +23,10 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amends
+[ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
+amended 2026-12-27 by [ADR 0026](./0026-local-store-protection.md)
+
 Protect Collective communities against realistic peer-to-peer, storage-host,
 revoked-member, active censoring-network, and host/content-scanner adversaries
 — while stating plainly what is out of scope — through a **hybrid two-posture
@@ -196,10 +200,6 @@ encryption/blinding formats, cryptographic node-identity key formats, direct
 transport encryption (TLS) handshakes, discovery/routing algorithms, fairness
 ledgers, proof-of-storage constructions, and signed collection heads are
 separate Step 2 and Step 3 decisions that must satisfy the rules set here.
-
-Status: Accepted; amends
-[ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
-amended 2026-12-27 by [ADR 0026](./0026-local-store-protection.md)
 
 *ADR 0026 supersedes the earlier conditional recommendation for durable
 account stores. Protection is mandatory, including during recovery and

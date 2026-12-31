@@ -22,6 +22,12 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amends
+[ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md);
+amends [ADR 0023](./0023-working-folders-and-local-editions.md);
+amends [ADR 0027](./0027-durable-public-object-profile.md);
+amended 2026-12-31 by [ADR 0040](./0040-provisional-algorithm-selection.md)
+
 **Save privately by default in new collections.** Sam can save his
 whole folder offline. Maya can keep an encrypted backup without reading
 it. Sam can let her read one album and make just his blog public.
@@ -39,12 +45,6 @@ The public-only baseline can proceed in parallel but cannot qualify.
 This decision requires human approval to merge. It selects no algorithms,
 assigns no identifiers, changes no commands, formats or defaults and
 authorizes no deployment.
-
-Status: Accepted; amends
-[ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md);
-amends [ADR 0023](./0023-working-folders-and-local-editions.md);
-amends [ADR 0027](./0027-durable-public-object-profile.md);
-amended 2026-12-31 by [ADR 0040](./0040-provisional-algorithm-selection.md)
 
 *ADR 0040 prioritizes adaptive Brotli, CTX and HPKE with ML-KEM-768
 for further testing, not durable use. DPC-7 qualification requires a
