@@ -38,8 +38,9 @@ Stage 2 ("Edits & departures") is active (`active_stage = 2`):
   their separate qualification decisions.
   [ADR 0034](../docs/adrs/0034-qualifying-scorecard-dimensions.md) requires
   separate review before enforcing any new measure. The
-  [offline walkthrough count](../scenarios/walkthrough/README.md) checks
-  synthetic actions only. It is neither a human trial nor input to `compare`.
+  [installed preview walkthrough](../scenarios/walkthrough/README.md#run-the-installed-preview)
+  produces separate advisory evidence. The offline counter checks synthetic
+  actions only. Neither is a human trial or input to Stage 2 `compare`.
 - **Pre-sharding Edit Cost unit:** `shards_changed_per_edit_p50` and
   `shards_changed_per_edit_p95` use `unit: "objects_pre_sharding"` in both
   baselines and `thresholds.json`. Switching to shard IDs requires a
@@ -53,7 +54,9 @@ Stage 2 ("Edits & departures") is active (`active_stage = 2`):
 
 Try the [opt-in product evidence example](../crates/collective-sim-cli/docs/external/reports.md#opt-in-product-evidence)
 to see uncertainty and series changes without a performance floor.
-The synthetic reports are not baselines, milestones or Stage 2 inputs.
+The [retained access companion](../crates/collective-sim-cli/docs/external/reports.md#retained-access-and-revocation)
+checks draft grants and forward revocation on generated editions. Neither
+report is a baseline, milestone or Stage 2 input.
 
 ## Running suites and comparisons locally
 

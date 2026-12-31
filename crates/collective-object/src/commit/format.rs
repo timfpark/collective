@@ -107,7 +107,7 @@ pub enum HeadTarget {
 }
 
 /// Verify a draft head target without knowing its kind or holding a reader key.
-/// Public v1 does not assign a living collection or access envelope format.
+/// For public collection v1, use [`crate::public_collection::Reader`] instead.
 /// Check the serialization before permissions, then select one
 /// field decoder. An encrypted outer object yields [`ObjectError::MissingPermission`];
 /// a well-formed but unknown triple yields [`ObjectError::UnsupportedSchema`].

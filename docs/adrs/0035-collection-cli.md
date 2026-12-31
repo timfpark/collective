@@ -2,7 +2,7 @@
 title: Saving, publishing and following a collection
 description: How to save a blog, release just the reviewed files and stop reading or sharing one collection at a time.
 author: Collective contributors
-ms.date: 2026-12-30
+ms.date: 2026-12-31
 ms.topic: reference
 keywords:
   - adr
@@ -43,7 +43,8 @@ amends [ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
 amends [ADR 0023](./0023-working-folders-and-local-editions.md);
 amends [ADR 0028](./0028-browsing-joined-collections.md);
 amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md);
-amended 2026-12-30 by [ADR 0038](./0038-link-targets.md)
+amended 2026-12-30 by [ADR 0038](./0038-link-targets.md);
+amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md)
 
 *ADR 0037 saves the reader's choice for a living link. A follower uses
 the next verified, readable publication without another prompt. A
@@ -52,6 +53,10 @@ freezes both; `leave` forgets the reader, not the retained copy.*
 
 *ADR 0038 distinguishes a share's existing link from a reader's
 snapshot or collection link. Require a flag when the names coincide.*
+
+*ADR 0039 lets the first standalone `share` terminal, like an explicit
+host, own several confirmed snapshots. Later calls attach to that owner.
+Withdrawing one offer does not end the terminal while others remain.*
 
 ## What can someone else read?
 
@@ -310,8 +315,9 @@ per read; reuse of a name cannot redirect it or admit a late reply.
 
 ## Stop just one thing
 
-**Keep one share per account** until the separate
-[independent sharing decision, #509](https://github.com/timfpark/collective/issues/509).
+**Keep one share per account** until the
+[catalog and named controls](./0039-independent-snapshot-shares.md#compatibility-and-verification)
+ship together.
 Refuse a second without replacing the first. Two accounts can each
 stop their own share.
 

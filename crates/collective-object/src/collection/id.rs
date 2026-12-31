@@ -21,7 +21,7 @@ use crate::collection::error::{
 };
 use crate::envelope::EnvelopeVersion;
 use crate::id::{FormatPolicy, RESERVED_MAX, RESERVED_ZERO, is_draft_id, is_durable_id};
-use crate::{CORE_NAMESPACE_UUID, ObjectError, Schema};
+use crate::{CORE_NAMESPACE_UUID, ObjectBounds, ObjectError, Schema};
 
 /// Fixed length in bytes of the `CollectionId` binary header
 /// (`collection_id_version || hash_algorithm || digest_len`).
@@ -33,26 +33,29 @@ pub const MIN_COLLECTION_ID_WIRE_LEN: usize = COLLECTION_ID_HEADER_LEN + 1;
 /// Canonical text prefix distinguishing [`CollectionId`] from [`crate::Cid`].
 pub const COLLECTION_ID_TEXT_PREFIX: &str = "col-";
 
-/// Domain-separation prefix (ASCII + trailing NUL) hashed before exact raw
-/// `GenesisPolicy` bytes to derive [`CollectionId`].
+/// Draft domain-separation prefix, not the public-collection-v1 domain.
 pub const COLLECTION_ID_HASH_DOMAIN: &[u8] = b"collective-draft-collection-id-v1\x00";
+const PUBLIC_ID_HASH_DOMAIN: &[u8] = b"collective-collection-id-v1\0";
 
 /// Fixed canonical binary length of [`GenesisCidFormat`]
 /// (`cid_version || hash_algorithm`).
 pub const GENESIS_CID_FORMAT_WIRE_LEN: usize = 2;
 
-/// The only supported namespaced policy decoder.
+/// The draft namespaced policy decoder.
 pub const POLICY_RECORD_V1: Schema<'static> = Schema {
     namespace_uuid: CORE_NAMESPACE_UUID,
     entity_type: "policy-record",
     schema_version: 1,
 };
 
-/// Version identifier for [`CollectionId`] (`draft-collection-v0`).
+/// Version identifier for [`CollectionId`].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CollectionIdVersion(u8);
 
 impl CollectionIdVersion {
+    /// Frozen public-collection-v1 identifier.
+    pub const V1: Self = Self(0x21);
+
     /// Unstable Stage 2 draft `CollectionId` version (`0x81`, draft namespace).
     pub const DRAFT_V1: Self = Self(0x81);
 
@@ -83,13 +86,14 @@ impl CollectionIdVersion {
     /// Returns `true` if this build implements verification for this version.
     #[must_use]
     pub const fn is_supported(self) -> bool {
-        matches!(self, Self::DRAFT_V1)
+        matches!(self, Self::V1 | Self::DRAFT_V1)
     }
 }
 
 impl fmt::Debug for CollectionIdVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            Self::V1 => f.write_str("CollectionIdVersion::V1"),
             Self::DRAFT_V1 => f.write_str("CollectionIdVersion::DRAFT_V1"),
             Self(raw) => write!(f, "CollectionIdVersion(0x{raw:02x})"),
         }
@@ -108,13 +112,15 @@ pub struct CollectionId {
 
 impl CollectionId {
     /// Derives a [`CollectionId`] by computing the domain-separated hash
-    /// `Hash(hash_algorithm, COLLECTION_ID_HASH_DOMAIN || raw_genesis_bytes)`.
+    /// digest of the exact genesis bytes. The selected profile fixes the
+    /// domain. Hashing alone does not validate the policy or its keys.
     ///
     /// # Errors
     ///
     /// Returns [`CollectionError::MalformedEncoding`] on reserved sentinel IDs
     /// or [`CollectionError::UnsupportedFormat`] if `version` or
-    /// `hash_algorithm` is unsupported or disallowed under `policy`.
+    /// `hash_algorithm` is unsupported or disallowed under `policy`. A public
+    /// genesis exceeding the object limit is [`CollectionError::RawRecordTooLarge`].
     pub fn from_genesis_policy_bytes(
         version: CollectionIdVersion,
         hash_algorithm: HashAlgorithm,
@@ -123,15 +129,27 @@ impl CollectionId {
     ) -> Result<Self, CollectionError> {
         check_collection_id_version(version, policy)?;
         check_hash_algorithm_supported(hash_algorithm, policy)?;
-        let digest = compute_digest_parts(
-            hash_algorithm,
-            &[COLLECTION_ID_HASH_DOMAIN, raw_genesis_bytes],
-        )
-        .map_err(|_| CollectionError::UnsupportedFormat {
-            field: CollectionFormatField::HashAlgorithm,
-            id: hash_algorithm.as_u8(),
-            reason: UnsupportedFormatReason::Unknown,
-        })?;
+        let domain = match policy {
+            FormatPolicy::AllowDraft => COLLECTION_ID_HASH_DOMAIN,
+            FormatPolicy::DurableOnly => {
+                let limit = ObjectBounds::PUBLIC_V1.max_raw_object_bytes;
+                if raw_genesis_bytes.len() > limit {
+                    return Err(CollectionError::RawRecordTooLarge {
+                        actual: raw_genesis_bytes.len(),
+                        limit,
+                    });
+                }
+                PUBLIC_ID_HASH_DOMAIN
+            }
+        };
+        let digest =
+            compute_digest_parts(hash_algorithm, &[domain, raw_genesis_bytes]).map_err(|_| {
+                CollectionError::UnsupportedFormat {
+                    field: CollectionFormatField::HashAlgorithm,
+                    id: hash_algorithm.as_u8(),
+                    reason: UnsupportedFormatReason::Unknown,
+                }
+            })?;
         Ok(Self::from_validated_parts(version, hash_algorithm, &digest))
     }
 
@@ -226,6 +244,10 @@ impl CollectionId {
     ///
     /// Returns [`CollectionError::MalformedEncoding`] on any text or binary violation.
     pub fn from_text(text: &str) -> Result<Self, CollectionError> {
+        Self::from_canonical_bytes(&Self::decode_text_bytes(text)?)
+    }
+
+    pub(crate) fn decode_text_bytes(text: &str) -> Result<Vec<u8>, CollectionError> {
         let Some(hex) = text.strip_prefix(COLLECTION_ID_TEXT_PREFIX) else {
             return Err(CollectionError::MalformedEncoding {
                 detail: "CollectionId text encoding must start with lowercase `col-` prefix",
@@ -249,7 +271,7 @@ impl CollectionId {
             bytes.push((hi << 4) | lo);
             i += 2;
         }
-        Self::from_canonical_bytes(&bytes)
+        Ok(bytes)
     }
 
     /// Returns the `CollectionId` version byte.

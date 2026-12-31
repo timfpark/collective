@@ -12,6 +12,7 @@ kind = "contract"
 runtime = "no_std"
 
 [dependencies]
+curve25519-dalek.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 zeroize.workspace = true

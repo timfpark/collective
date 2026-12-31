@@ -3,9 +3,10 @@
 //! Pure `#![no_std]` + `alloc` stored-object and access-control reference
 //! contract for Collective.
 //!
-//! [`FormatPolicy::DurableOnly`] selects public-object-v1 and public-history-v1
-//! (ADR 0027). [`FormatPolicy::AllowDraft`] keeps the separate simulation and
-//! disposable preview formats. No automatic upgrade or fallback.
+//! [`FormatPolicy::DurableOnly`] selects public-object-v1, public-history-v1
+//! and [`public_collection`] v1. [`FormatPolicy::AllowDraft`] keeps the
+//! separate simulation and disposable preview formats. No automatic upgrade
+//! or fallback.
 //!
 //! Stored objects and related records (ADRs 0002, 0003, 0004, 0007, 0009,
 //! 0010, 0013, and 0014):
@@ -29,7 +30,9 @@
 //! - [`Schema`]: namespaced prefix framing.
 //!   [`decode_head_target_object`] distinguishes a public commit
 //!   from an access envelope by verified serialization and exact identity.
-//! - [`CollectionId`], [`PolicyFormatSpec`], [`PolicyRecord`],
+//! - [`public_collection::Reader`]: verify a public collection's policy chain,
+//!   signed publication numbers and public commit ancestry without I/O.
+//! - [`CollectionId`] and the draft [`PolicyFormatSpec`], [`PolicyRecord`],
 //!   [`PolicyEndorsement`], [`SignedHead`], [`EquivocationProof`],
 //!   [`ConcurrentHeadConflict`], [`PolicyEquivocationProof`], and
 //!   [`GovernanceForkConflict`]: self-certifying living collection identifiers,
@@ -58,6 +61,7 @@ pub mod envelope;
 pub mod error;
 pub mod id;
 pub mod pipeline;
+pub mod public_collection;
 pub mod recovery;
 pub mod shard;
 pub mod wire;

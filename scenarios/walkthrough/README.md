@@ -7,6 +7,46 @@ same `reader>` prompt. No second terminal, listing or separate path
 transfer is needed. With the files provided, the owner separately
 installs, runs `serve` and confirms the share.
 
+## Run the installed preview
+
+From the repository root on Linux or macOS with dependencies cached:
+
+```sh
+dir=$(mktemp -d "$TMPDIR/collective-visit.XXXXXX")
+cargo run --offline --locked -q -p collective-sim-cli -- \
+  product-evidence collect --suite pr_smoke --case public-preview-v1 \
+  --output "$dir/visit.json"
+```
+
+This runs the [process tests](../../crates/collective-cli/tests/walkthrough.rs)
+with a copy of the workspace's debug `collective` executable in each
+fresh home. The publisher gets only the two synthetic `town-v1` files.
+Each home has a separate control directory. No existing installation,
+session, key service or external peer is needed. **Clean-machine
+qualification is pending**: these directories share one OS account.
+
+- The first visit uses the publisher's link unchanged. Count through
+  the first verified page, not the later inspections or cleanup. A
+  separate one-shot visit counts the path as a second transferred value:
+  install, copy link, copy path, `open`.
+- The other tasks count their own commands, including probes. Check help,
+  listing, rejected corrupt bytes and a cached read after disconnection.
+  An unopened file needs one unsuccessful request (exit `4`). An absent
+  name needs none (exit `3`). This is an outage, not an offline pin.
+- Check that a foreground host outlives its clients. A separate owner
+  declines, confirms, withdraws and stops. After a deliberate crash,
+  check explicit recovery and fresh consent before sharing again.
+
+The [advisory report](../../crates/collective-sim-cli/docs/external/reports.md#opt-in-product-evidence)
+keeps the commands with the link replaced by `@public_link`, both actors'
+counts, peer requests at each checkpoint (`null` means no checkpoint)
+and `ci_scripted_duration_ms` per test. A failed visit retains attempted
+actions but has no score. Collection exits nonzero on failed or missing
+visits. Keep the file temporary. This does not run Stage 2, schedule
+Holdout, qualify Stage 4 or measure human completion or time.
+
+## Replay without running the CLI
+
 From the repository root on Linux or macOS with dependencies cached:
 
 ```sh

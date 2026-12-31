@@ -89,6 +89,27 @@ not a new Stage 2 metric. Only `product-evidence collect` invokes a producer.
 `validate` and `compare` never run producer code. Do not accept shell
 commands, executable paths, arbitrary arguments or policy from a report.
 
+The [public preview registration](../../src/compare/product/preview.rs)
+names fixed offline Cargo test invocations, not a second CLI driver.
+The [installed-binary recorder](../../../collective-cli/tests/walkthrough/evidence.rs)
+captures one visit per physical row. Recheck the exact ordered arguments,
+roles, peer checkpoints and verified pages on read. Recompute the sample
+from `walkthrough` before comparing the saved row. A scheduled visit with
+no capture is missing. A failed visit counts as an attempt with no value.
+
+The [retained access registration](../../src/compare/product/access/mod.rs)
+fixes the expected paths by role and phase independently of the
+[draft writer and readers](../../src/compare/product/access/fixture.rs).
+The [simulated copies](../../src/compare/product/access/network.rs) follow
+bare links only. Match the request hook to transport totals and the
+verified object sizes. Never pass the role matrix or key markers to a
+handler. Recount the sanitized observations on read and bind them to
+the replay digest. Lost positive access keeps its denominator but has
+no score. Run the [small controls](../../src/compare/product/tests.rs)
+with `cargo test --locked -p collective-sim-cli --bin collective-sim-cli retained_access`.
+Keep the [1,000-member run](../external/reports.md#retained-access-and-revocation)
+opt-in.
+
 1. Add a versioned `Case` in the [registry](../../src/compare/product/plan.rs)
    and a fixed Rust adapter like the [synthetic fixture](../../src/compare/product/synthetic.rs).
    For each allowed suite declare the owner, task, input hashes, ordered

@@ -2,7 +2,7 @@
 title: CLI sessions and explicit hosting consent
 description: How to read or share directly, or keep a visible foreground host for repeated commands.
 author: Collective contributors
-ms.date: 2026-12-30
+ms.date: 2026-12-31
 ms.topic: reference
 keywords:
   - adr
@@ -49,7 +49,8 @@ Status: Accepted; amends
 amends [ADR 0009](./0009-self-describing-cids-and-composable-codecs.md);
 amended 2026-12-28 by [ADR 0028](./0028-browsing-joined-collections.md);
 amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
-amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md)
+amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md);
+amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md)
 
 *ADR 0028 replaces the one-reader limit and the corresponding prompt,
 cache and `leave` rules below. One owner can keep several joined snapshots.
@@ -62,6 +63,11 @@ not permit a second one or change who owns it.*
 *ADR 0037 lets a durable reader save a collection choice, not a running
 session. A separate rolling pin can replace one offline copy within an
 explicitly approved limit. Fixed pins and the draft exception stand.*
+
+*ADR 0039 replaces the one-share limit below when named controls ship.
+The explicit host or first standalone share terminal owns up to four
+separately confirmed offers. Closing that owner ends all its offers.
+The draft exception and the separation from reading stand.*
 
 ## Two different requests
 

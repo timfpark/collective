@@ -30,9 +30,9 @@ SQLite stores. It checks recovery, protection and space limits without
 opening a user account. The tests also interrupt working-folder
 registration and reopen retained editions in another process.
 
-The [offline collection test](./docs/external/README.md#public-collection-candidate)
-verifies the candidate's synthetic Ed25519 records and public history.
-It adds no command or runtime format.
+The [offline collection test](./docs/external/README.md#public-collection-v1)
+verifies synthetic Ed25519 signatures and replays public collection v1
+proofs through `collective-object`. It adds no command.
 
 - [Running the checks](./docs/external/README.md)
 - [Wiring and cleanup](./docs/internal/README.md)

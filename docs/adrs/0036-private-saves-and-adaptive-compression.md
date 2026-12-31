@@ -44,9 +44,9 @@ Status: Accepted; amends
 [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md);
 amends [ADR 0023](./0023-working-folders-and-local-editions.md);
 amends [ADR 0027](./0027-durable-public-object-profile.md);
-amended 2026-12-31 by [ADR 0039](./0039-durable-profile-no-go.md)
+amended 2026-12-31 by [ADR 0040](./0040-provisional-algorithm-selection.md)
 
-*ADR 0039 prioritizes adaptive Brotli, CTX and HPKE with ML-KEM-768
+*ADR 0040 prioritizes adaptive Brotli, CTX and HPKE with ML-KEM-768
 for further testing, not durable use. DPC-7 qualification requires a
 positive human-approved follow-up decision on new evidence. The public
 baseline and release requirements stand.*

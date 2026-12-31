@@ -3,7 +3,7 @@
 //! result, qualification, safety verdict or total.
 
 use super::plan::{Metric, Plan, Schedule};
-use super::{Error, Json, digest, object};
+use super::{Error, Json, access, digest, object, preview};
 use crate::compare::json_helpers::{
     reject_unknown_keys, require_array, require_bool, require_field, require_object,
     require_sha256_hex, require_str, require_u64,
@@ -287,6 +287,14 @@ pub(super) struct Row<'a> {
     totals: Totals,
 }
 
+fn observation_input(plan: &Plan) -> &'static str {
+    match plan.id {
+        preview::ID => "walkthrough",
+        access::ID => "access",
+        _ => "sample",
+    }
+}
+
 impl<'a> Row<'a> {
     fn reduce(
         plan: &Plan,
@@ -312,10 +320,22 @@ impl<'a> Row<'a> {
         let mut observations = Vec::new();
         let mut values = Vec::new();
         for (&id, sample) in ids.iter().zip(samples) {
+            // Recount case-specific observations on both collection and validation.
+            let (sample, evidence) = match plan.id {
+                preview::ID | access::ID if build.control => {
+                    return Err("this case has no synthetic control".into());
+                }
+                preview::ID => (preview::measure(metric, &sample)?, Some(sample)),
+                access::ID => (access::measure(metric, &sample)?, Some(sample)),
+                _ => (sample, None),
+            };
             let (state, pair) = inspect(metric, &sample, &mut totals)
                 .map_err(|err| format!("{:?} observation {id}: {err}", metric.key()))?;
-            outcome = outcome.max(state);
-            values.extend(pair);
+            if plan.id == preview::ID && state == Outcome::Failed {
+                // Unlike a missing capture, a failed visit is an observed attempt.
+                totals.checked += 1;
+                totals.eligible += 1;
+            }
             let replay = if metric.source.simulated()
                 && !matches!(state, Outcome::Missing | Outcome::Failed)
             {
@@ -324,12 +344,22 @@ impl<'a> Row<'a> {
                     ("plan_id", Json::string(plan.id)),
                     ("measure", metric.json()),
                     ("seed", Json::uint(id)),
-                    ("sample", sample.clone()),
+                    ("sample", evidence.as_ref().unwrap_or(&sample).clone()),
                 ]))?)
             } else {
                 Json::Null
             };
-            observations.push(object([
+            // Lost access is a failed control, not an advisory rate regression.
+            // Preserve the attempts and replay, but withhold a score.
+            let (state, pair) =
+                if plan.id == access::ID && pair.is_some_and(|p| p.numerator != p.denominator) {
+                    (Outcome::Failed, None)
+                } else {
+                    (state, pair)
+                };
+            outcome = outcome.max(state);
+            values.extend(pair);
+            let mut observation = object([
                 (
                     if metric.source.simulated() {
                         "seed"
@@ -343,7 +373,11 @@ impl<'a> Row<'a> {
                 ("value", pair.map_or(Json::Null, |p| value(metric.unit, p))),
                 ("replay_sha256", replay),
                 ("sample", sample),
-            ]));
+            ]);
+            if let (Some(input), Json::Object(fields)) = (evidence, &mut observation) {
+                fields.insert(observation_input(plan).into(), input);
+            }
+            observations.push(observation);
         }
         let summary = (outcome == Outcome::Measured).then(|| Summary::new(metric, values));
         let status = metric
@@ -506,9 +540,10 @@ impl<'a> Report<'a> {
             }
             let observations =
                 require_array(require_field(row, "observations", ctx)?, "observations")?;
+            let input = observation_input(plan);
             let samples = observations
                 .iter()
-                .map(|obs| require_field(require_object(obs, ctx)?, "sample", ctx).cloned())
+                .map(|obs| require_field(require_object(obs, ctx)?, input, ctx).cloned())
                 .collect::<Result<_, _>>()?;
             let checked = Row::reduce(plan, metric, &build, samples)?;
             if checked.json() != *record {
@@ -529,6 +564,15 @@ impl<'a> Report<'a> {
 
     pub fn check(&self) -> Result<(), Error> {
         for row in &self.rows {
+            if self.plan.id == access::ID && row.totals.completed < row.totals.eligible {
+                return Err(format!(
+                    "[INVARIANT_FAIL] {:?}: {} of {} entitled reads failed",
+                    row.metric.key(),
+                    row.totals.eligible - row.totals.completed,
+                    row.totals.eligible
+                )
+                .into());
+            }
             if matches!(row.outcome, Outcome::Missing | Outcome::Failed)
                 || row.status == Some(MetricStatus::FloorFail)
                     && row.metric.limits.is_some_and(|rule| rule.enforced)

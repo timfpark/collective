@@ -2,6 +2,7 @@
 //! two-tier governance policy chain, detached endorsement, bounded signed-head,
 //! and soft freshness contract (`spec/formats/draft-collection-v0.md` and
 //! `spec/formats/draft-namespaced-policy-record-v0.md`).
+//! For frozen public policies, endorsements and heads, use [`crate::public_collection`].
 //!
 //! Governs the policy-chain and signed-head half of ADR 0013 without a host
 //! state machine, wall-clock reads, ambient randomness, or production

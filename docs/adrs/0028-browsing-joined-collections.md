@@ -2,7 +2,7 @@
 title: Browsing multiple joined collections
 description: How to compare public snapshots without changing what you share or which edition a path selects.
 author: Collective contributors
-ms.date: 2026-12-30
+ms.date: 2026-12-31
 ms.topic: reference
 keywords:
   - adr
@@ -28,7 +28,7 @@ reads from one snapshot. Never search other collections for a match.
 **Keep one explicitly started foreground host or one standalone reader
 prompt, never a background service.** The prompt can add another join
 without moving the reader. Keep at most one separately confirmed share
-per account. Reading grants no right to serve, publish or edit.
+in the eight-join control. Reading grants no right to serve, publish or edit.
 
 **Scope.** [#426](https://github.com/timfpark/collective/issues/426)
 changes the command-line interface (CLI) design, not the
@@ -40,7 +40,8 @@ formats, mounts, private authoring or wider network access.
 Status: Accepted; amends
 [ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
 amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
-amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md)
+amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md);
+amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md)
 
 *ADR 0035 adds `join --as` and local `rename` and shortens default
 notices. It preserves the snapshot binding, navigation from `[/] reader>`,
@@ -49,6 +50,10 @@ independent `leave` and resource limits here. It adds no subscription.*
 *ADR 0037 keeps temporary snapshots distinct from saved living joins.
 For a living link, compare collection identity and reader choice, not
 directory CIDs. Each read still selects one immutable root.*
+
+*ADR 0039 replaces the single-share status and withdrawal rules below
+when named sharing ships. The offers share one separate 16 MiB store,
+never the reader cache. Reader limits, aliases and `leave` are unchanged.*
 
 ## Comparing two pages
 
