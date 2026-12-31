@@ -89,6 +89,14 @@ not a new Stage 2 metric. Only `product-evidence collect` invokes a producer.
 `validate` and `compare` never run producer code. Do not accept shell
 commands, executable paths, arbitrary arguments or policy from a report.
 
+The [public preview registration](../../src/compare/product/preview.rs)
+names fixed offline Cargo test invocations, not a second CLI driver.
+The [installed-binary recorder](../../../collective-cli/tests/walkthrough/evidence.rs)
+captures one visit per physical row. Recheck the exact ordered arguments,
+roles, peer checkpoints and verified pages on read. Recompute the sample
+from `walkthrough` before comparing the saved row. A scheduled visit with
+no capture is missing. A failed visit counts as an attempt with no value.
+
 1. Add a versioned `Case` in the [registry](../../src/compare/product/plan.rs)
    and a fixed Rust adapter like the [synthetic fixture](../../src/compare/product/synthetic.rs).
    For each allowed suite declare the owner, task, input hashes, ordered

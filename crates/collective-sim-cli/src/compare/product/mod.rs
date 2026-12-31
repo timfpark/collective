@@ -4,6 +4,7 @@
 
 mod analysis;
 mod plan;
+mod preview;
 mod report;
 mod synthetic;
 #[cfg(test)]
@@ -102,6 +103,11 @@ impl Args {
         }
         let case = case.ok_or_else(|| CliError::new("missing --case"))?;
         let suite = suite.ok_or_else(|| CliError::new("missing --suite"))?;
+        if control && case == Case::PublicPreviewV1 {
+            return Err(CliError::new(
+                "the installed preview has no synthetic control",
+            ));
+        }
         let input = || candidate.ok_or_else(|| CliError::new("missing --candidate"));
         let action = match mode {
             "collect" => Action::Collect {

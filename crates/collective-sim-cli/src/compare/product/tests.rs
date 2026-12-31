@@ -36,6 +36,146 @@ fn change(report: &Json, i: usize) -> &std::collections::BTreeMap<String, Json> 
         .unwrap()
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn visit_fixture() -> Json {
+    let manifest = include_bytes!("../../../../../scenarios/walkthrough/day1-public.json");
+    let commands = Json::parse(
+        r#"[
+        {"actor":"owner","argv":["install","collective"],"peer_requests":null},
+        {"actor":"owner","argv":["collective","serve","./town"],"peer_requests":null},
+        {"actor":"owner","argv":["share","y"],"peer_requests":null},
+        {"actor":"newcomer","argv":["install","collective"],"peer_requests":null},
+        {"actor":"newcomer","argv":["copy","public_link"],"peer_requests":null},
+        {"actor":"newcomer","argv":["collective","join","@public_link"],"peer_requests":1},
+        {"actor":"newcomer","argv":["open","town/page-07.txt"],"peer_requests":1}
+    ]"#,
+    )
+    .unwrap();
+    object([
+        ("platform", Json::string(std::env::consts::OS)),
+        ("isolation", Json::string("fresh_account_directories")),
+        ("clean_machine_qualification", Json::string("pending")),
+        (
+            "walkthrough_manifest_sha256",
+            Json::string(sha256_hex(manifest)),
+        ),
+        ("executable_sha256", Json::string("a".repeat(64))),
+        ("ci_scripted_duration_ms", Json::uint(123)),
+        ("commands", commands),
+        ("owner_actions", Json::uint(3)),
+        ("newcomer_actions", Json::uint(4)),
+        ("verified_pages", Json::uint(1)),
+        ("checks_completed", Json::Bool(true)),
+    ])
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn preview_recounts_a_visit_without_promoting_machine_or_human_evidence() {
+    let mut plan = Case::PublicPreviewV1.plan(Suite::PrSmoke).unwrap();
+    plan.metrics.retain(|m| {
+        m.name == "install_to_first_page_steps" || matches!(m.source, Source::Human(_))
+    });
+    plan.observe = |_, _, _| Ok(visit_fixture());
+    let text = run(&plan, false).canonical().unwrap();
+    let report = Report::parse(&plan, &text).unwrap();
+    report.check().unwrap();
+    assert_eq!(
+        report.rows[0].summary.as_ref().unwrap().median,
+        RatioPair::new(4, 1)
+    );
+    assert!(report.rows[0].verdict().is_none());
+    for human in &report.rows[1..] {
+        assert!(matches!(human.outcome, Outcome::NotScheduled(_)));
+        assert!(human.summary.is_none());
+    }
+    let original = Json::parse(&text).unwrap();
+    for (path, value) in [
+        ("observations.0.walkthrough.newcomer_actions", Json::uint(3)),
+        ("observations.0.walkthrough.verified_pages", Json::uint(0)),
+        (
+            "observations.0.walkthrough.commands.6.peer_requests",
+            Json::uint(2),
+        ),
+        (
+            "observations.0.walkthrough.clean_machine_qualification",
+            Json::string("qualified"),
+        ),
+        (
+            "observations.0.walkthrough.walkthrough_manifest_sha256",
+            Json::string("0".repeat(64)),
+        ),
+        ("observations.0.sample.raw", Json::uint(3)),
+    ] {
+        let mut forged = original.clone();
+        *edit(&mut forged, &format!("rows.0.{path}")) = value;
+        assert!(
+            Report::parse(&plan, &forged.to_canonical_pretty().unwrap()).is_err(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn failed_preview_attempts_keep_their_actions_but_never_score_a_shorter_visit() {
+    let mut plan = Case::PublicPreviewV1.plan(Suite::PrSmoke).unwrap();
+    plan.metrics.truncate(1);
+    for (fault, observed) in [("hidden", 5), ("unverified", 4), ("extra_call", 4)] {
+        let mut visit = visit_fixture();
+        match fault {
+            "hidden" => {
+                let Json::Array(actions) = edit(&mut visit, "commands") else {
+                    panic!()
+                };
+                let mut setup = actions[3].clone();
+                *edit(&mut setup, "argv") = Json::parse(r#"["collective","--version"]"#).unwrap();
+                actions.insert(4, setup);
+            }
+            "unverified" => *edit(&mut visit, "verified_pages") = Json::uint(0),
+            _ => *edit(&mut visit, "commands.6.peer_requests") = Json::uint(2),
+        }
+        *edit(&mut visit, "newcomer_actions") = Json::uint(observed);
+        let sample = preview::measure(&plan.metrics[0], &visit).unwrap();
+        assert_eq!(
+            sample,
+            object([("failure", Json::string("failed"))]),
+            "{fault}"
+        );
+    }
+
+    plan.observe = |_, _, _| {
+        let mut visit = visit_fixture();
+        let Json::Array(actions) = edit(&mut visit, "commands") else {
+            panic!()
+        };
+        actions.pop();
+        *edit(&mut visit, "newcomer_actions") = Json::uint(3);
+        *edit(&mut visit, "verified_pages") = Json::uint(0);
+        *edit(&mut visit, "checks_completed") = Json::Bool(false);
+        Ok(visit)
+    };
+    let text = run(&plan, false).canonical().unwrap();
+    let report = Report::parse(&plan, &text).unwrap();
+    assert!(report.check().is_err());
+    assert_eq!(report.rows[0].outcome, Outcome::Failed);
+    assert!(report.rows[0].summary.is_none());
+    let mut saved = Json::parse(&text).unwrap();
+    assert_eq!(
+        edit(
+            &mut saved,
+            "rows.0.observations.0.walkthrough.newcomer_actions"
+        )
+        .as_u64(),
+        Some(3)
+    );
+    assert!(edit(&mut saved, "rows.0.observations.0.value").is_null());
+    assert_eq!(
+        edit(&mut saved, "rows.0.totals.failed_attempts").as_u64(),
+        Some(1)
+    );
+}
+
 #[test]
 fn rejects_unregistered_inputs_changed_units_partial_replays_and_forged_totals() {
     let plan = Case::SyntheticV1.plan(Suite::PrSmoke).unwrap();

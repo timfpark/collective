@@ -274,8 +274,15 @@ builds the expected root from the same two files as the process test,
 checks action order and receipts, then counts each role separately.
 Run only the [offline cases](../../tests/walkthrough/task/tests.rs) with
 `cargo test --locked -p collective-cli --test walkthrough task::`.
-Running a manifest against the installed binary is separate work
-([#483](https://github.com/timfpark/collective/issues/483)).
+
+The [installed visit](../../../../scenarios/walkthrough/README.md#run-the-installed-preview)
+passes real terminal observations to the same counter. Only the offline
+example takes a trace file, and it accepts synthetic traces only.
+The [recorder](../../tests/walkthrough/evidence.rs) observes installs,
+transfers, process arguments and prompt input. Close the action window
+at the task's endpoint. Later cleanup still has to pass. Keep terminal
+text, local paths and addresses out of the collector's private handoff.
+On assertion failure keep the attempted actions, not a shorter success.
 
 Run the same preview task at `0e98bd6b7b23` (measurement only, unchanged
 CLI) and at this change. From each checkout:
@@ -307,8 +314,9 @@ or a human trial. The port length can affect the sharing byte count.
 This does not compare single-reader and multi-reader behavior.
 
 The [four-step visit](../../tests/walkthrough.rs) uses the installed
-publisher's link unchanged. A second visit keeps its root but routes the
-reader through a [loopback observer](../../tests/walkthrough/peer.rs).
+publisher's link unchanged. The one-shot, browsing and foreground-host
+visits keep its root but route the reader through a
+[loopback observer](../../tests/walkthrough/peer.rs).
 It checks each `GetObject` and the end of each connection, forwards reads
 without caching, and stays up after the publisher exits to catch unexpected
 dials. A separate same-account test joins a different snapshot under the

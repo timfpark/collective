@@ -1,7 +1,7 @@
 //! ADR 0011 walkthrough v1, amended for the standalone reader (ADR 0019).
 //! The trace is independent of the plan. Neither input supplies executable code.
 
-mod schema;
+pub(super) mod schema;
 #[cfg(test)]
 mod tests;
 
@@ -21,10 +21,10 @@ use schema::{
 pub const PAGE: &[u8] = b"1890\n";
 pub const OTHER: &[u8] = b"unrelated";
 const PATH: &str = "town/page-07.txt";
-const DIRECT: &str = "DRAFT PUBLIC | Network: Direct (loopback only; not anonymous)";
-const CACHE: &str = "DRAFT PUBLIC | Local cache; 0 peer requests";
+pub(super) const DIRECT: &str = "DRAFT PUBLIC | Network: Direct (loopback only; not anonymous)";
+pub(super) const CACHE: &str = "DRAFT PUBLIC | Local cache; 0 peer requests";
 
-fn town_root() -> Result<String, &'static str> {
+pub(super) fn town_root() -> Result<String, &'static str> {
     let snapshot = build_snapshot(
         &[
             SnapshotEntry::File {
@@ -246,7 +246,26 @@ impl Expect {
     }
 }
 
+impl Action {
+    pub fn cost(&self) -> usize {
+        match self {
+            Self::OutOfBandTransfer {
+                transferred_artifacts,
+            } => transferred_artifacts.len(),
+            _ => 1,
+        }
+    }
+}
+
 pub fn replay(manifest: &[u8], trace: &[u8]) -> Result<Value, String> {
+    let trace: Trace = parse(trace, "trace")?;
+    if trace.source != "synthetic" {
+        return Err("only synthetic traces can be replayed".into());
+    }
+    count(manifest, &trace)
+}
+
+pub(super) fn count(manifest: &[u8], trace: &Trace) -> Result<Value, String> {
     let digest = format!("{:x}", Sha256::digest(manifest));
     let plan: Manifest = parse(manifest, "manifest")?;
     if plan.schema_version != 1 || plan.task_version != 1 || plan.rubric != "adr-0008-v1" {
@@ -272,15 +291,13 @@ pub fn replay(manifest: &[u8], trace: &[u8]) -> Result<Value, String> {
     {
         return Err("invalid preview task, preconditions or town fixture".into());
     }
-    let trace: Trace = parse(trace, "trace")?;
     if trace.schema_version != 1
-        || trace.source != "synthetic"
         || trace.walkthrough_manifest_sha256 != digest
         || !matches!(trace.platform.as_str(), "linux" | "macos")
         || trace.preconditions != preconditions
         || trace.phases.len() != phases.len()
     {
-        return Err("invalid or mismatched synthetic trace".into());
+        return Err("invalid or mismatched walkthrough trace".into());
     }
 
     let mut state = Progress::Start;
@@ -326,12 +343,7 @@ pub fn replay(manifest: &[u8], trace: &[u8]) -> Result<Value, String> {
             step.expect
                 .check(&event.observation, &target)
                 .map_err(|reason| format!("{}: {reason}", step.id))?;
-            let count = match &event.action {
-                Action::OutOfBandTransfer {
-                    transferred_artifacts,
-                } => transferred_artifacts.len(),
-                _ => 1,
-            };
+            let count = event.action.cost();
             if step.step_count != count {
                 return Err(format!("{}: incorrect step_count", step.id));
             }
