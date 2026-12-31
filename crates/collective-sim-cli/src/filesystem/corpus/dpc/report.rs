@@ -11,9 +11,9 @@ use super::{
     Result, Trial, USEFUL_PERCENT, count, group, hash, object,
 };
 use crate::compare::{
-    DEFAULT_BOOTSTRAP_RESAMPLES, DEFAULT_BOOTSTRAP_SEED, DecimalBound, MetricDirection, MetricUnit,
-    PairedTest, RawMetricKind, RawPerSeedValues, StatisticalClassification as Class,
-    paired_raw_statistics,
+    DEFAULT_BOOTSTRAP_RESAMPLES, DEFAULT_BOOTSTRAP_SEED, DecimalBound, FULL_ADR_MIN_SEEDS,
+    MetricDirection, MetricUnit, PairedTest, RawMetricKind, RawPerSeedValues,
+    StatisticalClassification as Class, paired_raw_statistics,
 };
 use crate::read_sim::PROFILES;
 use crate::scorecard::{is_percentile_censored, nearest_rank_u64};
@@ -355,12 +355,15 @@ fn panel(
             "rejected"
         } else if arm.codec == Codec::None {
             "control"
-        } else if tier != "full" {
+        } else if samples.len() < FULL_ADR_MIN_SEEDS {
             "inconclusive"
-        } else if smaller && less {
-            "eligible_for_confirmation"
         } else {
-            "prefer_none"
+            match tier {
+                "full" if smaller && less => "eligible_for_confirmation",
+                "locked" | "unseen" if smaller && less => "confirmed",
+                "full" | "locked" | "unseen" => "prefer_none",
+                _ => "inconclusive",
+            }
         };
         groups.insert(
             label.into(),
@@ -493,4 +496,130 @@ pub(super) fn summarize(panels: &Panels, seeds: &[u64], tier: &str) -> Result<Js
         profiles.insert(profile.into(), Json::Object(arms));
     }
     Ok(Json::Object(profiles))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic(
+        seed: u64,
+        stored: [u64; GROUPS.len()],
+        cold: [u64; GROUPS.len()],
+        missed: usize,
+    ) -> Observation {
+        Observation {
+            seed,
+            fixture: "fixture".into(),
+            stored: GROUPS.into_iter().zip(stored).collect(),
+            cold: GROUPS.into_iter().zip(cold).collect(),
+            calls: vec![1],
+            timings: BTreeMap::new(),
+            imports: vec![10],
+            edits: vec![10],
+            repair: 10,
+            missed,
+            archive: "archive".into(),
+            graph_bytes: 1_000,
+            access: 100,
+            keys: 64,
+            tx: 2_000,
+            requests: 4,
+            edit_tx: 200,
+            repair_tx: 500,
+        }
+    }
+
+    fn measurement(report: &Json, label: &str) -> Result<String> {
+        Ok(text(field(field(report, "comparisons")?, label)?, "measurement")?.to_owned())
+    }
+
+    #[test]
+    fn panel_classifies_measurement_across_smoke_full_and_holdout_tiers() -> Result<()> {
+        let base_bytes = [1_000; GROUPS.len()];
+        // blog: both retained and cold pass (>= 5%); dense: no saving (0%);
+        // mixed: retained improves (10%) but cold does not (2%); access: small noise (2%).
+        let cand_stored = [900, 1_000, 900, 980, 900];
+        let cand_cold = [900, 1_000, 980, 980, 900];
+        let compressed = Arm {
+            codec: Codec::Brotli,
+            recipients: Recipients::MlKem(5),
+        };
+        let control = Arm {
+            codec: Codec::None,
+            recipients: Recipients::MlKem(5),
+        };
+
+        let make = |n: usize, stored, cold, missed| -> Vec<Observation> {
+            (0..n)
+                .map(|i| synthetic(10_000 + i as u64, stored, cold, missed))
+                .collect()
+        };
+
+        let base_full = make(FULL_ADR_MIN_SEEDS, base_bytes, base_bytes, 0);
+        let cand_full = make(FULL_ADR_MIN_SEEDS, cand_stored, cand_cold, 0);
+        let vetoed_full = make(FULL_ADR_MIN_SEEDS, cand_stored, cand_cold, 1);
+
+        for (tier, expected_pass) in [
+            ("full", "eligible_for_confirmation"),
+            ("locked", "confirmed"),
+            ("unseen", "confirmed"),
+        ] {
+            let passing = panel(compressed, "tor", tier, &cand_full, &base_full, &base_full)?;
+            assert_eq!(measurement(&passing, "blog")?, expected_pass);
+            assert_eq!(measurement(&passing, "dense")?, "prefer_none");
+            assert_eq!(measurement(&passing, "mixed")?, "prefer_none");
+            assert_eq!(measurement(&passing, "access")?, "prefer_none");
+
+            let ctrl = panel(control, "tor", tier, &base_full, &base_full, &base_full)?;
+            assert_eq!(measurement(&ctrl, "blog")?, "control");
+
+            let rej = panel(
+                compressed,
+                "tor",
+                tier,
+                &vetoed_full,
+                &base_full,
+                &base_full,
+            )?;
+            assert_eq!(measurement(&rej, "blog")?, "rejected");
+        }
+
+        // Diagnostic smoke tier stays inconclusive even with 20 seeds, and
+        // underpowered full/holdout batches (< FULL_ADR_MIN_SEEDS) stay inconclusive.
+        let smoke_20 = panel(
+            compressed, "tor", "smoke", &cand_full, &base_full, &base_full,
+        )?;
+        assert_eq!(measurement(&smoke_20, "blog")?, "inconclusive");
+        assert_eq!(measurement(&smoke_20, "dense")?, "inconclusive");
+
+        let base_small = make(5, base_bytes, base_bytes, 0);
+        let cand_small = make(5, cand_stored, cand_cold, 0);
+        let vetoed_small = make(5, cand_stored, cand_cold, 1);
+        for tier in ["smoke", "full", "locked", "unseen"] {
+            let underpowered = panel(
+                compressed,
+                "tor",
+                tier,
+                &cand_small,
+                &base_small,
+                &base_small,
+            )?;
+            assert_eq!(measurement(&underpowered, "blog")?, "inconclusive");
+
+            let ctrl = panel(control, "tor", tier, &base_small, &base_small, &base_small)?;
+            assert_eq!(measurement(&ctrl, "blog")?, "control");
+
+            let rej = panel(
+                compressed,
+                "tor",
+                tier,
+                &vetoed_small,
+                &base_small,
+                &base_small,
+            )?;
+            assert_eq!(measurement(&rej, "blog")?, "rejected");
+        }
+        Ok(())
+    }
 }
