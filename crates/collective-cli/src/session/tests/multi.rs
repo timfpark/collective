@@ -11,7 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::net::{TcpListener as Listener, TcpStream as Stream};
 use tokio::time::timeout;
 
-use super::join::{Objects, child, join, publish, snapshot};
+use super::join::{ARCHIVE_NAMES, Objects, child, join, publish, snapshot};
 use super::open::{add, directory};
 use super::*;
 use crate::control::Attachment;
@@ -28,6 +28,164 @@ fn assert_no_dials(listener: TcpListener) {
         listener.accept().unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
+}
+
+#[tokio::test]
+async fn local_listings_and_status_use_active_aliases_in_byte_order_without_reader_addresses() {
+    let mut objects = Objects::new();
+    let (a, _) = edition(&mut objects, "page", b"one");
+    let (z, _) = edition(&mut objects, "second", b"two");
+    let (a_bytes, z_bytes) = (objects[&a].len(), objects[&z].len());
+    let expected = vec![a.clone(), z.clone()];
+    let (_, requests) = publish(objects, move |peer| {
+        let dir = PrivateDir::new();
+        let empty = || {
+            let (out, err) = dir.spawn("ls").finish(0);
+            assert!(out.is_empty());
+            assert_eq!(err, "No collections joined. Try collective join '<link>'.\n");
+        };
+        empty();
+        assert!(!dir.0.join("a").exists());
+        let host = dir.spawn("host");
+        dir.wait_status("Foreground host");
+        let share = dir.start_listener();
+        empty();
+        dir.spawn(&join(&a, "alpha", peer)).finish(0);
+        assert_eq!(dir.ok("ls"), "alpha\n");
+        dir.spawn(&join(&z, "Zed", peer)).finish(0);
+        assert_eq!(dir.ok("ls"), "Zed\nalpha\n");
+        let (summary, details) = dir.spawn("status --verbose").finish(0);
+        assert_eq!(summary, dir.ok("status"));
+        assert_eq!(
+            summary,
+            format!(
+                "Owner: Foreground host | Readers: 2 joined\n\
+                 Joined Zed at {z} (root verified).\nJoined alpha at {a} (root verified).\n\n\
+                 Serving: 1 snapshot until 'collective unserve' or the host exits.\n\
+                 Snapshot: fixture at {}\nPeer listener: {share} (anyone on this machine)\n\n\
+                 DRAFT PUBLIC | Network: Direct (loopback only; not anonymous) | Donated: 0 B\n\
+                 Evictable RAM cache, never served | Offline copies: none | Announcing: no\n\
+                 Close one reader: collective leave <alias> | End all: collective stop\n",
+                Cid::from_draft_sha256(PRIVATE)
+            )
+        );
+        assert_eq!(
+            details,
+            format!(
+                "Control: this account only | Reader slots: 2/8 occupied\n\
+                 Cache: {} B used / {STORE_BYTES} B limit (16 MiB shared; counts can overlap)\n  Zed: {z_bytes} B cached\n  alpha: {a_bytes} B cached\n",
+                z_bytes + a_bytes
+            )
+        );
+        dir.ok("leave Zed");
+        assert_eq!(dir.ok("ls"), "alpha\n");
+        dir.ok("leave alpha");
+        empty();
+        dir.ok("stop");
+        host.finish(0);
+    })
+    .await;
+    assert_eq!(requests, expected);
+}
+
+#[tokio::test]
+async fn prompt_navigation_never_retries_a_child_as_an_alias() {
+    let mut objects = Objects::new();
+    let (band, band_page) = edition(&mut objects, "page", b"Band\n");
+    let (music, song) = edition(&mut objects, "page", b"Waltz\n");
+    let archive = directory(&mut objects, &[]);
+    let town = directory(
+        &mut objects,
+        &[
+            ("archive", EntryKind::Directory, &archive),
+            ("music", EntryKind::Directory, &band),
+        ],
+    );
+    let expected = vec![town.clone(), archive, music.clone(), band, band_page, song];
+    let (_, requests) = publish(objects, move |peer| {
+        let dir = PrivateDir::new();
+        let mut reader = dir.spawn(&join(&town, "town", peer));
+        assert!(reader.prompt().ends_with("[/] reader> "));
+        assert!(reader.at_prompt("cd town").ends_with("[/town] reader> "));
+        let here = "[/town/archive] reader> ";
+        assert!(reader.at_prompt("cd archive").ends_with(here));
+        let added = reader.at_prompt(&join(&music, "music", peer));
+        assert!(added.contains("'cd /' then 'ls music'") && added.ends_with(here));
+        assert_eq!(dir.ok("ls"), "music\ntown\n");
+        assert_eq!(dir.spawn("ls town").finish(0).0, "archive/\nmusic/\n");
+        for command in ["open music/page", "ls music", "cd music"] {
+            let failure = reader.at_prompt(command);
+            assert!(
+                failure.contains("exit 3") && failure.ends_with(here),
+                "{failure}"
+            );
+        }
+        assert_eq!(reader.at_prompt("cd /"), "[/] reader> ");
+        assert_eq!(reader.at_prompt("ls"), "[/] reader> ");
+        assert!(reader.at_prompt("cd town").ends_with("[/town] reader> "));
+        let wrong_kind = reader.at_prompt("cd music/page");
+        assert!(wrong_kind.contains("Not a directory") && wrong_kind.ends_with("[/town] reader> "));
+        assert!(reader.at_prompt("ls music").ends_with("[/town] reader> "));
+        let receipt = reader.at_prompt("open music/page");
+        assert!(receipt.contains(&format!("VERIFIED town/music/page against {town} (5 B)")));
+        assert!(
+            reader
+                .at_prompt("cd music")
+                .ends_with("[/town/music] reader> ")
+        );
+        let left = reader.at_prompt("leave\nopen music/page");
+        assert!(left.contains("Left town.") && left.ends_with("[/] reader> "));
+        assert!(reader.at_prompt("leave").contains("exit 2"));
+        assert!(reader.at_prompt("help").contains("cd music"));
+        let receipt = reader.at_prompt("open music/page");
+        assert!(receipt.contains(&format!("VERIFIED music/page against {music} (6 B)")));
+        reader.enter("leave music");
+        assert_eq!(reader.finish(0).0, "music\ntown\npage\nBand\nWaltz\n");
+    })
+    .await;
+    assert_eq!(requests, expected);
+}
+
+#[tokio::test]
+async fn external_leave_wakes_only_the_current_directory_and_discards_partial_input() {
+    let (root, objects) = snapshot();
+    let archive = child(&objects, &root, "archive");
+    let expected = vec![root.clone(), archive.clone()];
+    let (_, requests) = publish(objects, move |peer| {
+        let dir = PrivateDir::new();
+        let share = dir.spawn("share");
+        dir.wait_status("Serving: 1 snapshot");
+        let mut owner = dir.spawn(&join(&root, "town", peer));
+        owner.prompt();
+        let other = join(&archive, "books", peer);
+        owner.at_prompt(&other);
+        owner.at_prompt("cd town/archive");
+        dir.ok("leave books");
+        assert_eq!(
+            owner.at_prompt("ls"),
+            "DRAFT PUBLIC | Local cache; 0 peer requests\n[/town/archive] reader> "
+        );
+        owner.at_prompt(&other);
+        owner
+            .0
+            .as_mut()
+            .unwrap()
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"open books/")
+            .unwrap();
+        dir.ok("leave town");
+        assert_eq!(owner.prompt(), "\nLeft town. Returned to /.\n[/] reader> ");
+        assert_eq!(owner.at_prompt("ls"), "[/] reader> ");
+        dir.ok("leave books");
+        assert_eq!(owner.finish(0).0, format!("{ARCHIVE_NAMES}books\n"));
+        assert!(dir.ok("status").contains("Serving: 1 snapshot"));
+        dir.ok("unserve");
+        share.finish(0);
+    })
+    .await;
+    assert_eq!(requests, expected);
 }
 
 #[tokio::test]
@@ -68,6 +226,7 @@ async fn reservations_serialize_aliases_and_duplicates_keep_the_original_route_e
                 .contains("Not joined")
         );
         let before = dir.ok("status");
+        let aliases = dir.ok("ls");
         let eighth = PublicLink::new(editions[7].0.clone(), &lower, peer).unwrap();
         let staged = Handle::current().block_on(async {
             let client = Attachment::connect(&dir.0.join("a/host")).await.unwrap();
@@ -85,6 +244,7 @@ async fn reservations_serialize_aliases_and_duplicates_keep_the_original_route_e
         let pending = dir.ok("status");
         assert!(pending.contains("7 joined, 1 joining, 0 leaving"));
         assert!(!pending.contains(&editions[7].0.to_text()));
+        assert_eq!(dir.ok("ls"), aliases);
         let ninth = join(&editions[8].0, &lower, other);
         assert!(dir.spawn(&ninth).finish(1).1.contains("Busy"));
         let duplicate = join(&editions[0].0, "different", other);
@@ -249,6 +409,53 @@ async fn supply(listener: &Listener, root: &Cid, objects: &Objects) {
         .unwrap();
 }
 
+#[tokio::test]
+async fn external_leave_cancels_cd_and_drops_queued_commands_before_alias_reuse() {
+    let (town, mut objects) = snapshot();
+    let archive = child(&objects, &town, "archive");
+    let (music, _) = edition(&mut objects, "page", b"Waltz");
+    let (new, page) = edition(&mut objects, "page", b"new");
+    let dir = PrivateDir::new();
+    let listener = Listener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let peer = listener.local_addr().unwrap();
+    let mut owner = dir.spawn(&join(&town, "town", peer));
+    supply(&listener, &town, &objects).await;
+    owner.prompt();
+    owner.enter(&join(&music, "music", peer));
+    supply(&listener, &music, &objects).await;
+    owner.prompt();
+    owner.at_prompt("cd town");
+    let replacement = join(&new, "town", peer);
+    owner.enter(&format!(
+        "cd archive\nopen music/page\n{replacement}\nopen town/page\nleave music"
+    ));
+    let mut late = request(&listener, &archive).await;
+    dir.ok("leave town");
+    assert_eq!(
+        timeout(WAIT, late.read(&mut [0])).await.unwrap().unwrap(),
+        0
+    );
+    let reset = owner.prompt();
+    assert!(
+        reset.ends_with("Left town. Returned to /.\n[/] reader> "),
+        "{reset}"
+    );
+    assert_eq!(dir.ok("ls"), "music\n");
+    owner.enter(&replacement);
+    supply(&listener, &new, &objects).await;
+    let joined = owner.prompt();
+    assert!(joined.contains(&format!("Joined town at {new}")) && joined.ends_with("[/] reader> "));
+    owner.enter("open town/page");
+    supply(&listener, &page, &objects).await;
+    assert!(
+        owner
+            .prompt()
+            .contains(&format!("VERIFIED town/page against {new}"))
+    );
+    dir.ok("stop");
+    assert_eq!(owner.finish(0).0, "new");
+}
+
 async fn add_root(
     sessions: &Sessions<Preview>,
     listener: &Listener,
@@ -314,10 +521,12 @@ async fn a_draining_reader_is_hidden_but_still_occupies_its_slot_until_handoff_s
     }
     let list = Action::List("town".into());
     let action = Action::Leave("town".into());
+    let location = sessions.readers.watch("town").unwrap();
     // A lost control request during the drain must not strand a closed slot.
     let first = sessions.dispatch(&list).await.unwrap();
     assert!(sessions.dispatch(&action).now_or_never().is_none());
     drop(first);
+    assert!(!location.active().await.unwrap().is_cancelled());
     let Response::Listing(Ok(result)) = sessions.dispatch(&list).await.unwrap() else {
         panic!("expected a verified listing")
     };
@@ -346,6 +555,7 @@ async fn a_draining_reader_is_hidden_but_still_occupies_its_slot_until_handoff_s
         .await
         .unwrap();
     assert_eq!(reader::check(&link, &receipt[1..]).unwrap().0, "town");
+    assert!(location.active().await.is_none());
 }
 
 #[tokio::test]
@@ -370,6 +580,7 @@ async fn leave_drains_a_delayed_read_before_alias_reuse_without_cancelling_the_o
     let mut concurrent = request(&listener, &song).await;
     assert!(dir.spawn("open town/page").finish(1).1.contains("Busy"));
     assert!(dir.spawn("ls music").finish(1).1.contains("Busy"));
+    assert_eq!(dir.ok("ls"), "music\ntown\n");
     assert!(dir.ok("status").contains("2 joined"));
     dir.ok("leave town");
     let (out, error) = first.finish(1);

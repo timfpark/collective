@@ -23,6 +23,7 @@ pub const OTHER: &[u8] = b"unrelated";
 const PATH: &str = "town/page-07.txt";
 pub(super) const DIRECT: &str = "DRAFT PUBLIC | Network: Direct (loopback only; not anonymous)";
 pub(super) const CACHE: &str = "DRAFT PUBLIC | Local cache; 0 peer requests";
+pub(super) const ROOT_PROMPT: &str = "[/] reader> ";
 
 pub(super) fn town_root() -> Result<String, &'static str> {
     let snapshot = build_snapshot(
@@ -202,29 +203,32 @@ impl Expect {
                 format!(
                     "Joined town at {root} (root verified).\nTry: open {PATH}\n\
                      Standalone reader. To close it: 'leave town'. More: 'help'.\n\
-                     {DIRECT} | Donated: 0 B\nNo listener. Sharing nothing.\nreader> "
+                     {DIRECT} | Donated: 0 B\nNo listener. Sharing nothing.\n{ROOT_PROMPT}"
                 ),
             ),
             Self::Verified => (
                 &target.stdout_bytes,
                 format!(
-                    "VERIFIED {PATH} against {root} ({} B)\n{DIRECT} | Standalone reader\nreader> ",
+                    "VERIFIED {PATH} against {root} ({} B)\n{DIRECT} | Standalone reader\n{ROOT_PROMPT}",
                     target.stdout_bytes.len()
                 ),
             ),
-            Self::Listing => (b"archive/\npage-07.txt\n", format!("{CACHE}\nreader> ")),
+            Self::Listing => (
+                b"archive/\npage-07.txt\n",
+                format!("{CACHE}\n{ROOT_PROMPT}"),
+            ),
             Self::NameAbsent => (
                 &[],
                 format!(
                     "No such name in the verified directory. List it with 'ls' and check spelling and case. (exit 3)\n\
-                     Edition: {root}\n{CACHE}\nreader> "
+                     Edition: {root}\n{CACHE}\n{ROOT_PROMPT}"
                 ),
             ),
             Self::IntegrityFailure => (
                 &[],
                 format!(
                     "Integrity failure: peer bytes did not match the CID; discarded. Check the source. (exit 6)\n\
-                     Edition: {root}\n{DIRECT}\nreader> "
+                     Edition: {root}\n{DIRECT}\n{ROOT_PROMPT}"
                 ),
             ),
             _ => return Err("missing or incorrect action result"),

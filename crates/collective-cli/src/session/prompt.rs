@@ -1,13 +1,18 @@
 //! Bounded terminal input for the reader prompt and the calling `serve` process.
 
+mod input;
+
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
-use std::process::ExitCode;
 
 use collective_fs::draft::MAX_PATH_BYTES;
-use tokio::sync::mpsc;
+use collective_runtime::CancellationToken;
+use tokio::sync::oneshot;
 
-use super::{Action, End, Error, Handlers, Rejection, Response, Sessions, Status, open, reader};
+use super::{
+    Action, End, Error, Handlers, Rejection, Response, Sessions, Status, open, reader, readers,
+};
+use crate::control::Listing;
 
 const MAX_LINE: usize = MAX_PATH_BYTES + 64; // verb, alias, separators and line ending
 const TOR_ONLY_FLAG: &str = "--tor-only";
@@ -23,36 +28,21 @@ fn read_line(input: &mut impl BufRead) -> io::Result<Vec<u8>> {
     Ok(line)
 }
 
-// Tokio waits for blocking stdin reads on runtime shutdown. Instead, give
-// this process's stdin to a thread holding only a bounded sender. A stop or
-// signal can then drain the owner and exit even with an open, idle terminal.
-fn stdin_lines(once: bool) -> Result<mpsc::Receiver<io::Result<Vec<u8>>>, Error> {
-    let (send, receive) = mpsc::channel(1);
+async fn single_line() -> Result<Vec<u8>, Error> {
+    let (send, receive) = oneshot::channel();
     std::thread::Builder::new()
         .spawn(move || {
-            let mut input = io::stdin().lock();
-            loop {
-                let line = read_line(&mut input);
-                let done = !matches!(&line, Ok(bytes) if !bytes.is_empty());
-                if send.blocking_send(line).is_err() || done || once {
-                    break;
-                }
-            }
+            let _ = send.send(read_line(&mut io::stdin().lock()));
         })
         .map_err(|_| Error::Input)?;
-    Ok(receive)
-}
-
-async fn input() -> Result<Vec<u8>, Error> {
-    stdin_lines(true)?
-        .recv()
+    receive
         .await
-        .ok_or(Error::Input)?
+        .map_err(|_| Error::Input)?
         .map_err(|_| Error::Input)
 }
 
 pub(super) async fn answer() -> Result<String, Error> {
-    let line = input().await?;
+    let line = single_line().await?;
     if line.len() > MAX_LINE {
         return Err(Error::Input);
     }
@@ -65,34 +55,63 @@ pub(super) fn yes(text: &str) -> bool {
 }
 
 pub(super) async fn confirmed() -> Result<bool, Error> {
-    let line = input().await?;
+    let line = single_line().await?;
     Ok(line.len() <= MAX_LINE && str::from_utf8(&line).is_ok_and(yes))
 }
 
-fn help(shortcut: Option<&str>, first_file: Option<&str>, verbose: bool) -> io::Result<()> {
+struct Directory {
+    target: String,
+    reader: readers::Watch,
+}
+
+impl Directory {
+    fn verified(
+        readers: &readers::Readers,
+        action: &Action,
+        listing: Listing,
+        verbose: bool,
+    ) -> Result<Self, Error> {
+        // The listing still holds the read guard, so the name cannot be reused.
+        let reader = readers.watch(action.alias())?;
+        listing.output(verbose)?;
+        Ok(Self {
+            target: action.target().into(),
+            reader,
+        })
+    }
+}
+
+fn help(directory: &str, readers: &readers::Readers, verbose: bool) -> io::Result<()> {
     let mut err = io::stderr().lock();
-    if let Some(alias) = shortcut {
-        let path = first_file.unwrap_or("<path>");
+    writeln!(err, "join <link>      Add a snapshot without moving.")?;
+    if directory.is_empty() {
+        let single = readers.single_reader();
+        let name = single.as_ref().map_or("<alias>", |r| r.alias.as_str());
+        let path = single
+            .as_ref()
+            .and_then(|r| r.first_file.as_deref())
+            .unwrap_or("<path>");
         writeln!(
             err,
-            "ls [path]            List a directory. 'ls' and 'ls {alias}' list the root.\n\
-             open <path>          Read a verified file, e.g. open {alias}/{path}\n\
-             leave <alias>        'leave {alias}' closes this reader, not a share."
+            "ls [path]        List joined names, or use 'ls {name}' for its directory.\n\
+             cd <directory>   After 'cd {name}', 'ls' lists its files. 'cd /' returns here.\n\
+             open <path>      Read a verified file, e.g. open {name}/{path}\n\
+             leave <alias>    'leave {name}' closes one reader, not a share."
         )?;
     } else {
         writeln!(
             err,
-            "ls                   List joined names.\n\
-             ls <alias[/path]>    List a directory.\n\
-             open <alias>/<path>  Read a verified file.\n\
-             leave <alias>        Close one reader, not a share."
+            "ls [path]        List this directory or a directory below it.\n\
+             cd <directory>   Enter a child. 'cd /' returns to the joined names.\n\
+             open <path>      Read a verified file relative to /{directory}.\n\
+             leave [alias]    'leave' closes {}. Name another reader to close it instead.",
+            reader::alias(directory)
         )?;
     }
     writeln!(
         err,
-        "join <link>          Add a snapshot. Then include aliases in all paths.\n\
-         status               Show sessions. Add --verbose for cache use.\n\
-         help                 Show commands. Ctrl-D closes all readers here."
+        "status           Show sessions. Add --verbose for cache use.\n\
+         help             Show commands. Ctrl-D closes all readers here."
     )?;
     if verbose {
         writeln!(
@@ -104,15 +123,18 @@ fn help(shortcut: Option<&str>, first_file: Option<&str>, verbose: bool) -> io::
     Ok(())
 }
 
-fn usage(shortcut: Option<&str>, words: &[&str]) -> io::Result<()> {
+fn usage(directory: &str, readers: &readers::Readers, words: &[&str]) -> io::Result<()> {
     let message: &str = match words {
         ["join", ..] => "Usage: join <link>",
         ["ls", ..] => "Usage: ls [path]",
+        ["cd", ..] => "Usage: cd <directory>. Use 'cd /' to return to the joined names.",
         ["open", ..] => "Usage: open <path>. Use 'ls' to find a file.",
         ["leave", _] => "Invalid reader alias. Expected 'leave <alias>'.",
-        ["leave", ..] if let Some(alias) = shortcut => {
-            &format!("Usage: leave <alias>. Type 'leave {alias}' or press Ctrl-D.")
-        }
+        ["leave", ..] if !directory.is_empty() => "Usage: leave [alias].",
+        ["leave", ..] if let Some(reader) = readers.single_reader() => &format!(
+            "Usage: leave <alias>. Type 'leave {}' or press Ctrl-D.",
+            reader.alias
+        ),
         ["leave", ..] => "Usage: leave <alias>.",
         ["status", ..] => "Usage: status",
         ["help", ..] => "Usage: help",
@@ -121,42 +143,52 @@ fn usage(shortcut: Option<&str>, words: &[&str]) -> io::Result<()> {
     writeln!(io::stderr(), "{message} (exit 2)")
 }
 
-/// Qualify once, before lookup. A failed explicit path must not be retried
-/// under a child that happens to have the same name as the reader.
-fn parse_action(shortcut: Option<&str>, words: &[&str]) -> Option<Action> {
-    match (shortcut, words) {
-        (Some(alias), ["ls"]) => Action::parse("ls", alias),
-        (Some(alias), &[verb @ ("ls" | "open"), path]) => {
-            let qualified = path.split_once('/').is_some_and(|(name, _)| name == alias);
-            if qualified || (verb == "ls" && path == alias) {
+/// Qualify exactly once, before checking the whole path inside the snapshot.
+/// Even a child named like another reader is relative to this directory.
+fn parse_action(directory: &str, words: &[&str]) -> Option<Action> {
+    match words {
+        ["leave"] => Action::parse("leave", reader::alias(directory)),
+        ["leave", name] => Action::parse("leave", name),
+        ["ls"] => Action::parse("ls", directory),
+        &[verb @ ("cd" | "ls" | "open"), path] => {
+            let verb = if verb == "cd" { "ls" } else { verb };
+            if directory.is_empty() {
                 Action::parse(verb, path)
             } else {
-                Action::parse(verb, &format!("{alias}/{path}"))
+                Action::parse(verb, &format!("{directory}/{path}"))
             }
         }
-        (_, [verb, target]) => Action::parse(verb, target),
         _ => None,
     }
 }
 
-pub(super) async fn run(
-    root: &Path,
-    sessions: &Sessions<impl Handlers>,
-    alias: &str,
-    first_file: Option<&str>,
-) -> Result<End, Error> {
-    let mut lines = stdin_lines(false)?;
-    // Keep the original single-reader shortcuts, but never infer a new
-    // default from the remaining aliases after a leave.
-    let mut shortcut = Some(alias);
+pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Result<End, Error> {
+    let mut lines = input::Lines::start()?;
+    let mut current: Option<Directory> = None;
     loop {
-        write!(io::stderr(), "reader> ")?;
+        let (directory, closing) = match &current {
+            None => ("", CancellationToken::new()),
+            Some(dir) => {
+                let Some(cancel) = dir.reader.active().await else {
+                    lines.discard()?;
+                    writeln!(
+                        io::stderr(),
+                        "\nLeft {}. Returned to /.",
+                        reader::alias(&dir.target)
+                    )?;
+                    current = None;
+                    continue;
+                };
+                (dir.target.as_str(), cancel)
+            }
+        };
+        write!(io::stderr(), "[/{directory}] reader> ")?;
         io::stderr().flush()?;
-        let line = lines
-            .recv()
-            .await
-            .ok_or(Error::Input)?
-            .map_err(|_| Error::Input)?;
+        let line = tokio::select! {
+            biased;
+            () = closing.cancelled() => continue,
+            line = lines.next() => line?,
+        };
         if line.is_empty() {
             return Ok(End::Eof);
         }
@@ -186,38 +218,23 @@ pub(super) async fn run(
         };
         let result = match command.as_slice() {
             ["help"] => {
-                help(shortcut, first_file, verbose)?;
+                help(directory, &sessions.readers, verbose)?;
                 continue;
             }
-            ["join", input] => match sessions.prompt_join(root, input, verbose).await {
-                Ok(name) => {
-                    if shortcut.is_some_and(|alias| alias != name) {
-                        shortcut = None;
-                        writeln!(
-                            io::stderr(),
-                            "Include the alias in all paths. Use 'ls' to list joined names."
-                        )?;
-                    }
-                    continue;
-                }
-                Err(error) => Err(error),
-            },
-            ["ls"] if shortcut.is_none() => {
-                let readers = sessions.readers.status().await;
-                Ok(readers
-                    .joined
-                    .iter()
-                    .flat_map(|r| format!("{}\n", r.alias).into_bytes())
-                    .collect())
+            ["join", input] => {
+                sessions
+                    .prompt_join(root, input, directory.is_empty(), verbose)
+                    .await
             }
-            ["status"] => match Status::for_reader(root, sessions)
+            ["ls"] if directory.is_empty() => sessions.readers.status().await.list(),
+            ["cd", "/"] => {
+                current = None;
+                continue;
+            }
+            ["status"] => Status::for_reader(root, sessions)
                 .await
-                .and_then(|status| status.output(verbose))
-            {
-                Ok(()) => continue,
-                Err(error) => Err(error),
-            },
-            words if let Some(action) = parse_action(shortcut, words) => {
+                .and_then(|status| status.output(verbose)),
+            words if let Some(action) = parse_action(directory, words) => {
                 match sessions.dispatch(&action).await? {
                     Response::Stop => {
                         return Ok(End::Leave {
@@ -226,46 +243,45 @@ pub(super) async fn run(
                         });
                     }
                     Response::Reply(Ok(_)) if matches!(action, Action::Leave(_)) => {
+                        if action.alias() == reader::alias(directory) {
+                            lines.discard()?;
+                            current = None;
+                        }
                         match Status::for_reader(root, sessions).await {
                             Ok(status) => {
                                 writeln!(io::stderr(), "{}", status.left(action.alias()))?;
                                 if verbose {
                                     reader::leave_details()?;
                                 }
-                                continue;
+                                Ok(())
                             }
                             Err(error) => Err(error),
                         }
                     }
                     Response::File(read) => {
-                        match open::output(read, action.target(), "Standalone reader", verbose)
-                            .await
-                        {
-                            Ok(()) => continue,
-                            Err(error) => Err(error),
-                        }
+                        open::output(read, action.target(), "Standalone reader", verbose).await
                     }
-                    Response::Reply(reply) => reply.map_err(Error::from),
-                    Response::Listing(listing) => listing
-                        .map_err(Error::from)
-                        .and_then(|listing| listing.output(verbose)),
+                    Response::Reply(Err(reason)) | Response::Listing(Err(reason)) => {
+                        Err(reason.into())
+                    }
+                    Response::Reply(Ok(_)) => Err(Error::Unknown),
+                    Response::Listing(Ok(listing)) if words[0] == "cd" => {
+                        Directory::verified(&sessions.readers, &action, listing, verbose)
+                            .map(|dir| current = Some(dir))
+                    }
+                    Response::Listing(Ok(listing)) => listing
+                        .output(verbose)
+                        .and_then(|bytes| crate::write_stdout(&bytes).map_err(|_| Error::Output)),
                 }
             }
-            ["ls" | "open", _] => Err(Rejection::InvalidPath.into()),
+            ["cd" | "ls" | "open", _] => Err(Rejection::InvalidPath.into()),
             words => {
-                usage(shortcut, words)?;
+                usage(directory, &sessions.readers, words)?;
                 continue;
             }
         };
-        match result {
-            Ok(output) => {
-                if crate::write_output(&output)? != ExitCode::SUCCESS {
-                    writeln!(io::stderr(), "Output failed (exit 1).")?;
-                }
-            }
-            Err(error) => {
-                error.report(true, verbose)?;
-            }
+        if let Err(error) = result {
+            error.report(true, verbose)?;
         }
     }
 }

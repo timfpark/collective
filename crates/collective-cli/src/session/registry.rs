@@ -173,7 +173,7 @@ pub(super) async fn select(
             Operation::Unserve => Ok(Selection::Output(
                 format!("{NOT_SERVING} No sessions running.\n").into_bytes(),
             )),
-            Operation::Status => Ok(Selection::Status(Status::default())),
+            Operation::Status | Operation::Aliases => Ok(Selection::Status(Status::default())),
             Operation::Stop { .. } => Ok(Selection::Output(format!("{STOPPED}\n").into_bytes())),
             _ => Err(Error::Unknown),
         };
@@ -257,7 +257,7 @@ pub(super) async fn select(
             let listing = client.listing(READER_ACTION, &action.encode()).await??;
             return Ok(Selection::Output(listing.output(verbose)?));
         }
-        Operation::Status => return Ok(Selection::Status(status)),
+        Operation::Status | Operation::Aliases => return Ok(Selection::Status(status)),
         Operation::Stop { .. } | Operation::Unserve | Operation::Storage(_) => unreachable!(),
     };
     if let Owner::Standalone(role) = owner

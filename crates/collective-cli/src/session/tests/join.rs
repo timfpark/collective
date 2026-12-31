@@ -28,7 +28,7 @@ pub(super) const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
 const LOCAL: &str = "Local cache; 0 peer requests";
 const DIRECT: &str = "Network: Direct (loopback only; not anonymous)";
 const ROOT_NAMES: &str = "archive/\npage-07.txt\nshelves/\n";
-const ARCHIVE_NAMES: &str = ".index\nA-2.txt\nempty/\nother.txt\n";
+pub(super) const ARCHIVE_NAMES: &str = ".index\nA-2.txt\nempty/\nother.txt\n";
 pub(super) type Objects = BTreeMap<Cid, Bytes>;
 
 pub(super) fn snapshot() -> (Cid, Objects) {
@@ -173,9 +173,13 @@ impl Running {
         self.notice(b"reader> ")
     }
 
-    pub(super) fn at_prompt(&mut self, command: &str) -> String {
+    pub(super) fn enter(&mut self, command: &str) {
         let input = self.0.as_mut().unwrap().stdin.as_mut().unwrap();
-        writeln!(input, "{command}").unwrap();
+        input.write_all(format!("{command}\n").as_bytes()).unwrap();
+    }
+
+    pub(super) fn at_prompt(&mut self, command: &str) -> String {
+        self.enter(command);
         self.prompt()
     }
 }
@@ -211,7 +215,7 @@ fn check_notice(notice: &str, root: &Cid, attached: bool, serving: bool) {
     assert!(notice.starts_with(&format!("Joined town at {root} (root verified)")));
     let prefix = if attached { "collective " } else { "" };
     assert!(notice.contains(&format!("Try: {prefix}open town/page-07.txt")));
-    assert_eq!(notice.contains("reader>"), !attached);
+    assert_eq!(notice.contains("\n[/] reader> "), !attached);
     assert_eq!(notice.contains("'help'"), !attached);
     if serving {
         check_existing_share(notice, attached);
@@ -309,6 +313,8 @@ async fn prompt_help_and_usage_are_local_and_recoverable() {
         for hint in [
             "ls [path]",
             "ls books",
+            "cd books",
+            "cd /",
             "open <path>",
             "open books/page-07.txt",
             "status",
@@ -325,6 +331,8 @@ async fn prompt_help_and_usage_are_local_and_recoverable() {
         assert!(expanded.contains("collective stop"));
         for (command, hint) in [
             ("open", "Usage: open <path>"),
+            ("cd", "Usage: cd <directory>"),
+            ("cd books not-for-display", "Usage: cd <directory>"),
             ("not-for-display collective://private", "help"),
             ("leave", "leave books"),
             ("ls archive not-for-display", "Usage: ls [path]"),
@@ -343,13 +351,18 @@ async fn prompt_help_and_usage_are_local_and_recoverable() {
             assert!(!error.contains("not-for-display") && !error.contains("collective://"));
         }
         assert_eq!(dir.ok("status"), before);
+        assert_eq!(reader.at_prompt("ls"), "[/] reader> ");
+        assert!(reader.at_prompt("open page-07.txt").contains("exit 2"));
+        assert!(reader.at_prompt("cd books").ends_with("[/books] reader> "));
+        let help = reader.at_prompt("help");
+        assert!(help.contains("relative to /books") && help.contains("leave [alias]"));
         let listing = reader.at_prompt("ls --verbose");
         assert!(listing.contains(LOCAL) && listing.contains("without opening children"));
         let receipt = reader.at_prompt("open --verbose page-07.txt");
         assert!(receipt.contains(DIRECT) && receipt.contains("VERIFIED books/page-07.txt"));
         assert!(receipt.contains("Checked raw bytes"));
         drop(reader.0.as_mut().unwrap().stdin.take());
-        assert_eq!(reader.finish(0).0, format!("{ROOT_NAMES}1890\n"));
+        assert_eq!(reader.finish(0).0, format!("books\n{ROOT_NAMES}1890\n"));
         dir.ok("stop");
         share.finish(0);
     })
@@ -517,9 +530,11 @@ async fn prompt_and_shell_list_only_requested_directories_and_reuse_their_metada
             assert!(out.is_empty() && error.contains(reason), "{error}");
         }
         dir.spawn_with_policy("ls town/shelves", true).finish(2);
+        assert!(reader.at_prompt("ls archive").contains("Not joined"));
+        assert!(reader.at_prompt("ls town/archive").contains(DIRECT));
+        assert!(reader.at_prompt("cd town").ends_with("[/town] reader> "));
         assert!(reader.at_prompt("ls").contains(LOCAL));
-        assert!(reader.at_prompt("ls archive").contains(DIRECT));
-        assert!(reader.at_prompt("ls town/archive").contains(LOCAL));
+        assert!(reader.at_prompt("ls archive").contains(LOCAL));
         assert!(
             reader
                 .at_prompt("ls page-07.txt")
@@ -530,12 +545,12 @@ async fn prompt_and_shell_list_only_requested_directories_and_reuse_their_metada
         dir.listing("ls town/archive/empty", "", LOCAL);
         let input = reader.0.as_mut().unwrap().stdin.as_mut().unwrap();
         input
-            .write_all(b"ls town//archive\nls town/archive/missing\nls town\nleave town\n")
+            .write_all(b"ls town//archive\nls archive/missing\ncd /\nls town\nleave town\n")
             .unwrap();
         let (out, log) = reader.finish(0);
         assert_eq!(
             out,
-            format!("{ROOT_NAMES}{ARCHIVE_NAMES}{ARCHIVE_NAMES}{ROOT_NAMES}")
+            format!("{ARCHIVE_NAMES}{ROOT_NAMES}{ARCHIVE_NAMES}{ROOT_NAMES}")
         );
         assert!(log.contains("unsafe path") && log.contains("exit 2"));
         assert!(log.contains("No such name") && log.contains("exit 3"));
@@ -572,7 +587,7 @@ async fn explicit_prompt_paths_never_retry_under_a_child_named_like_the_reader()
         let (out, log) = reader.finish(0);
         assert_eq!(
             out,
-            format!("{ROOT_NAMES}{ROOT_NAMES}{ARCHIVE_NAMES}unrelated")
+            format!("archive\n{ROOT_NAMES}{ARCHIVE_NAMES}unrelated")
         );
         assert!(log.contains(&format!(
             "VERIFIED archive/archive/other.txt against {root}"
@@ -595,6 +610,12 @@ async fn prompt_rejects_unsafe_paths_flags_and_pasted_links_without_peer_access(
             "ls --tor-only",
             "open --tor-only",
             "ls /archive",
+            "cd /town",
+            "cd C:archive",
+            "cd town/.",
+            "cd town/archive/",
+            "cd town//archive",
+            "cd town\\archive",
             "ls shelves/../not-for-display",
             "open shelves//not-for-display",
             "open archive/other.txt extra",
@@ -611,6 +632,51 @@ async fn prompt_rejects_unsafe_paths_flags_and_pasted_links_without_peer_access(
         assert!(out.is_empty());
         assert_eq!(log.matches("exit 2").count(), invalid.len(), "{log}");
         assert_eq!(log.matches("Tor-only").count(), 2, "{log}");
+    })
+    .await;
+    assert_eq!(recorded, (1, expected));
+}
+
+#[tokio::test]
+async fn relative_paths_count_the_current_directory_but_not_the_alias() {
+    use collective_fs::draft::{MAX_PATH_BYTES, MAX_PATH_COMPONENTS};
+
+    let (root, objects) = snapshot();
+    let expected = vec![root.clone(), child(&objects, &root, "archive")];
+    let recorded = publish(objects, move |peer| {
+        let dir = PrivateDir::new();
+        let mut reader = dir.spawn(&join(&root, "town", peer));
+        reader.prompt();
+        let here = "[/town/archive] reader> ";
+        assert!(reader.at_prompt("cd town/archive").ends_with(here));
+        let deep = format!("{}d", "d/".repeat(MAX_PATH_COMPONENTS - 2));
+        let mut long = format!("{}/", "n".repeat(MAX_NAME_BYTES)).repeat(15);
+        long.push_str(&"n".repeat(MAX_PATH_BYTES - "archive/".len() - long.len()));
+        for verb in ["cd", "ls", "open"] {
+            for valid in [&deep, &long] {
+                let error = reader.at_prompt(&format!("{verb} {valid}"));
+                assert!(error.contains("exit 3") && error.ends_with(here), "{error}");
+            }
+            for invalid in [
+                "/",
+                "/town",
+                "..",
+                "./empty",
+                "a//b",
+                "C:page",
+                &format!("{deep}/d"),
+                &format!("{long}n"),
+            ] {
+                if verb == "cd" && invalid == "/" {
+                    continue;
+                }
+                let error = reader.at_prompt(&format!("{verb} {invalid}"));
+                assert!(error.contains("exit 2") && error.ends_with(here), "{error}");
+            }
+        }
+        assert_eq!(reader.at_prompt("cd /"), "[/] reader> ");
+        dir.ok("leave town");
+        assert!(reader.finish(0).0.is_empty());
     })
     .await;
     assert_eq!(recorded, (1, expected));

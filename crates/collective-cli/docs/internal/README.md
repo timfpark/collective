@@ -245,9 +245,11 @@ release.
   globally and once for each reader that used it.
 - The [status reply](../../src/session/status.rs) reports counts, active
   aliases, roots and live cache usage separately from the share. Never
-  expose reader endpoints. Treat inconsistent details as unknown. Use
-  the same summary for the shell and prompt; only `--verbose` prints
-  the slot and cache accounting.
+  expose reader endpoints. Treat inconsistent details as unknown. Shell
+  and prompt show the same account report, separate from working-folder
+  review. Only `--verbose` prints slot and cache accounting to stderr.
+  Bare shell `ls` and prompt `ls` at `/` use the active names in that
+  byte-sorted reader snapshot, never a read slot or a peer request.
 - `leave` shuts down the exact binding, waits for its read guards to
   drain and releases its cache claims before slot reuse. Only the last
   standalone leave ends the owner. Check endpoint release under the
@@ -291,13 +293,18 @@ release.
   without copying the share's link, name or root into the join notice.
   Failed ownership checks mean unknown, not absent.
 - The [standalone prompt](../../src/session/prompt.rs) owns all its
-  joins. Reject a second shell `join`. Keep the original shortcuts
-  until the first additional join, then require qualified paths even
-  after a leave. Qualify once before `Action::parse` validation and
-  dispatch. Never retry a failed path as a different one. Shell and
-  IPC actions still require an alias, as does `leave` at the prompt.
-  A bounded input channel keeps blocking stdin off the runtime so `stop`
-  and signals work at an idle prompt.
+  joins. Reject a second shell `join`. Start at `[/] reader>` regardless
+  of reader count. Inside a directory prefix every path once, before
+  `Action::parse` checks the entire in-snapshot path. Never retry under
+  another alias. Shell and IPC paths stay qualified. Only `cd /` resets
+  locally; other `cd` commands require a verified listing, not just a
+  directory entry. Don't print the listing or change the shell's location.
+- Watch the exact binding without retaining its read guard. Give
+  cancellation priority over [queued input](../../src/session/prompt/input.rs)
+  and wait for the drain outcome. On external leave, discard buffered
+  lines and partial input for the old location before redrawing `/`.
+  A reused alias can't inherit the location. Keep blocking input off
+  the runtime so signals and control work at an idle prompt.
 - Check the complete listing before printing names on stdout and the
   cache or loopback notice on stderr.
 - [File reads](../../src/session/open.rs) use `collective-fs`'s path
@@ -310,7 +317,8 @@ release.
   [join and listing](../../src/session/tests/join.rs) and
   [open](../../src/session/tests/open.rs) tests record real HTTP requests
   at an independent loopback publisher. The [multi-reader tests](../../src/session/tests/multi.rs)
-  hold confirmations and peer replies to check slot reuse and cache pressure.
+  hold confirmations and peer replies to check slot reuse, prompt resets
+  and cache pressure.
 
 ## Walkthrough evidence
 
@@ -332,8 +340,9 @@ at the task's endpoint. Later cleanup still has to pass. Keep terminal
 text, local paths and addresses out of the collector's private handoff.
 On assertion failure keep the attempted actions, not a shorter success.
 
-Run the same preview task at `0e98bd6b7b23` (measurement only, unchanged
-CLI) and at this change. From each checkout:
+To reproduce the short-output comparison, run the same preview task at
+`0e98bd6b7b23` (measurement only, unchanged CLI) and `9ea1469` (short
+output). From each checkout:
 
 ```sh
 cargo test --locked -p collective-cli --test walkthrough \
@@ -345,7 +354,9 @@ The installed-binary test counts the same
 open. With synthetic files provided, the publisher separately installs,
 runs `serve` and confirms. Help and status come after the first verified
 page. Count stdout for reports, stderr for notices and reader help,
-including the next `reader>` prompt. Check the five file bytes separately.
+including the next prompt. Check the five file bytes separately. The
+current validator and synthetic trace require `[/] reader>` followed
+by one space at the root. The counts below predate navigation.
 
 | Default output on macOS | Before (lines / bytes) | After (lines / bytes) |
 | --- | --- | --- |

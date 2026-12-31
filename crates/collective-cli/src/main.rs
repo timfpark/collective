@@ -24,7 +24,8 @@ collective - DRAFT PUBLIC | Direct (loopback only; not anonymous)
 Usage: collective <command> [--verbose] [arguments]
 
 Read or share a frozen public snapshot on Linux or macOS:
-  join <public-link>        Browse a snapshot. At reader>, type 'help'.
+  join <public-link>        Browse a snapshot. At [/] reader>, type 'help'.
+  ls                        List joined names without contacting peers
   ls <alias[/path]>         List a joined directory, e.g. collective ls town
   open <alias>/<path>       Read a file, e.g. collective open town/page-07.txt
   open <public-link> <path> Read once without joining
@@ -103,7 +104,7 @@ const JOIN_USAGE: CommandError =
 const LEAVE_USAGE: CommandError = CommandError::Usage("Expected 'collective leave <alias>'.");
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const LS_USAGE: &str =
-    "Invalid or unsafe path. Expected 'ls <alias[/path]>'. No connection attempted.";
+    "Invalid or unsafe path. Expected 'ls' or 'ls <alias[/path]>'. No connection attempted.";
 const OPEN_USAGE: CommandError = CommandError::Usage(
     "Expected 'collective open <public-link> <path>' or 'collective open <alias>/<path>'. No connection attempted.",
 );
@@ -197,6 +198,10 @@ fn parse_reader(
         _ => UNAVAILABLE,
     };
     let Some(target) = args.next() else {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if action == "ls" {
+            return Ok(Command::Local(Operation::Aliases));
+        }
         return Err(usage);
     };
     let remaining = args.len();
@@ -239,7 +244,7 @@ fn parse_reader(
             let invalid = match action {
                 "leave" | "ls" => usage,
                 _ => CommandError::Usage(
-                    "Invalid reader path. Use 'collective status' to check names. No connection attempted.",
+                    "Invalid reader path. Use 'collective ls' to check names. No connection attempted.",
                 ),
             };
             let action = target

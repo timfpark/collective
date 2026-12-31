@@ -19,6 +19,7 @@ use super::{Error, Rejection, cache::Cache, readers::SLOTS, status};
 use crate::control::{DEADLINE, Listing, Reply};
 use crate::link::{LinkError, PublicLink, safe_alias};
 
+#[derive(Clone)]
 pub(super) struct Joined {
     pub(super) alias: String,
     pub(super) root: Cid,
@@ -212,18 +213,23 @@ pub(super) fn check<'a>(
     Ok((alias, first_file, existing))
 }
 
-pub(super) fn report<'a>(
+pub(super) struct Prompt {
+    pub(super) share: u8,
+    pub(super) at_root: bool,
+}
+
+pub(super) fn report(
     link: &PublicLink,
-    receipt: &'a [u8],
-    standalone_share: Option<u8>,
+    receipt: &[u8],
+    prompt: Option<Prompt>,
     verbose: bool,
-) -> Result<(&'a str, Option<&'a str>), Error> {
+) -> Result<(), Error> {
     let [share @ 0..=2, body @ ..] = receipt else {
         return Err(Error::Unknown);
     };
     let (alias, first_file, existing) = check(link, body)?;
-    let (prefix, sharing) = match standalone_share {
-        Some(state @ 0..=2) => ("", state),
+    let (prefix, sharing) = match &prompt {
+        Some(state) if state.share <= 2 => ("", state.share),
         Some(_) => return Err(Error::Unknown),
         None => ("collective ", *share),
     };
@@ -232,12 +238,14 @@ pub(super) fn report<'a>(
     writeln!(err, "{joined} {alias} at {} (root verified).", link.root())?;
     if existing {
         writeln!(err, "Peer hint unchanged. Leave and rejoin to change it.")?;
+    } else if prompt.as_ref().is_some_and(|p| !p.at_root) {
+        writeln!(err, "To browse it, use 'cd /' then 'ls {alias}'.")?;
     } else if let Some(name) = first_file {
         writeln!(err, "Try: {prefix}open {alias}/{name}")?;
     } else {
         writeln!(err, "List: {prefix}ls {alias}")?;
     }
-    if standalone_share.is_some() {
+    if prompt.is_some() {
         writeln!(
             err,
             "Standalone reader. To close it: 'leave {alias}'. More: 'help'."
@@ -250,7 +258,7 @@ pub(super) fn report<'a>(
     }
     writeln!(err, "{} | Donated: 0 B", status::DIRECT)?;
     if sharing == 1 {
-        let owner = if standalone_share.is_some() {
+        let owner = if prompt.is_some() {
             "'collective serve' in another terminal"
         } else {
             "the same foreground host"
@@ -280,7 +288,7 @@ pub(super) fn report<'a>(
             "Reader cache: evictable RAM only, never served | Announcing: no"
         )?;
     }
-    Ok((alias, first_file))
+    Ok(())
 }
 
 pub(super) fn leave_details() -> io::Result<()> {
@@ -290,12 +298,16 @@ pub(super) fn leave_details() -> io::Result<()> {
     )
 }
 
-/// The prompt expands shorthand before using the same grammar as shell and IPC.
+/// The prompt qualifies paths before using the same grammar as shell and IPC.
 /// A link is never a valid alias or a way to change the reader's source.
 pub(crate) enum Action {
     Open(String),
     List(String),
     Leave(String),
+}
+
+pub(super) fn alias(target: &str) -> &str {
+    target.split_once('/').map_or(target, |(alias, _)| alias)
 }
 
 impl Action {
@@ -328,8 +340,7 @@ impl Action {
     }
 
     pub(super) fn alias(&self) -> &str {
-        let target = self.target();
-        target.split_once('/').map_or(target, |(alias, _)| alias)
+        alias(self.target())
     }
 
     pub(super) fn encode(&self) -> Vec<u8> {
@@ -400,7 +411,7 @@ pub(super) fn diagnostic(reason: Rejection) -> (u8, &'static str) {
         Rejection::Failed => (1, "Cannot start this session. Check 'collective status'."),
         Rejection::NotJoined => (
             1,
-            "Not joined. Check 'collective status', use 'collective join <public-link>' or read once with 'collective open <public-link> <path>'.",
+            "Not joined. Check 'collective ls', use 'collective join <public-link>' or read once with 'collective open <public-link> <path>'.",
         ),
         Rejection::InvalidLink => (
             2,

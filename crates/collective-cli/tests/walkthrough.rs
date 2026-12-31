@@ -34,7 +34,7 @@ use collective_object::{Cid, FormatPolicy, ObjectRef};
 use evidence::Trial;
 use rustix::process::{Pid, test_kill_process_group};
 use task::schema::{Action, Actor, Observation};
-use task::{CACHE, DIRECT, OTHER, PAGE};
+use task::{CACHE, DIRECT, OTHER, PAGE, ROOT_PROMPT};
 
 const WAIT: Duration = Duration::from_secs(6);
 const CACHE_LIMIT: usize = 16 * 1024 * 1024;
@@ -490,14 +490,14 @@ fn browsing_stays_reader_only_and_publisher_loss_does_not_delete_a_name() {
     visitor.enter(&mut join, "ls town");
     let (out, log) = join.prompt();
     assert_eq!(out, b"archive/\npage-07.txt\n");
-    assert_eq!(log, format!("{CACHE}\nreader> "));
+    assert_eq!(log, format!("{CACHE}\n{ROOT_PROMPT}"));
     trial.requests(observer.take_requests(), 0);
     visitor.enter(&mut join, "ls town/archive");
     let archive = child(&root, &top, "archive");
     let listing = observer.forward(address, &archive);
     let (out, log) = join.prompt();
     assert_eq!(out, b"other.txt\n");
-    assert_eq!(log, format!("{DIRECT}\nreader> "));
+    assert_eq!(log, format!("{DIRECT}\n{ROOT_PROMPT}"));
     trial.requests(observer.take_requests(), 1);
 
     let page = child(&root, &top, "page-07.txt");
@@ -524,13 +524,13 @@ fn browsing_stays_reader_only_and_publisher_loss_does_not_delete_a_name() {
     trial.verified(
         &out,
         &receipt,
-        &format!("{verified}\n{DIRECT} | Standalone reader\nreader> "),
+        &format!("{verified}\n{DIRECT} | Standalone reader\n{ROOT_PROMPT}"),
     );
     trial.requests(observer.take_requests(), 1);
     visitor.enter(&mut join, "status --verbose");
     let (output, log) = join.prompt();
     let warm = String::from_utf8(output).unwrap();
-    let details = log.strip_suffix("reader> ").unwrap();
+    let details = log.strip_suffix(ROOT_PROMPT).unwrap();
     check_reader(
         &warm,
         details,
@@ -552,7 +552,7 @@ fn browsing_stays_reader_only_and_publisher_loss_does_not_delete_a_name() {
     trial.verified(
         &out,
         &receipt,
-        &format!("{verified}\n{CACHE} | Standalone reader\nreader> "),
+        &format!("{verified}\n{CACHE} | Standalone reader\n{ROOT_PROMPT}"),
     );
     trial.requests(observer.take_requests(), 0);
 
@@ -642,7 +642,7 @@ fn a_full_cache_still_needs_the_peer_and_never_answers_a_reverse_read() {
     visitor.enter(&mut join, "status --verbose");
     let (out, log) = join.prompt();
     assert_eq!(out, full.as_bytes());
-    assert_eq!(log, format!("{details}reader> "));
+    assert_eq!(log, format!("{details}{ROOT_PROMPT}"));
     assert_eq!(rustix::io::ioctl_fionread(&connection).unwrap(), 0);
     visitor.stop("reader", join);
     peer::expect_no_reply(connection);
@@ -954,7 +954,7 @@ impl Running {
     }
 
     fn prompt(&mut self) -> (Vec<u8>, String) {
-        let log = read_through(&mut self.stderr, "reader> ");
+        let log = read_through(&mut self.stderr, ROOT_PROMPT);
         (read_available(&mut self.stdout), log)
     }
 

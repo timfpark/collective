@@ -71,7 +71,8 @@ fn clean_install_runs_without_setup_and_removes_completely() {
         "Direct (loopback only; not anonymous)",
         "Only your account controls",
         "foreground host",
-        "At reader>, type 'help'",
+        "At [/] reader>, type 'help'",
+        "List joined names without contacting peers",
         "--verbose",
         "ls <alias[/path]>",
         "open <public-link> <path>",
@@ -276,8 +277,7 @@ fn unsafe_control_overrides_fail_instead_of_reporting_account_status() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn ls_requires_one_safe_target_before_session_lookup() {
-    assert_rejected(&["ls"], "ls <alias[/path]>");
+fn ls_rejects_extra_or_unsafe_targets_before_session_lookup() {
     assert_rejected(&["ls", "town", "not-for-display"], "ls <alias[/path]>");
     for path in [
         "/town",

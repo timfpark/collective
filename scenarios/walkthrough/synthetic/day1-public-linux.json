@@ -39,7 +39,7 @@
           "id": "join",
           "observation": {
             "terminal": {
-              "stderr": "Joined town at 818120ca67b90775c1027cc5fc15e0d13249920d351ea2d45819a7a56723c71ef2f442 (root verified).\nTry: open town/page-07.txt\nStandalone reader. To close it: 'leave town'. More: 'help'.\nDRAFT PUBLIC | Network: Direct (loopback only; not anonymous) | Donated: 0 B\nNo listener. Sharing nothing.\nreader> ",
+              "stderr": "Joined town at 818120ca67b90775c1027cc5fc15e0d13249920d351ea2d45819a7a56723c71ef2f442 (root verified).\nTry: open town/page-07.txt\nStandalone reader. To close it: 'leave town'. More: 'help'.\nDRAFT PUBLIC | Network: Direct (loopback only; not anonymous) | Donated: 0 B\nNo listener. Sharing nothing.\n[/] reader> ",
               "stdout_bytes": []
             }
           }
@@ -50,7 +50,7 @@
           "id": "open",
           "observation": {
             "terminal": {
-              "stderr": "VERIFIED town/page-07.txt against 818120ca67b90775c1027cc5fc15e0d13249920d351ea2d45819a7a56723c71ef2f442 (5 B)\nDRAFT PUBLIC | Network: Direct (loopback only; not anonymous) | Standalone reader\nreader> ",
+              "stderr": "VERIFIED town/page-07.txt against 818120ca67b90775c1027cc5fc15e0d13249920d351ea2d45819a7a56723c71ef2f442 (5 B)\nDRAFT PUBLIC | Network: Direct (loopback only; not anonymous) | Standalone reader\n[/] reader> ",
               "stdout_bytes": [49, 56, 57, 48, 10]
             }
           }

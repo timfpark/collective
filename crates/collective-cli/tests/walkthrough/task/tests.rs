@@ -254,9 +254,14 @@ fn checks_file_bytes_and_each_root_receipt_on_independent_streams() {
     events(&mut bad_bytes)[6]["observation"]["terminal"]["stdout_bytes"] = json!(b"1890");
     assert!(edited(&plan, &bad_bytes).unwrap_err().contains("stdout"));
     let mut unverified = trace.clone();
-    events(&mut unverified)[6]["observation"]["terminal"]["stderr"] = json!("reader> ");
+    events(&mut unverified)[6]["observation"]["terminal"]["stderr"] = json!("[/] reader> ");
     assert!(edited(&plan, &unverified).unwrap_err().contains("stderr"));
     for index in [5, 6] {
+        let mut old_prompt = trace.clone();
+        let stderr = &mut events(&mut old_prompt)[index]["observation"]["terminal"]["stderr"];
+        *stderr = json!(stderr.as_str().unwrap().replace("[/] reader> ", "reader> "));
+        assert!(edited(&plan, &old_prompt).unwrap_err().contains("stderr"));
+
         let mut wrong_root = trace.clone();
         let stderr = &mut events(&mut wrong_root)[index]["observation"]["terminal"]["stderr"];
         let root = plan["task"]["target"]["root"].as_str().unwrap();
@@ -278,7 +283,7 @@ fn offline_lookup_needs_isolation_and_a_failure_is_not_a_shorter_read() {
         "stdout_bytes": [],
         "stderr": format!(
             "No such name in the verified directory. List it with 'ls' and check spelling and case. (exit 3)\n\
-             Edition: {root}\nDRAFT PUBLIC | Local cache; 0 peer requests\nreader> "
+             Edition: {root}\nDRAFT PUBLIC | Local cache; 0 peer requests\n[/] reader> "
         )
     }});
     plan["task"]["phases"]
