@@ -235,13 +235,13 @@ impl Trial {
     }
 }
 
-fn plan(revision: &str, links: &Links, smoke: bool) -> Result<Json, Error> {
+pub(in crate::filesystem::corpus) fn policy(smoke: bool) -> Result<Json, Error> {
     let mut layouts = BTreeMap::new();
     for trial in trials(smoke) {
         let ids = trial.policies()?.into_iter().map(|p| Json::string(p.id()));
         layouts.insert(trial.name(), Json::Array(ids.collect()));
     }
-    let policy = object([
+    Ok(object([
         ("version", Json::string("fsx-18-v1")),
         ("layouts", Json::Object(layouts)),
         ("flat_directory_names", Json::uint(MAX_ENTRIES as u64)),
@@ -277,7 +277,11 @@ fn plan(revision: &str, links: &Links, smoke: bool) -> Result<Json, Error> {
         ("minimum_relative_reduction", Json::float(MINIMUM)),
         ("wilcoxon_alpha", Json::float(WILCOXON_ALPHA)),
         ("primaries", verdict::primaries()),
-    ]);
+    ]))
+}
+
+fn plan(revision: &str, links: &Links, smoke: bool) -> Result<Json, Error> {
+    let policy = policy(smoke)?;
     Ok(object([
         ("kind", Json::string("filesystem_adaptive")),
         ("schema_version", Json::uint(1)),

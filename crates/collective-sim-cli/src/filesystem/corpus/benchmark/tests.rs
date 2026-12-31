@@ -63,7 +63,7 @@ fn a_failed_simulation_history_withholds_all_costs() {
         panic!("missing sizing policy")
     };
     let mut proxies = disk::Proxies::default();
-    let err = files::run(&w, profile, 3, &mut proxies).unwrap_err();
+    let err = files::run(&w, profile, 3, &mut proxies, None).unwrap_err();
     assert!(err.to_string().contains("comparison-only, ineligible"));
     assert_eq!(proxies.run(3).unwrap(), Json::Array(vec![]));
 }

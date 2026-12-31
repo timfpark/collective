@@ -1,6 +1,7 @@
 //! No object store here. Only source contents and, separately, an independent
 //! byte stream sliced at observed access lengths may reach anonymous files.
 
+use std::fs::File;
 use std::io::{BufWriter, Read, Seek, Write};
 
 use collective_runtime::{ChaCha20Rng, DeterministicRng};
@@ -69,6 +70,10 @@ pub fn input(image: &Image, repeats: usize) -> Result<Json, Error> {
 pub struct Proxies(Vec<Vec<usize>>);
 
 impl Proxies {
+    pub(super) fn shapes(&self) -> &[Vec<usize>] {
+        &self.0
+    }
+
     pub fn register(&mut self, sizes: Vec<usize>) -> Result<Json, Error> {
         if sizes.is_empty() || sizes.len() > MAX_ACCESSES || sizes.contains(&0) {
             return Err("invalid number or size of filesystem accesses".into());
@@ -88,6 +93,19 @@ impl Proxies {
             .collect::<Result<_, _>>()
             .map(Json::Array)
     }
+}
+
+pub(super) fn read_shape(
+    file: &mut File,
+    sizes: &[usize],
+    received: &mut [u8],
+) -> Result<(), Error> {
+    let mut start = 0;
+    for &size in sizes {
+        file.read_exact(&mut received[start..start + size])?;
+        start += size;
+    }
+    Ok(())
 }
 
 fn proxy(sizes: &[usize], repeats: usize) -> Result<Json, Error> {
@@ -117,14 +135,7 @@ fn proxy(sizes: &[usize], repeats: usize) -> Result<Json, Error> {
         })?;
         let (_, flush) = time(|| Ok(file.sync_all()?))?;
         file.rewind()?;
-        let (_, read) = time(|| {
-            let mut start = 0;
-            for &size in sizes {
-                file.read_exact(&mut received[start..start + size])?;
-                start += size;
-            }
-            Ok(())
-        })?;
+        let (_, read) = time(|| read_shape(&mut file, sizes, &mut received))?;
         if received != source {
             return Err("synthetic I/O readback mismatch".into());
         }

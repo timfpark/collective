@@ -1,8 +1,10 @@
 //! FSX-12: one public layout per process. Reuse the simulation's control
 //! and oracle, but never put real observations into a replay fingerprint.
 
+mod cold;
 pub(super) mod disk;
 mod files;
+mod fsx19;
 pub(crate) mod measure;
 #[cfg(test)]
 mod tests;
@@ -104,6 +106,7 @@ pub(crate) struct Benchmark {
     hardware: String,
     rustc: String,
     repeats: usize,
+    fsx19: Option<fsx19::Mode>,
     output: Option<PathBuf>,
 }
 
@@ -112,6 +115,7 @@ impl Benchmark {
         let mut seen = BTreeSet::new();
         let (mut case, mut layout, mut hardware, mut rustc) = (None, None, None, None);
         let mut repeats = 5;
+        let mut fsx19 = None;
         let mut output = None;
         let mut idx = 0;
         while let Some(token) = items.get(idx) {
@@ -172,6 +176,13 @@ impl Benchmark {
                         .filter(|n| (3..=9).contains(n))
                         .ok_or_else(|| CliError::new("--repeats must be in 3..=9"))?;
                 }
+                "--fsx-19" => {
+                    fsx19 = Some(match value.as_str() {
+                        "dry-run" => fsx19::Mode::DryRun,
+                        "measure" => fsx19::Mode::Measure,
+                        _ => return Err(CliError::new("expected --fsx-19 dry-run or measure")),
+                    });
+                }
                 "--output" => output = Some(PathBuf::from(value)),
                 _ => {
                     return Err(CliError::new(format!(
@@ -183,6 +194,16 @@ impl Benchmark {
         }
         let case = case.ok_or_else(|| CliError::new("missing --case"))?;
         let layout = layout.ok_or_else(|| CliError::new("missing --layout"))?;
+        if let Some(mode) = fsx19 {
+            if case != Case::Combined || repeats != fsx19::REPEATS {
+                return Err(CliError::new(
+                    "FSX-19 requires --case combined and five repeats",
+                ));
+            }
+            if mode == fsx19::Mode::DryRun && output.is_some() {
+                return Err(CliError::new("FSX-19 dry-run writes only to stdout"));
+            }
+        }
         Ok(CliCommand::FilesystemBenchmark(Self {
             case,
             candidate: Candidate::select(case, &layout)?,
@@ -190,6 +211,7 @@ impl Benchmark {
             hardware: hardware.ok_or_else(|| CliError::new("missing --hardware"))?,
             rustc: rustc.ok_or_else(|| CliError::new("missing --rustc"))?,
             repeats,
+            fsx19,
             output,
         }))
     }
@@ -197,6 +219,16 @@ impl Benchmark {
     pub(crate) fn execute(&self) -> Result<(), Error> {
         let mut profiles = BTreeMap::new();
         let links = Links::load()?;
+        let plan = if let Some(mode) = self.fsx19 {
+            let plan = fsx19::Plan::prepare(mode, self, &links)?;
+            if mode == fsx19::Mode::DryRun {
+                io::stdout().write_all(plan.json().to_canonical_pretty()?.as_bytes())?;
+                return Ok(());
+            }
+            Some(plan)
+        } else {
+            None
+        };
         for (name, _) in PROFILES {
             let (hash, _) = links.broadband(name, PUBLISHER_BUDGET)?;
             profiles.insert(
@@ -213,10 +245,19 @@ impl Benchmark {
             let fingerprint = hash(&workload.json(self.case))?;
             Ok((workload, fingerprint))
         })?;
+        if plan.is_some() {
+            fsx19::check_fixture(&fingerprint)?;
+        }
         let mut proxies = disk::Proxies::default();
         let (results, failures) = match self.candidate {
-            Candidate::File(profile) => files::run(&workload, profile, self.repeats, &mut proxies)
-                .map(|json| (json, Vec::<String>::new())),
+            Candidate::File(profile) => files::run(
+                &workload,
+                profile,
+                self.repeats,
+                &mut proxies,
+                plan.as_ref(),
+            )
+            .map(|json| (json, Vec::<String>::new())),
             Candidate::Directory(layout) => directories::benchmark::run(
                 &workload,
                 self.case,
@@ -238,6 +279,9 @@ impl Benchmark {
         })?;
         drop(workload);
         let proxies = proxies.run(self.repeats)?;
+        if let Some(plan) = &plan {
+            plan.check_revision()?;
+        }
         let resources = if cfg!(any(target_os = "linux", target_os = "macos")) {
             "getrusage: process user + system us; peak RSS includes setup and prior operations, not isolated allocations"
         } else {
@@ -272,6 +316,8 @@ impl Benchmark {
             ("process_peak_rss_bytes", Json::opt_uint(measure::peak_rss_bytes()?)),
             ("cache", Json::string(if memory_only {
                 "resident inputs and objects; no disk or network"
+            } else if plan.is_some() {
+                "application-cold readers over resident objects; disk_proxies buffered; only results.fsx19 probes with physical read evidence can be storage-cold"
             } else {
                 "fresh readers, resident objects; buffered I/O after write and sync_all; cold disk unsupported"
             })),
