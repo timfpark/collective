@@ -1,7 +1,9 @@
 # Can larger archives keep small reads cheap?
 
 FSX-18 compares five public layouts, then changes only the way the reader
-fetches pages. It does not select a durable format or change the preview.
+fetches pages. The [FSX-18 verdict](../../../../scorecard/records/fsx-18/README.md)
+explains which layout met the capacity and serial metadata limits.
+It does not select a durable format or change the preview.
 The [FSX-13 record](../../../../scorecard/records/fsx-13/README.md)
 explains why testing the parts separately wasn't enough.
 

@@ -10,6 +10,34 @@ Per ADR 0008, everyday PRs must **never** commit scorecard records here. Add a
 new milestone record **only** when a rollout stage promotes, a standalone
 re-baseline lands, or an accepted ADR ratchets baselines and floors.
 
+## Experiment results by question
+
+[Generated history](../HISTORY.md) tracks [milestones](#committed-milestones),
+not every experiment. Follow the reports for measurements and the
+architecture decision records (ADRs) for the choices they informed.
+
+| Question | Evidence and limits | Decision or next step |
+| --- | --- | --- |
+| Which file layouts make reads or edits cheaper? | [FSX-13](./fsx-13/README.md) found that smaller chunks and more inline data sped up specific reads. Splitting by content with Gear cut traffic for a repeated insertion. | The trial rejected the [combined layout](./fsx-13/README.md#integration-not-another-factor) for exceeding both serial metadata request limits. |
+| Can large archives keep small reads cheap? | In [FSX-18](./fsx-18/README.md) only adaptive directories with adaptive file manifests met capacity and both serial metadata limits. Whole-file throughput still fell. | [Layout adoption (#218)](https://github.com/timfpark/collective/issues/218) needs a user trial and tests on small machines and cold storage. |
+| Does compression help a private folder? | In [DPC-5](../../crates/collective-sim-cli/docs/external/dpc-experiment.md#full-and-build-host-evidence-for-dpc-6) compression reduced storage and cold-read traffic for small groups. The shared process exceeded its memory limit. Isolated reruns passed locally. | [ADR 0040](../../docs/adrs/0040-provisional-algorithm-selection.md) sets testing priorities only. [Starting qualification (#639)](https://github.com/timfpark/collective/issues/639) requires a separate human decision. |
+| Which local store should keep saved editions? | The [macOS/APFS trial](#adr-0030-provisional-macosapfs-storage-trial) compared synthetic crash recovery and warm performance. [ADR 0030](../../docs/adrs/0030-provisional-macos-storage-trial-and-no-winner-stop.md) recorded no winner. | [ADR 0031](../../docs/adrs/0031-select-sqlite-wal-for-local-storage.md) chose SQLite WAL for fast saves, space reclamation and simple recovery, accepting more writes for large objects. |
+| Can readers open a page after the publisher leaves? | [Bounded peer exchange](#adr-0020-first-verified-page-after-publisher-loss) helped more readers verify a page through an existing contact. It did not improve first contact or establish a speedup. | Simulation only. [ADR 0020](../../docs/adrs/0020-joining-bootstrap-and-network-membership.md#rollout-and-reasons-to-reconsider) requires real network tests and independent review. |
+| How should hosts split data into shards? | [Partition trials](#adr-0015-shard-experiments) compared cuts and indexes. Edits and repairs missed deadlines. | [ADR 0015](../../docs/adrs/0015-shard-partitioning-and-edition-indexes.md#holdout-verdict-and-rollout) keeps subtree cuts and a flat index for experiments only. |
+| Can coded fragments replace full copies? | [Recovery trials](#adr-0017-shard-redundancy-and-recovery) sometimes saved space but missed copy targets after hosts left. | [ADR 0017](../../docs/adrs/0017-shard-redundancy-placement-and-repair.md#holdout-verdict) keeps full copies and leaves shard replication off by default. |
+
+### Add a result
+
+Add or update a question above. Link directly to the finding, even when
+it lives in the experiment instructions. Say what was measured, what it
+shows and where it falls short. Link the decision or outstanding gate.
+Keep measurements in the report.
+
+For related results, link both ways: **Follow-up:** in the earlier report
+and **Earlier result:** in the later one. Say which finding the follow-up
+**extends**, **confirms** or **replaces**, and why. A later date alone
+does not invalidate a result.
+
 ## Committed milestones
 
 All committed milestone records are rendered chronologically into
@@ -134,7 +162,14 @@ for distributions, paired differences and event totals. `experiment` pins
 the inputs and SHA-256 of each temporary pair report. `default_scorecard`
 records the independent ordinary-suite check without changing its edit unit.
 
+**Follow-up:** The [recovery trials](#adr-0017-shard-redundancy-and-recovery)
+extend this work by varying how hosts protect the same reference shards.
+
 ### ADR 0017: shard redundancy and recovery
+
+**Earlier result:** This comparison extends the [partition trials](#adr-0015-shard-experiments).
+It holds their reference cuts and flat index fixed to compare full copies
+with coded fragments.
 
 The [Full ADR](./adr-0017/full.json) and [Holdout](./adr-0017/holdout.json)
 snapshots support [ADR 0017](../../docs/adrs/0017-shard-redundancy-placement-and-repair.md).

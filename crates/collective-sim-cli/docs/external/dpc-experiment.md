@@ -11,13 +11,22 @@ and negative tests cannot supply it.
 
 ## Full and build-host evidence for DPC-6
 
-**All 21 isolated local runs passed the resource gate.** The largest
-peak was **522,485,760 B (498.28 MiB)** for `orion_ctx-mlkem768-1000-none`,
-below 768 MiB. This local result does not replace the original Full
-comparison or change [ADR 0040's no-go for durable use](../../../../docs/adrs/0040-provisional-algorithm-selection.md).
-No protected run or independent review took place.
+[ADR 0040](../../../../docs/adrs/0040-provisional-algorithm-selection.md)
+prioritizes adaptive Brotli compression, CTX encryption and HPKE with
+ML-KEM-768 for key delivery. These are **testing priorities, not approval
+for durable use**. [Starting qualification (#639)](https://github.com/timfpark/collective/issues/639)
+requires a new, human-approved ADR based on fresh evidence. No protected
+run or independent review took place.
 
 ### Isolated local measurements
+
+**All 21 isolated local runs passed the resource gate.** The largest
+peak was **522,485,760 B (498.28 MiB)** for `orion_ctx-mlkem768-1000-none`,
+below 768 MiB.
+
+**Earlier result:** The [original shared process](#original-full-and-shared-process-measurements)
+exceeded the memory limit. Isolating each configuration extends the
+resource check without replacing that result or the Full comparison.
 
 Peak resident set size (RSS) in bytes, one release process per cell,
 including temporary I/O. Apple M5 Max, 18 cores, 128 GiB, macOS 26.7.5
@@ -58,6 +67,9 @@ process peaked at **958,529,536 B (914.125 MiB)** against 768 MiB.
 `resource_gate_passed = false`. The first over-limit sample was during
 temporary I/O. The high-water mark includes all preceding arms, so it
 cannot identify an individual codec's allocation.
+
+**Follow-up:** The [isolated rerun](#isolated-local-measurements) extends
+the memory check to one process per configuration. Each passed on its own.
 
 Full at `8a370b0fa5e725aa11b19cb505623b85631301ab`, release, 20 workers.
 All 840 arm/network/seed results matched replay and the local archive

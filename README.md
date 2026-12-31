@@ -178,7 +178,7 @@ space and serves nothing.
   (`scenarios/profiles/`).
 - [`scorecard/`](./scorecard/README.md) — eight-dimension scorecard thresholds,
   locked canonical JSON baselines (`scorecard/baselines/`), and permanent ADR
-  comparison records (`scorecard/records/`).
+  comparison records. [Find experiment results by question](./scorecard/records/README.md#experiment-results-by-question).
 - [`docs/adrs/`](./docs/adrs/README.md) — accepted architecture decision
   records and cross-crate documentation.
 - [`tools/`](./tools/check) — repository verification entrypoint

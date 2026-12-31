@@ -6,9 +6,16 @@ a durable format decision or a change to the preview.
 
 **Three individual file choices qualify for further experiments. The
 combined tree does not.** Keep the flat control and whole-DAG replication.
-No new directory or file index met the small-input limits. The
-[human decision](https://github.com/timfpark/collective/issues/218) stays
-blocked: it still needs a suitable composition, [the human trial](https://github.com/timfpark/collective/issues/209)
+No new directory or file index met the small-input limits in this trial.
+
+**Follow-up:** [FSX-18](../fsx-18/README.md) confirms that the original
+ordered directories with indexed files still exceed both serial metadata
+request limits. It extends the comparison to a different layout: only
+adaptive directories with adaptive file manifests met both limits and
+the capacity requirement.
+
+[Adoption (#218)](https://github.com/timfpark/collective/issues/218)
+remains a separate human decision. It still needs [the user trial](https://github.com/timfpark/collective/issues/209)
 and representative small-machine and cold-storage measurements.
 
 ## Verdicts
