@@ -49,6 +49,10 @@ Stdout is a human summary; use `--output <path>` for a
 [JSON scorecard](./reports.md). For permanent snapshots and the Markdown
 ledger, see [`record` and `history`](./milestones.md).
 
+To inspect a measure before it has a floor, use the separate
+[`product-evidence` commands](./reports.md#opt-in-product-evidence).
+Only a synthetic example is registered. It does not run a scorecard suite.
+
 ## Supplemental runs
 
 These commands produce separate reports, never inputs to `compare`:

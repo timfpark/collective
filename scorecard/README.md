@@ -34,8 +34,9 @@ Stage 2 ("Edits & departures") is active (`active_stage = 2`):
   and `edit_cost` across separate `direct` and `tor` link profiles on PR Smoke
   plus additional separate `dual` coverage on Full ADR and Holdout.
 - **Inactive dimensions (5–8):** `fairness`, `attack_survival`, `privacy`, and
-  `ease_of_use` stay explicitly marked `status: "not_yet_active"` until their
-  rollout stages land.
+  `ease_of_use` stay explicitly marked `status: "not_yet_active"` in v1.
+  [ADR 0034](../docs/adrs/0034-qualifying-scorecard-dimensions.md) requires
+  separate review before enforcing any new measure.
 - **Pre-sharding Edit Cost unit:** `shards_changed_per_edit_p50` and
   `shards_changed_per_edit_p95` use `unit: "objects_pre_sharding"` in both
   baselines and `thresholds.json`. Switching to shard IDs requires a
@@ -46,6 +47,10 @@ Stage 2 ("Edits & departures") is active (`active_stage = 2`):
   the 120 s budget and compares Dimensions 1–4 against
   [`baselines/smoke.json`](./baselines/smoke.json) and
   [`thresholds.json`](./thresholds.json).
+
+Try the [opt-in product evidence example](../crates/collective-sim-cli/docs/external/reports.md#opt-in-product-evidence)
+to see uncertainty and series changes without a performance floor.
+The synthetic reports are not baselines, milestones or Stage 2 inputs.
 
 ## Running suites and comparisons locally
 

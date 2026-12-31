@@ -13,6 +13,7 @@
 //! - `report_validators`: per-dimension consistency validators for Durability,
 //!   Hosting Cost, traffic subfields, and Edit Cost reports.
 //! - `json_helpers`: shared strict JSON extraction and numeric/array helpers.
+//! - `product`: separate, opt-in ADR 0034 evidence, never an active scorecard.
 //! - `stats`: paired per-seed delta summaries, exact Wilcoxon signed-rank and
 //!   diagnostic sign tests, and deterministic ChaCha20 95% bootstrap CIs.
 //! - `engine`: `compare_scorecards`, scenario/profile coverage enforcement,
@@ -23,6 +24,7 @@
 mod engine;
 mod exact;
 mod json_helpers;
+pub(crate) mod product;
 mod render;
 mod report_parser;
 mod report_validators;
