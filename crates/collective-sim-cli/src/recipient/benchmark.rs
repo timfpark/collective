@@ -11,8 +11,8 @@ use crate::filesystem::corpus::benchmark::measure;
 
 const REPEATS: usize = 9;
 const RSS_LIMIT: u64 = 256 << 20;
-const CPU_LIMIT_US: u64 = 1_000_000;
-const WALL_LIMIT_NS: u64 = 2_000_000_000;
+pub(crate) const CPU_LIMIT_US: u64 = 1_000_000;
+pub(crate) const WALL_LIMIT_NS: u64 = 2_000_000_000;
 
 pub(super) fn environment() -> Result<Json> {
     let peak = measure::peak_rss_bytes()?.ok_or("unsupported process counters")?;

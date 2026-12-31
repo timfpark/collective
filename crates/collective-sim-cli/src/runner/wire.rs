@@ -48,7 +48,7 @@ impl WireScope {
     }
 }
 
-pub(super) async fn during<F: Future>(origin: Origin, future: F) -> F::Output {
+pub(crate) async fn during<F: Future>(origin: Origin, future: F) -> F::Output {
     WireScope {
         origin: Some(origin),
         counter: None,

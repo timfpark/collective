@@ -19,7 +19,7 @@ use super::{BOUNDS, DRAFT, Json, Result, count, object};
 
 const INFO: &[u8] = b"Collective DPC-4 synthetic access grant";
 
-pub(super) fn encode(target: &Cid, mut slots: Vec<AccessSlot>) -> Result<EncodedObject> {
+pub(crate) fn encode(target: &Cid, mut slots: Vec<AccessSlot>) -> Result<EncodedObject> {
     slots.sort_unstable();
     let envelope = AccessEnvelope::new(target.clone(), slots, Vec::new(), None)?;
     Ok(encode_access_envelope_object(
@@ -32,7 +32,7 @@ pub(super) fn encode(target: &Cid, mut slots: Vec<AccessSlot>) -> Result<Encoded
 
 /// Price the existing draft framing, including both copies of the target
 /// CID. Only the count and the length-prefixed slots vary with the audience.
-pub(super) struct Layout {
+pub(crate) struct Layout {
     fixed: usize,
     grant: usize,
     encapsulation: usize,
@@ -98,7 +98,7 @@ impl Layout {
 
 /// Return slots in sender order for an independent per-card check before
 /// sorting. The sender's correspondence is never available to a reader.
-pub(super) fn wrap<K: Kem>(
+pub(crate) fn wrap<K: Kem>(
     target: &ObjectRef,
     cards: &[K::PublicKey],
     rng: &mut ChaCha20Rng,
@@ -132,7 +132,7 @@ pub(super) fn wrap<K: Kem>(
     Ok(slots)
 }
 
-pub(super) fn unwrap_slot<K: Kem>(
+pub(crate) fn unwrap_slot<K: Kem>(
     target: &Cid,
     slot: &AccessSlot,
     key: &K::PrivateKey,
@@ -164,7 +164,7 @@ pub(super) fn unwrap_slot<K: Kem>(
 
 /// Do the same number of trials for a hit anywhere and a miss. This is a
 /// work bound, not a claim of constant time or recipient anonymity.
-pub(super) fn scan<K: Kem>(
+pub(crate) fn scan<K: Kem>(
     cid: &Cid,
     raw: &[u8],
     key: &K::PrivateKey,

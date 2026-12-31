@@ -60,7 +60,7 @@ impl Slot {
     }
 }
 
-fn read(path: &Path, limit: u64) -> Result<String, Error> {
+pub(in crate::filesystem::corpus) fn read(path: &Path, limit: u64) -> Result<String, Error> {
     let mut bytes = String::new();
     File::open(path)
         .and_then(|f| f.take(limit + 1).read_to_string(&mut bytes))
@@ -71,7 +71,7 @@ fn read(path: &Path, limit: u64) -> Result<String, Error> {
     Ok(bytes)
 }
 
-fn publish(path: &Path, bytes: &str) -> Result<(), Error> {
+pub(in crate::filesystem::corpus) fn publish(path: &Path, bytes: &str) -> Result<(), Error> {
     let mut temp = Builder::new()
         .prefix(".fsx18-")
         .suffix(".partial")
@@ -82,7 +82,11 @@ fn publish(path: &Path, bytes: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn require(path: &Path, expected: &str, create: bool) -> Result<(), Error> {
+pub(in crate::filesystem::corpus) fn require(
+    path: &Path,
+    expected: &str,
+    create: bool,
+) -> Result<(), Error> {
     if create && !path.try_exists()? {
         publish(path, expected)
     } else if read(path, MAX_RECORD_BYTES)? == expected {
@@ -92,7 +96,11 @@ fn require(path: &Path, expected: &str, create: bool) -> Result<(), Error> {
     }
 }
 
-fn inventory(dir: &Path, expected: &BTreeSet<String>, create: bool) -> Result<(), Error> {
+pub(in crate::filesystem::corpus) fn inventory(
+    dir: &Path,
+    expected: &BTreeSet<String>,
+    create: bool,
+) -> Result<(), Error> {
     if create {
         fs::create_dir_all(dir)?;
     }
@@ -110,7 +118,7 @@ fn inventory(dir: &Path, expected: &BTreeSet<String>, create: bool) -> Result<()
     Ok(())
 }
 
-fn encode(key: Json, report: Json) -> Result<String, Error> {
+pub(in crate::filesystem::corpus) fn encode(key: Json, report: Json) -> Result<String, Error> {
     let payload = object([("key", key), ("report", report)]);
     let encoded = object([
         ("sha256", Json::string(hash(&payload)?)),
@@ -123,7 +131,11 @@ fn encode(key: Json, report: Json) -> Result<String, Error> {
     Ok(encoded)
 }
 
-fn decode<'a>(bytes: &str, saved: &'a Json, key: &Json) -> Result<&'a Json, Error> {
+pub(in crate::filesystem::corpus) fn decode<'a>(
+    bytes: &str,
+    saved: &'a Json,
+    key: &Json,
+) -> Result<&'a Json, Error> {
     let payload = field(saved, "payload")?;
     if field(payload, "key")? != key
         || text(saved, "sha256")? != hash(payload)?

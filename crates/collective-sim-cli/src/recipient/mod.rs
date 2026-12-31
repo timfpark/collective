@@ -2,8 +2,8 @@
 //! are comparison subjects, not eligible formats or production choices.
 
 mod audit;
-mod benchmark;
-mod envelope;
+pub(crate) mod benchmark;
+pub(crate) mod envelope;
 mod folder;
 mod network;
 #[cfg(test)]
@@ -35,7 +35,7 @@ type Result<T> = std::result::Result<T, Error>;
 type Archive = BTreeMap<Cid, Arc<[u8]>>;
 const BOUNDS: ObjectBounds = ObjectBounds::DRAFT_DEFAULT;
 const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
-const AUDIENCES: [usize; 3] = [1, 5, 1_000];
+pub(crate) const AUDIENCES: [usize; 3] = [1, 5, 1_000];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -63,7 +63,7 @@ fn fingerprint(objects: &[EncodedObject]) -> String {
     sha256_hex(&ids)
 }
 
-fn credential<K: Kem>(key: &K::PrivateKey) -> Zeroizing<Vec<u8>> {
+pub(crate) fn credential<K: Kem>(key: &K::PrivateKey) -> Zeroizing<Vec<u8>> {
     let mut bytes = Zeroizing::new(vec![0; K::PrivateKey::size()]);
     key.write_exact(&mut bytes);
     bytes

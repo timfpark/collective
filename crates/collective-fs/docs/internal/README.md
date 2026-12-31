@@ -33,7 +33,8 @@
 - The [directory codec](../../src/draft/directory.rs) shares name and
   alias checks between construction and decoding. Only the writer sorts.
   Keep entries immutable after validation so a lookup cannot hide a bad
-  entry later in the list.
+  entry later in the list. `DIRECTORY_V1` shares that same field decoder
+  with the simulator's experimental authenticated reader.
 - The simulation-only [catalog](../../src/draft/catalog.rs) shares the
   flat entry rules. Keep the [ordered page codec](../../src/draft/catalog/page.rs)
   and its [vectors](../../tests/draft_ordered_directory_v0_vectors.rs)

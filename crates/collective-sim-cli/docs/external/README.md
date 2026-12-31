@@ -78,6 +78,10 @@ These commands produce separate reports, never inputs to `compare`:
   pairs experiment-only CTX and AEGIS-256 with public v1 for synthetic
   imports, reads and edits. Use `--local` for processor and memory costs
   instead of simulated traffic. Neither crate has passed the audit gate.
+- [`dpc-experiment`](./dpc-experiment.md) combines compression, CTX and
+  recipient envelopes on the personal web. Enable `dpc-trial` for resumable
+  paired runs through repair and offline recovery or a separate local
+  benchmark. No private profile qualifies for durable use.
 - [`bootstrap-experiment`](./bootstrap-experiment.md) compares how often
   readers verify a page after publisher loss. Its separate
   [acceptance gate](./bootstrap-experiment.md#freeze-and-check-the-candidate)

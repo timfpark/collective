@@ -45,6 +45,8 @@ use self::lifecycle::{
     EditScheduleContext, schedule_departures, schedule_edition_retirements, schedule_edits,
     schedule_sleep_outages,
 };
+#[cfg(feature = "dpc-trial")]
+pub(crate) use self::wire::during;
 pub(crate) use self::wire::{AttemptScopedTransport, WithWireCounter};
 use self::workload::{
     CompletedReadEvent, OpeningSpeedAccumulator, ReaderScheduleContext, drain_completed_reads,

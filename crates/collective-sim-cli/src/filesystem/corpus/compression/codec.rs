@@ -23,7 +23,7 @@ use crate::filesystem::DRAFT;
 // needs three octets; inline needs two and one representation octet.
 pub(super) const MAX_ENTITY: usize = MAX_DATA_BYTES + 25;
 pub(super) const LEAF_HEADER: usize = 2 + PayloadCodecHeader::WIRE_LEN;
-pub(super) const SIZE: usize = 4;
+pub(in crate::filesystem::corpus) const SIZE: usize = 4;
 pub(super) const MAX_FRAME: usize = 2 * MIB;
 pub(in crate::filesystem::corpus) const BOUNDS: ObjectBounds = ObjectBounds {
     max_raw_object_bytes: LEAF_HEADER + MAX_ENTITY,
@@ -53,7 +53,7 @@ pub(in crate::filesystem::corpus) enum Leaf<'a> {
 }
 
 impl<'a> Leaf<'a> {
-    pub(super) fn bytes(self) -> &'a [u8] {
+    pub(in crate::filesystem::corpus) fn bytes(self) -> &'a [u8] {
         match self {
             Self::Inline(bytes) | Self::Data(bytes) => bytes,
         }
@@ -73,7 +73,7 @@ impl<'a> Leaf<'a> {
     }
 }
 
-pub(super) struct Encoded {
+pub(in crate::filesystem::corpus) struct Encoded {
     pub raw: Vec<u8>,
     pub decision: &'static str,
     pub attempted_bytes: Option<usize>,
@@ -111,7 +111,7 @@ impl Codec {
         }
     }
 
-    pub(super) fn settings(self) -> &'static str {
+    pub(in crate::filesystem::corpus) fn settings(self) -> &'static str {
         match self {
             Self::None => "identity",
             Self::Zstd => "ruzstd 0.9.1 Fastest, single frame, checksum",
@@ -219,7 +219,27 @@ impl Codec {
         Ok(out)
     }
 
-    pub(super) fn encode(self, leaf: Leaf<'_>) -> Result<Encoded, Error> {
+    pub(in crate::filesystem::corpus) fn encode(self, leaf: Leaf<'_>) -> Result<Encoded, Error> {
+        let (payload, decision, attempted_bytes) = self.prepare(leaf, 0)?;
+        Ok(Encoded {
+            raw: Self::frame(payload)?,
+            decision,
+            attempted_bytes,
+        })
+    }
+
+    pub(in crate::filesystem::corpus) fn frame(payload: Vec<u8>) -> Result<Vec<u8>, Error> {
+        let envelope = ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, vec![], payload)?;
+        Ok(encode_envelope_with_policy(&envelope, &BOUNDS, DRAFT)?)
+    }
+
+    /// Return the selected header and body before optional encryption.
+    /// Both sides of the savings test include any nonce and tag.
+    pub(in crate::filesystem::corpus) fn prepare(
+        self,
+        leaf: Leaf<'_>,
+        overhead: usize,
+    ) -> Result<(Vec<u8>, &'static str, Option<usize>), Error> {
         let entity = leaf.serialize()?;
         let bytes = leaf.bytes();
         let mut attempted_bytes = None;
@@ -233,8 +253,8 @@ impl Codec {
             "dense"
         } else {
             let frame = self.compress(&entity)?;
-            let plain = LEAF_HEADER + entity.len();
-            let trial = LEAF_HEADER + SIZE + frame.len();
+            let plain = overhead + LEAF_HEADER + entity.len();
+            let trial = overhead + LEAF_HEADER + SIZE + frame.len();
             attempted_bytes = Some(trial);
             if trial + MIN_BYTES.max((plain * MIN_PERCENT).div_ceil(100)) <= plain {
                 selected = self;
@@ -250,13 +270,7 @@ impl Codec {
             payload.extend_from_slice(&Self::None.header().to_bytes());
             payload.extend(entity);
         }
-        let envelope = ObjectEnvelope::new(EnvelopeVersion::DRAFT_V1, vec![], payload)?;
-        let raw = encode_envelope_with_policy(&envelope, &BOUNDS, DRAFT)?;
-        Ok(Encoded {
-            raw,
-            decision,
-            attempted_bytes,
-        })
+        Ok((payload, decision, attempted_bytes))
     }
 
     pub(in crate::filesystem::corpus) fn write(
@@ -270,7 +284,7 @@ impl Codec {
         Ok(ObjectRef::public(cid))
     }
 
-    pub(super) fn decode<T: RequiredRefs>(
+    pub(in crate::filesystem::corpus) fn decode<T: RequiredRefs>(
         self,
         reference: &ObjectRef,
         raw: &[u8],
@@ -286,9 +300,22 @@ impl Codec {
             return Err(malformed("outside the selected compression policy").into());
         }
         header.check_object_ref(reference)?;
+        self.decode_verified(cid, &envelope, header, payload, decoder)
+    }
+
+    pub(in crate::filesystem::corpus) fn decode_verified<T: RequiredRefs>(
+        self,
+        cid: &Cid,
+        envelope: &ObjectEnvelope,
+        header: PayloadCodecHeader,
+        payload: &[u8],
+        decoder: &Decoder<T>,
+    ) -> Result<T, EntityError> {
         let expanded;
         let entity = if header.is_compressed() {
-            if !envelope.links().is_empty() {
+            if !envelope.links().is_empty()
+                || (decoder.schema != FILE_V1.schema && decoder.schema != DATA_V1.schema)
+            {
                 return Err(malformed("compressed metadata").into());
             }
             let (size, frame) = payload
@@ -305,8 +332,12 @@ impl Codec {
         };
         let fields = decoder.schema.fields(cid, entity)?;
         let (value, tail) = (decoder.decode_fields)(fields)?;
-        if !tail.is_empty() || value.required_refs().any(ObjectRef::is_keyed) {
-            return Err(malformed("invalid trial entity or keyed reference").into());
+        if !tail.is_empty()
+            || value
+                .required_refs()
+                .any(|r| r.is_keyed() != header.is_encrypted())
+        {
+            return Err(malformed("invalid trial entity or child protection").into());
         }
         envelope.verify_required_refs(value.required_refs())?;
         Ok(value)

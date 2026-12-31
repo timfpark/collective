@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [features]
 compression-trial = ["dep:brotli", "dep:flacenc", "dep:jpeg-encoder", "dep:lz4_flex", "dep:ruzstd"]
+dpc-trial = ["compression-trial", "recipient-trial"]
 recipient-trial = ["dep:chacha20", "dep:hpke"]
 
 [dependencies]

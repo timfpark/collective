@@ -318,6 +318,8 @@ pub(crate) struct Batch {
     pub not_found: usize,
     pub not_found_wire: Wire,
     pub details: Json,
+    #[cfg(feature = "dpc-trial")]
+    pub category_tx: Json,
 }
 
 impl Probe {
@@ -376,6 +378,8 @@ impl Probe {
                 .copied()
                 .unwrap_or_default()
                 .all,
+            #[cfg(feature = "dpc-trial")]
+            category_tx: categories(&summary.categories, |cost| Json::uint(cost.all.tx_bytes)),
             details: object([
                 ("attempts", Attempt::counts(attempts)),
                 ("total", summary.total.json()),

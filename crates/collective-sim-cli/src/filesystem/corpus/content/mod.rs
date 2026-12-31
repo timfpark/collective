@@ -1,7 +1,7 @@
 //! DPC-3b: measured, experiment-only private arms. The DPC-3 implementation
 //! screen still excludes both crates from durable use.
 
-mod codec;
+pub(super) mod codec;
 mod delta;
 mod fixture;
 mod network;

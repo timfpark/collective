@@ -68,6 +68,9 @@ CPU, memory and temporary I/O costs that virtual time cannot measure.
 The [content encryption trial](./docs/external/content-encryption-experiment.md)
 measures experiment-only CTX and AEGIS-256 against uncompressed public v1.
 Neither private implementation has qualified for durable use.
+The [combined trial](./docs/external/dpc-experiment.md) measures the
+personal web with compression, CTX and offline grants through publisher
+loss, repair and recovery.
 
 - [CLI commands, inputs, reports, and exit codes](./docs/external/README.md)
 - [Module map and implementation invariants](./docs/internal/README.md)
