@@ -1,4 +1,4 @@
-# Stored-format test vectors
+# Format test vectors
 
 This directory holds language-neutral **test vectors** — valid, boundary, and
 malformed inputs paired with exact expected bytes and **content identifiers
@@ -10,6 +10,7 @@ crates and independent decoders verify against these vectors
 
 | Suite | Specification | Coverage |
 | --- | --- | --- |
+| [`public-object-read-v1/`](./public-object-read-v1/README.md) | [`public-object-read-v1.md`](../formats/public-object-read-v1.md) | Peer request framing, exact replies from the frozen object suite, profile isolation and fault attribution |
 | [`public-object-v1/`](./public-object-v1/README.md) | [`public-object-v1.md`](../formats/public-object-v1.md) | Frozen public bytes, blind relay, mixed schemas, limits, retired identifiers and ordered failures |
 | [`public-history-v1/`](./public-history-v1/README.md) | [`public-history-v1.md`](../formats/public-history-v1.md) | Frozen public commits and archive pages, shared directory bytes, history gaps, bounds, wrong roles and namespaces |
 | [`draft-object-v0/`](./draft-object-v0/README.md) | [`draft-object-v0.md`](../formats/draft-object-v0.md) | CIDs, envelopes, codecs, tagged references, opaque test payloads and retired serialization rejection |

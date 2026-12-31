@@ -1,4 +1,4 @@
-# Published stored-format specifications
+# Published format specifications
 
 This directory holds published, byte-level format specifications and canonical
 identifier registries for Collective's immutable editions. Specifications here
@@ -6,6 +6,13 @@ are the sole source of truth for stored bytes and must not rely on Rust type
 definitions or serialization library defaults
 ([ADR 0004](../../docs/adrs/0004-implementation-language-and-stored-formats.md),
 [ADR 0009](../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)).
+
+## Peer protocol
+
+[Public object read v1](./public-object-read-v1.md) assigns peer wire
+version `0x01` to `v1.object.get` only. Its [registry](./public-object-read-v1.md#operation-and-peer-wire-registry)
+is separate from every stored-format registry below. The preview still
+uses draft `0x81`.
 
 ## Specifications
 

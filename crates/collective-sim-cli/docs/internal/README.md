@@ -208,7 +208,9 @@ Keep the disposable key stream separate from file bytes and link seeds.
 Count keyed references before deduplicating visible links. The driver
 recovers keys from authenticated indexes and scans the host-visible bytes.
 Only bare CIDs and raw objects reach the [provider and helper](../../src/filesystem/corpus/content/network.rs).
-Both use checked maps, not the draft-only object store. Pair
+Both use checked maps, not the draft-only object store. Select the arm's
+wire profile once for the client, provider and `ReadLog`: public `0x01`
+or draft `0x81`, never by inspecting incoming bytes. Pair
 [deltas](../../src/filesystem/corpus/content/delta.rs) by operation and
 network seed or by resident [measurement](../../src/filesystem/corpus/benchmark/measure.rs).
 See the [rejection tests](../../src/filesystem/corpus/content/tests.rs)

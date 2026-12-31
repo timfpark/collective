@@ -8,7 +8,27 @@ version or invalid envelope after verification does not.
 
 Register [`Host::peer_handler`](../../src/host/mod.rs) for inbound calls.
 `HostPeerHandler` never lets a peer write, pin, delete, or flush local data.
-The [draft wire codec](../../src/wire.rs) classifies data (`is_payload_operation`)
+
+## Exact public object reads
+
+Select `FormatPolicy::DurableOnly` on `HostConfig` or `PeerClient` before
+reading [public object v1](../../../../spec/formats/public-object-v1.md).
+Use a verified public-direct session as the transport and a store set to
+the same profile. `Host::fetch_object_bytes` checks locally first and can
+cache the verified reply without understanding the application.
+
+Serving requires [`Host::with_public_object_share`](../../src/collection/wire/share.rs).
+Supply the host's public-direct session acceptor, limits and a live
+permission for each confirmed `ShareResource::Object`. No listener starts.
+Without this separate grant even a verified connection cannot read.
+This path needs no collection ID and supports only
+[`v1.object.get` with wire version `0x01`](../../../../spec/formats/public-object-read-v1.md).
+It never negotiates or falls back to the preview.
+
+## Draft operations
+
+The default `AllowDraft` selects `0x81` only. The
+[wire codec](../../src/wire.rs) classifies data (`is_payload_operation`)
 and control (`is_control_operation`) operations across the whole-DAG, living
 collection and shard protocols:
 

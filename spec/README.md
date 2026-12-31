@@ -1,8 +1,8 @@
 # Format specifications and test vectors
 
 This directory holds language-neutral specifications and fixtures for
-Collective's stored formats — the exact byte encodings stored inside immutable
-editions. Keeping these artifacts outside `crates/` keeps stored editions
+Collective's stored formats and the separate peer protocol for retrieving
+objects. Keeping these artifacts outside `crates/` keeps stored editions
 independent of Rust so independent implementations in any language can verify
 and produce identical bytes
 ([ADR 0004](../docs/adrs/0004-implementation-language-and-stored-formats.md),
@@ -33,6 +33,14 @@ It checks the frozen mappings, verifies the original bytes before parsing,
 reconstructs the objects from their fields and checks history walks and
 the first failure of each negative example. No package install, Rust build
 or network access is needed. [The full check](../tools/check) runs both suites.
+
+## Check public object reads
+
+[Public object read v1](./formats/public-object-read-v1.md) selects one
+bounded read by bare CID. The peer version is not part of the citation.
+`./tools/check-spec-conformance` also checks the [request and reply vectors](./vectors/public-object-read-v1/README.md).
+Run `cargo test --locked -p collective-host --test host_orchestration public_object_read`
+to exercise them through the host and in-memory transport.
 
 ## Status
 

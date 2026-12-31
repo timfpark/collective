@@ -100,6 +100,27 @@ async fn sequential_requests_preserve_binary_frames_without_trusting_headers() {
 }
 
 #[tokio::test]
+async fn public_object_get_uses_the_same_route_without_reframing_the_payload() {
+    let request = include_bytes!("../../../spec/vectors/public-object-read-v1/valid/leaf.bin");
+    let raw = include_bytes!("../../../spec/vectors/public-object-v1/valid/leaf.bin");
+    let op = OperationId::from_static("v1.object.get");
+    let body = wire::encode_request_body(&op, request).unwrap();
+    assert_eq!(body, [b"\x0dv1.object.get".as_slice(), request].concat());
+    for (reply, expected) in [
+        (Reply::Echo, request.as_slice()),
+        (Reply::Fixed(Ok(Bytes::from_static(raw))), raw.as_slice()),
+    ] {
+        let endpoint = Endpoint::new(reply);
+        let (mut client, stream) = pair(512);
+        client.write_all(&post(&body, CLOSE)).await.unwrap();
+        endpoint.serve(stream).await.unwrap();
+        assert_reply(&read_closed(client).await, 200, expected, "close");
+        assert_eq!(endpoint.calls.lock().unwrap()[0].0, op);
+        endpoint.assert_idle();
+    }
+}
+
+#[tokio::test]
 async fn maximum_payload_crosses_small_buffers_without_authenticating_http_claims() {
     let endpoint = Endpoint::new(Reply::Echo);
     let (mut client, stream) = pair(127);

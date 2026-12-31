@@ -38,5 +38,5 @@ pub use codec::{
     OP_GET_POLICY_CHAIN, OP_GET_SIGNED_HEAD, POLICIES_PER_PAGE, is_collection_control_operation,
 };
 pub use scope::CollectionScope;
-pub(crate) use scope::{CollectionAccess, CollectionService};
+pub(crate) use scope::{CollectionAccess, InboundScope};
 pub use share::{ShareLimits, ShareRequest, ShareResource};

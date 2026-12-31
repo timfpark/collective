@@ -10,6 +10,8 @@ transport. `start` runs configured background work; `shutdown` cancels it.
 Host authoring and batch publication remain draft-only. Selecting
 `DurableOnly` for verification does not enable durable writes, even for
 objects already encoded by the [format library](../../../collective-object/README.md).
+It enables [exact public reads](./peer.md#exact-public-object-reads),
+not permission to serve.
 
 - [`encode_object`](../../src/host/publish.rs) takes sorted, unique child
   CIDs and opaque payload bytes without writing. `write_object` and

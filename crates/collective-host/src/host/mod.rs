@@ -365,8 +365,9 @@ impl Host {
         &self.peer_client
     }
 
-    /// Return this host's read-only inbound [`PeerHandler`] for registration
-    /// with simulated, HTTP, or Tor transports (ADR 0006, ADR 0007).
+    /// Return this host's read-only inbound [`PeerHandler`] for registration.
+    /// A durable host rejects every call unless explicitly configured with
+    /// [`Self::with_public_object_share`] before registration.
     #[must_use]
     pub fn peer_handler(&self) -> Arc<dyn PeerHandler> {
         Arc::clone(&self.peer_handler) as Arc<dyn PeerHandler>
