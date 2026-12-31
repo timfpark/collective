@@ -3,13 +3,128 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
 
 use crate::config::LoadedScenario;
 use crate::harness::{
-    TempTestDir, TestJson, assert_compare_succeeded, direct_profile_json,
+    BIN_PATH, TempTestDir, TestJson, assert_compare_succeeded, direct_profile_json,
     discover_committed_json_files, repo_root, run_cli, sha256_hex_file, tor_profile_json,
 };
 use crate::json;
+
+// Pin the v1 readers and renderers on fixed inputs, not the scores of future host builds.
+fn assert_stage2_golden(out: &Output, json: &Path, code: i32, markdown_sha: &str, json_sha: &str) {
+    assert_eq!(out.status.code(), Some(code));
+    assert_eq!(crate::config::sha256_hex(&out.stdout), markdown_sha);
+    assert_eq!(sha256_hex_file(json), json_sha);
+}
+
+#[test]
+fn product_evidence_round_trip_keeps_advisory_regressions_out_of_stage2() {
+    let dir = TempTestDir::new("product-evidence");
+    let control = dir.path("control.json");
+    let candidate = dir.path("candidate.json");
+    let comparison = dir.path("comparison.json");
+    let run = |mode: &str, flags: &[&str]| {
+        Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args([
+                "product-evidence",
+                mode,
+                "--suite",
+                "nightly",
+                "--case",
+                "synthetic-v1",
+            ])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    let base = control.to_str().unwrap();
+    let next = candidate.to_str().unwrap();
+    assert_compare_succeeded("control", &run("collect", &["--control", "--output", base]));
+    let collected = run("collect", &["--output", next]);
+    assert_compare_succeeded("candidate", &collected);
+    let checked = run("validate", &["--candidate", next]);
+    assert_compare_succeeded("validate", &checked);
+    assert_eq!(checked.stdout, collected.stdout);
+    let report = fs::read_to_string(&candidate).unwrap();
+    let evidence = TestJson::parse_and_assert_canonical_key_order(&report);
+    assert_eq!(evidence.obj()["report_kind"].as_str(), "product_evidence");
+    assert_eq!(
+        evidence.obj()["build"].obj()["sha256"].as_str(),
+        sha256_hex_file(Path::new(BIN_PATH))
+    );
+    let compared = run(
+        "compare",
+        &[
+            "--baseline",
+            base,
+            "--candidate",
+            next,
+            "--json-out",
+            comparison.to_str().unwrap(),
+        ],
+    );
+    assert_compare_succeeded("advisory comparison", &compared);
+    let markdown = String::from_utf8(compared.stdout).unwrap();
+    assert!(markdown.contains("REGRESSED") && markdown.contains("IMPROVED"));
+    assert!(!markdown.contains("PASS") && !markdown.contains("TARGET_MET"));
+    let json =
+        TestJson::parse_and_assert_canonical_key_order(&fs::read_to_string(comparison).unwrap());
+    assert_eq!(
+        json.obj()["candidate"].obj()["report_sha256"].as_str(),
+        sha256_hex_file(&candidate)
+    );
+
+    let bad = dir.write_file(
+        "bad.json",
+        &report.replacen("\"rule_violations\": 0", "\"rule_violations\": 1", 1),
+    );
+    let rejected = run(
+        "compare",
+        &["--baseline", base, "--candidate", bad.to_str().unwrap()],
+    );
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("INVARIANT_FAIL"));
+
+    let root = repo_root();
+    let smoke = root.join("scorecard/baselines/smoke.json");
+    let thresholds = root.join("scorecard/thresholds.json");
+    let v1 = smoke.to_str().unwrap();
+    assert_eq!(run("validate", &["--candidate", v1]).status.code(), Some(1));
+    let wrong_family = run_cli(&[
+        "compare",
+        "--baseline",
+        v1,
+        "--candidate",
+        next,
+        "--thresholds",
+        thresholds.to_str().unwrap(),
+    ]);
+    assert_eq!(wrong_family.status.code(), Some(1));
+    for (suite, case) in [("pr_smoke", "./producer"), ("holdout", "synthetic-v1")] {
+        let invalid = run_cli(&[
+            "product-evidence",
+            "collect",
+            "--suite",
+            suite,
+            "--case",
+            case,
+            "--output",
+            next,
+        ]);
+        assert_eq!(invalid.status.code(), Some(2));
+    }
+    assert_eq!(
+        run("collect", &["--output", next, "--seeds", "1000"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(fs::read_to_string(candidate).unwrap(), report);
+}
 
 #[test]
 fn committed_stage2_scorecard_artifacts_are_canonical_and_pass_compare() {
@@ -158,6 +273,15 @@ fn committed_stage2_scorecard_artifacts_are_canonical_and_pass_compare() {
         assert_eq!(self_cmp_json.obj()["active_stage"].as_u64(), 2);
         assert_eq!(self_cmp_json.obj()["suite"].as_str(), suite_name);
         assert_eq!(self_cmp_json.obj()["inactive_dimensions"].arr().len(), 4);
+        if suite_name == "pr_smoke" {
+            assert_stage2_golden(
+                &self_cmp,
+                &self_cmp_json_path,
+                0,
+                "8b00c6bc0c5850852b7838767cdc6e5a73f79b48bbc03285572ef4e6a154f5d2",
+                "c2179d5d23756a5f7a9c25feb342b74005f2cb81a0c5a46eabee4dc4800969be",
+            );
+        }
     }
 
     let dir = TempTestDir::new("stage2-smoke-committed");
@@ -333,6 +457,7 @@ fn committed_stage2_compare_failure_diagnostics_preserve_markdown_table() {
             .expect("serialize tightened thresholds"),
     );
 
+    let json_out = dir.path("floor-failure.json");
     let cmp_fail = run_cli(&[
         "compare",
         "--baseline",
@@ -341,10 +466,15 @@ fn committed_stage2_compare_failure_diagnostics_preserve_markdown_table() {
         smoke_baseline_path.to_str().unwrap(),
         "--thresholds",
         tight_thresholds_path.to_str().unwrap(),
+        "--json-out",
+        json_out.to_str().unwrap(),
     ]);
-    assert!(
-        !cmp_fail.status.success(),
-        "tightened Stage 2 floor must exit non-zero"
+    assert_stage2_golden(
+        &cmp_fail,
+        &json_out,
+        1,
+        "032b63a81a1d0a812720b9c64e58180d217affabd58836e0d418bad8043206c9",
+        "a3bc73554e7df61294338ad070bc55f033e590c2b17d8fcb4e57a2382f20dd55",
     );
 
     let panic_payload = std::panic::catch_unwind(|| {
@@ -370,6 +500,34 @@ fn committed_stage2_compare_failure_diagnostics_preserve_markdown_table() {
     assert!(diagnostic.contains("FLOOR_FAIL"));
     assert!(diagnostic.contains("Overall Verdict:** `FAIL`"));
     assert!(diagnostic.contains("ttfp_p50_ms"));
+
+    // A forged all-passed summary must not hide one corrupt acceptance.
+    let corrupt = fs::read_to_string(&smoke_baseline_path).unwrap().replacen(
+        "\"per_seed\": [0, 0, 0, 0, 0]",
+        "\"per_seed\": [0, 0, 0, 1, 0]",
+        1,
+    );
+    let candidate = dir.write_file("corrupt.json", &corrupt);
+    let json_out = dir.path("invariant-failure.json");
+    let invariant = run_cli(&[
+        "compare",
+        "--baseline",
+        smoke_baseline_path.to_str().unwrap(),
+        "--candidate",
+        candidate.to_str().unwrap(),
+        "--thresholds",
+        thresholds_path.to_str().unwrap(),
+        "--json-out",
+        json_out.to_str().unwrap(),
+    ]);
+    assert!(String::from_utf8_lossy(&invariant.stderr).contains("[INVARIANT_FAIL]"));
+    assert_stage2_golden(
+        &invariant,
+        &json_out,
+        1,
+        "54abc5783f27f936ab6e7f2827a7a748c262807340934b784804458886b3255f",
+        "7b9bc9257ba26320391216b738915172ca142e290a5ad252486cd1012ab61160",
+    );
 }
 
 #[test]

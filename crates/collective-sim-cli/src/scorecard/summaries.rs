@@ -210,7 +210,7 @@ impl RatioPair {
         }
     }
 
-    pub(super) fn cmp_valid(self, other: Self) -> Ordering {
+    pub(crate) fn cmp_valid(self, other: Self) -> Ordering {
         let lhs = u128::from(self.numerator) * u128::from(other.denominator);
         let rhs = u128::from(other.numerator) * u128::from(self.denominator);
         lhs.cmp(&rhs)
