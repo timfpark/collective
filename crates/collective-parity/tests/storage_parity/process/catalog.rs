@@ -1,6 +1,8 @@
 //! The temporary supervisor directory contains a private account and two
 //! ordinary, identical trees. Only the supervisor creates or removes them.
 
+mod scaling;
+
 use std::fs;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -21,7 +23,9 @@ use collective_storage_fs::parity_harness::{
 };
 use collective_storage_fs::{FsLocalStore, Limits, RetentionSource};
 use collective_working_folder::catalog::{EDITIONS, FOLDERS};
-use collective_working_folder::{Catalog, Directory, Error, FolderKey, metadata_retention};
+use collective_working_folder::{
+    Catalog, Directory, Error, FolderKey, SaveMutations, metadata_retention,
+};
 use serde::{Deserialize, Serialize};
 
 use super::super::account::{Account, DISK, disposable};
@@ -103,6 +107,7 @@ pub(super) enum Task {
     Contend,
     Nested,
     Damaged,
+    Measure,
 }
 
 impl Task {
@@ -110,6 +115,7 @@ impl Task {
         match self {
             Self::Nested | Self::Contend => "town/pages",
             Self::Damaged => "",
+            Self::Measure => "folder-0",
             _ => "town",
         }
     }
@@ -122,18 +128,19 @@ impl Task {
         mut pipe: UnixStream,
     ) -> Result {
         let account = private_account(root)?;
-        let opened = keys.open(&account.dir);
+        let open = || keys.open(&account.dir);
         match self {
+            Self::Measure => return scaling::trial(&account, keys, pipe).await,
             Self::Contend => require(
-                opened.err() == Some(LocalStoreError::Busy) && keys.attempts() == (0, 0),
+                open().err() == Some(LocalStoreError::Busy) && keys.attempts() == (0, 0),
                 "competing registration passed account lock",
             )?,
             Self::Damaged => require(
-                opened.is_err_and(|e| e.is_corrupt_local_data()),
+                open().is_err_and(|e| e.is_corrupt_local_data()),
                 "damaged label treated as unavailable",
             )?,
             Self::Nested => {
-                let mut store = opened?.with_retention_source(Claims);
+                let mut store = open()?.with_retention_source(Claims);
                 let caller = Directory::current()?;
                 let view = Catalog::open(&account.path, &store).await?;
                 let folder = view.registry().require(&caller)?;
@@ -210,7 +217,7 @@ impl Task {
                 pipe.write_all(history.key().as_bytes())?;
             }
             Self::Before | Self::After | Self::Hold => {
-                let mut store = opened?.with_retention_source(Claims);
+                let mut store = open()?.with_retention_source(Claims);
                 let mut channel = pipe.try_clone()?;
                 let _guard = observe(move |event| {
                     if let Event::Barrier(point) = event {
@@ -340,6 +347,16 @@ async fn append(
     for cid in [&trace.shared, data] {
         store.put_object(cid, trace.raw[cid].clone()).await?;
     }
+    stage(store, &object, changes).await?;
+    require(store.checkpoint()? == before, "split save")?;
+    store.flush().await?;
+    require(
+        store.checkpoint()?.revision == before.revision + 1,
+        "save did not cross one barrier",
+    )
+}
+
+async fn stage(store: &FsLocalStore, object: &EncodedObject, changes: SaveMutations) -> Result {
     store
         .put_object(object.cid(), object.raw_bytes().into())
         .await?;
@@ -349,12 +366,7 @@ async fn append(
             .put_metadata(&put.namespace, &put.key, put.value)
             .await?;
     }
-    require(store.checkpoint()? == before, "split save")?;
-    store.flush().await?;
-    require(
-        store.checkpoint()?.revision == before.revision + 1,
-        "save did not cross one barrier",
-    )
+    Ok(())
 }
 
 #[tokio::test]

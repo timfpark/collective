@@ -16,6 +16,12 @@ component before descent. Files in the tree never configure the registry.
   can't disappear. Each commit has its own pin. Verify its parent
   against the expected base, then walk the union of data graphs using
   only verified visible links.
+- `History::propose` carries the open's optional
+  [generation identity](../../../collective-storage/src/contract.rs) in
+  memory, not in the receipt. Only preparation can reuse verified commits
+  and graphs. Reopen locations and recheck exclusions, receipts, pins,
+  bases and tips even on a match. `Catalog::open` always walks the graphs.
+  See the [read counts](../../../collective-parity/docs/external/save-preparation.md).
 - `metadata_retention` uses the same decoders under the store gate.
   Never call back into storage there. The [parity tests](../../../collective-parity/tests/storage_parity/process/catalog.rs)
   bind it to SQLite and interrupt real registrations. The

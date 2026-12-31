@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use collective_object::Cid;
 use collective_runtime::BoxFuture;
 use collective_storage::{
-    CheckpointId, LocalStore, LocalStoreError, MetadataNamespace, StorageUsage,
+    CheckpointId, LocalStore, LocalStoreError, MetadataNamespace, StorageUsage, VerifiedGeneration,
 };
 
 use super::gc::Step;
@@ -264,6 +264,18 @@ impl LocalStore for FsLocalStore {
 
     fn storage_usage<'a>(&'a self) -> Operation<'a, StorageUsage> {
         self.run(ObjectStore::storage_usage)
+    }
+
+    fn verified_generation(&self) -> Operation<'_, Option<VerifiedGeneration>> {
+        self.run(|store| {
+            store.access(|s| {
+                s.verify_rows()?;
+                if s.dirty() {
+                    return Err(LocalStoreError::Busy);
+                }
+                Ok(Some(s.generation.clone()))
+            })
+        })
     }
 
     fn flush(&self) -> Operation<'_, ()> {

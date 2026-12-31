@@ -200,10 +200,16 @@ fn missing_retained_claims_or_data_are_not_numbering_gaps() {
             history.propose([4; 16], 2, &next[1]),
             Err(Error::InvalidEditionNumber)
         ));
+        let proposed = objects(Some(last[1].cid()), "fourth");
+        let request = history.propose([5; 16], 5, &proposed[1]).unwrap();
         let damaged = async || {
             store.flush().await.unwrap();
             assert!(matches!(
                 Catalog::open(&account, &store).await,
+                Err(Error::Storage(LocalStoreError::CorruptLocalData(_)))
+            ));
+            assert!(matches!(
+                Catalog::prepare_save(&account, &store, &caller, &request).await,
                 Err(Error::Storage(LocalStoreError::CorruptLocalData(_)))
             ));
         };

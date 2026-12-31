@@ -8,6 +8,10 @@ Follow only `ObjectEnvelope::links`, never payload references such as commit
 parents. Keep mutable records in [metadata namespaces](../../src/metadata.rs)
 and report [local failures](../../src/error.rs) without inferring peer state.
 
+- [Generation checks](../../src/contract.rs): Match only clones of the
+  same in-memory identity. An adapter opting in must reauthenticate the
+  whole inventory and replace the identity on every committed change or
+  new session. Neither a checkpoint number nor matching byte totals suffice.
 - [`pending`](../../src/pending.rs): Keep the offline tip encoding independent
   of folder registration, published heads and payload schemas. The
   [host](../../../collective-host/src/commit/mod.rs) re-exports this codec.

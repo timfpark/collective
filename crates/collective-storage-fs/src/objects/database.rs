@@ -301,7 +301,10 @@ impl Database {
 
 pub(super) fn read(conn: &Connection, key: &[u8]) -> Result<Option<Arc<[u8]>>> {
     conn.query_row("SELECT v FROM kv WHERE k=?1", [key], |row| {
-        Ok(Arc::from(row.get_ref(0)?.as_blob()?))
+        let bytes = row.get_ref(0)?.as_blob()?;
+        #[cfg(feature = "parity-harness")]
+        super::cuts::report(|| super::cuts::Event::SqlRead(bytes.len()));
+        Ok(Arc::from(bytes))
     })
     .optional()
     .map_err(sql_error)

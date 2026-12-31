@@ -261,6 +261,8 @@ impl Index {
         lease: &dyn StoreProtection,
         mut root: &[u8],
     ) -> Result<Self> {
+        #[cfg(feature = "parity-harness")]
+        let mut reads = super::cuts::InventoryReads::start();
         let revision = u64::from_be_bytes(take(&mut root)?);
         let proof: [u8; PROOF_LEN] = take(&mut root)?;
         let key = control();
@@ -296,6 +298,8 @@ impl Index {
                 return Err(corrupt());
             }
             let row = read(conn, &token.0)?.ok_or_else(corrupt)?;
+            #[cfg(feature = "parity-harness")]
+            reads.record(purpose, row.len());
             let ctx = context(lease, token, sealed_at, purpose);
             let (page, _) = Page::open(lease, ctx, proof, row)?;
             index.charges = index
@@ -308,6 +312,8 @@ impl Index {
             return Err(corrupt());
         }
         index.check_count(conn)?;
+        #[cfg(feature = "parity-harness")]
+        reads.finish();
         Ok(index)
     }
 
@@ -324,10 +330,16 @@ impl Index {
     /// Check all bindings for inventory-wide decisions, without opening
     /// unchanged plaintext again. The owner checks the root separately.
     pub(super) fn verify_rows(&self, conn: &Connection, lease: &dyn StoreProtection) -> Result<()> {
+        #[cfg(feature = "parity-harness")]
+        let mut reads = super::cuts::InventoryReads::start();
         for (&token, page) in &self.pages {
             let sealed = read(conn, &token.0)?.ok_or_else(corrupt)?;
+            #[cfg(feature = "parity-harness")]
+            reads.record(page.key.purpose(), sealed.len());
             page.verify(lease, token, sealed)?;
         }
+        #[cfg(feature = "parity-harness")]
+        reads.finish();
         Ok(())
     }
 

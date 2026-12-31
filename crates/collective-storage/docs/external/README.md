@@ -9,6 +9,9 @@ module links to Rust `//!` and `///` comments for exact contracts and errors.
   bytes by bare content identifier (`Cid`). Object, metadata, and pin changes
   are visible before `flush` makes them crash-durable.
   Check individual entries with `is_object_durable` or `is_metadata_durable`.
+  Under the owner's write gate, `verified_generation` requires a clean
+  batch. Only matching `Some` results allow reuse of a prior check in the
+  same session. The default returns `None` on a clean store.
 - [`error`](../../src/error.rs): `LocalStoreError::UnavailableLocally` means
   this host lacks the object, not that the collection does. Handle corruption,
   capacity, pin protection, and I/O failures separately. `Pinned` retains the

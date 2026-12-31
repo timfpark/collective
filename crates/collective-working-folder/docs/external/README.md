@@ -24,12 +24,15 @@ anything. Do not use a session directory or a marker in the working tree.
    and the [public v1 commit](../../../collective-object/docs/external/history.md#commits).
    At confirmation recheck the reviewed files. Under the write gate call
    `Catalog::prepare_save` before staging anything. A changed base requires
-   a new review.
+   a new review. Keep the original request: the same owner can reuse its
+   graph check after reauthenticating an unchanged inventory. Otherwise
+   preparation walks the retained graphs again.
 3. The save coordinator must reserve space, stage the verified graph,
    commit, returned pin and all metadata puts, then flush once. Hold
    the gate through success or isolation of the failed batch. On a lost
-   reply reopen and use `History::outcome` for the exact request. Never
-   replay it automatically.
+   reply recover the store and call `Catalog::open` for a full check
+   before using `History::outcome` for the exact request. Never replay
+   it automatically.
 
 This is not a save command or a filesystem encoder. No catalog operation
 opens a listener, joins a collection or grants permission to share.

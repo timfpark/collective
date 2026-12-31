@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use collective_object::{
-    Cid, CompressionCodec, FormatPolicy, ObjectBounds, Schema, WriteEncryption, encode_object,
+    Cid, CompressionCodec, EncodedObject, FormatPolicy, ObjectBounds, Schema, WriteEncryption,
+    encode_object,
 };
 use collective_runtime::{ChaCha20Rng, DeterministicRng, DeterministicRngExt};
 use collective_storage::{
@@ -25,6 +26,25 @@ pub const BEFORE: &[u8] = b"synthetic note: before correction";
 pub const AFTER: &[u8] = b"synthetic note: revised correction";
 pub const TEMP: &[u8] = b"temporary-label";
 pub const UUID: [u8; 16] = 0x04c2ee80_579f_4c70_befa_10aa016c4ce9_u128.to_be_bytes();
+
+pub fn public_object(links: &[Cid], data: &[u8]) -> Result<EncodedObject> {
+    let mut entity = Vec::new();
+    Schema {
+        namespace_uuid: UUID,
+        entity_type: "public-parity",
+        schema_version: 1,
+    }
+    .encode_prefix(&mut entity)?;
+    entity.extend_from_slice(data);
+    Ok(encode_object(
+        links,
+        &entity,
+        CompressionCodec::NONE,
+        WriteEncryption::None,
+        &ObjectBounds::PUBLIC_V1,
+        FormatPolicy::DurableOnly,
+    )?)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Version {
@@ -59,26 +79,10 @@ impl Trace {
         let mut rng = ChaCha20Rng::from_seed_u64(SEED);
         let mut raw = BTreeMap::new();
         let mut add = |links: &[Cid], label: &[u8], size: usize| -> Result<Cid> {
-            let mut entity = Vec::new();
-            Schema {
-                namespace_uuid: UUID,
-                entity_type: "public-parity",
-                schema_version: 1,
-            }
-            .encode_prefix(&mut entity)?;
-            entity.extend_from_slice(label);
-            let offset = entity.len();
-            entity.resize(offset + size, 0);
-            rng.fill_bytes(&mut entity[offset..]);
-            let (cid, bytes) = encode_object(
-                links,
-                &entity,
-                CompressionCodec::NONE,
-                WriteEncryption::None,
-                &ObjectBounds::PUBLIC_V1,
-                FormatPolicy::DurableOnly,
-            )?
-            .into_parts();
+            let mut data = label.to_vec();
+            data.resize(label.len() + size, 0);
+            rng.fill_bytes(&mut data[label.len()..]);
+            let (cid, bytes) = public_object(links, &data)?.into_parts();
             cid.verify_raw_bytes_with_policy(&bytes, FormatPolicy::DurableOnly)?;
             raw.insert(cid.clone(), bytes.into());
             Ok(cid)
