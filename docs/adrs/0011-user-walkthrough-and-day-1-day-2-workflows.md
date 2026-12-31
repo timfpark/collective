@@ -2,7 +2,7 @@
 title: User walkthrough and Day-1 / Day-2 workflows
 description: Commands, shareable artifacts, file-access tiers, and Stage 4 walkthrough contracts from install to verified reading, donating space, offline edits, and access revocation.
 author: Collective contributors
-ms.date: 2026-12-30
+ms.date: 2026-12-31
 ms.topic: reference
 keywords:
   - adr
@@ -153,7 +153,8 @@ Status: Accepted; amended 2026-12-23 by
 [ADR 0013](./0013-commit-history-edition-chaining-and-mutable-heads.md);
 amended 2026-12-26 by [ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
 amended 2026-12-27 by [ADR 0023](./0023-working-folders-and-local-editions.md);
-amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md)
+amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
+amended 2026-12-31 by [ADR 0040](./0040-read-only-snapshot-mounts.md)
 
 *ADR 0019 supersedes the managed host default, automatic donation of spare
 capacity and examples mixing verification messages with file output.
@@ -168,6 +169,11 @@ The folder is the draft. Saving locally and publishing remain separate.*
 *ADR 0035 replaces the public `publish <alias>` walkthrough and its
 output. Review a saved edition against the last public release. Report
 signing, announcement, sharing and confirmed copies separately.*
+
+*ADR 0040 replaces the mounted walkthrough and its step count for the
+first trial. Attach selected readers explicitly to one read-only view.
+Try Linux FUSE only, with synthetic snapshots. No mount on join, writable
+overlay or automatic browser fallback. Count setup and confirmation.*
 
 ## Problem and constraints
 
