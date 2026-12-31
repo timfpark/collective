@@ -5,7 +5,7 @@ mod codec;
 mod comparison;
 pub(super) mod local;
 pub(super) mod media;
-mod storage;
+pub(super) mod storage;
 #[cfg(test)]
 mod tests;
 
@@ -18,19 +18,25 @@ use super::{Case, Error, Json, MIB, Workload, combined, hash, object, reads, rea
 use crate::filesystem::{COHORT, Links};
 use crate::scorecard::SIMULATOR_VERSION;
 pub(crate) use codec::Codec;
+#[cfg(feature = "dpc-trial")]
+pub(super) use codec::SIZE;
 pub(super) use codec::{BOUNDS, Leaf};
 
 pub(super) fn inputs(case: Case) -> Result<(Workload, String), Error> {
+    inputs_with(case, super::Draw::default())
+}
+
+pub(super) fn inputs_with(case: Case, draw: super::Draw) -> Result<(Workload, String), Error> {
     let Case::PersonalWeb { tiny } = case else {
         return Err("DPC-2 requires a personal-web case".into());
     };
-    let mut w = Workload::generate(case)?;
+    let mut w = Workload::generate_with(case, draw)?;
     let original = hash(&w.json(case))?;
     media::append(&mut w, tiny)?;
     Ok((w, original))
 }
 
-fn limits() -> Json {
+pub(super) fn limits() -> Json {
     object([
         ("minimum_content_bytes", Json::uint(codec::MIN_INPUT as u64)),
         ("minimum_saved_bytes", Json::uint(codec::MIN_BYTES as u64)),

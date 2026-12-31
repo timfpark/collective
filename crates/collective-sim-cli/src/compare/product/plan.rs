@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Error, Json, digest, object, synthetic};
+use super::{Error, Json, digest, object, preview, synthetic};
 use crate::cli::CliError;
 use crate::compare::json_helpers::is_sha256_hex;
 use crate::compare::{ALL_DIMENSIONS, MetricDirection, MetricUnit, RawMetricKind};
@@ -46,6 +46,7 @@ impl Suite {
 pub(super) enum Case {
     SyntheticV1,
     SyntheticV2,
+    PublicPreviewV1,
 }
 
 impl Case {
@@ -53,6 +54,7 @@ impl Case {
         match name {
             "synthetic-v1" => Ok(Self::SyntheticV1),
             "synthetic-v2" => Ok(Self::SyntheticV2),
+            preview::ID => Ok(Self::PublicPreviewV1),
             _ => Err(CliError::new("unregistered product evidence case")),
         }
     }
@@ -61,6 +63,7 @@ impl Case {
         let plan = match self {
             Self::SyntheticV1 => synthetic::plan(suite, "synthetic-v1", 20),
             Self::SyntheticV2 => synthetic::plan(suite, "synthetic-v2", 40),
+            Self::PublicPreviewV1 => preview::plan(suite)?,
         };
         plan.validate()?;
         Ok(plan)
@@ -317,8 +320,8 @@ pub(super) struct Plan {
     pub inputs: BTreeMap<&'static str, String>,
     pub metrics: Vec<Metric>,
     /// One independent attempt (metric, seed or trial ID, control). Return
-    /// only the bounded raw fields accepted by `report::inspect`, never
-    /// precomputed aggregates. Use `Err` for safety and integrity failures.
+    /// the bounded inputs to `report::inspect` or a preview action capture,
+    /// never precomputed aggregates. Use `Err` for invalid evidence.
     pub observe: fn(&Metric, u64, bool) -> Result<Json, Error>,
 }
 

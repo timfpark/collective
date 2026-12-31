@@ -4,6 +4,8 @@
 
 #[path = "support/crash.rs"]
 mod crash;
+#[path = "walkthrough/evidence.rs"]
+mod evidence;
 #[path = "../src/control/endpoint/lease.rs"]
 mod lease;
 #[path = "walkthrough/peer.rs"]
@@ -15,7 +17,7 @@ mod task;
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
@@ -29,37 +31,75 @@ use collective_fs::draft::directory::Directory;
 use collective_fs::draft::file::MAX_DATA_BYTES;
 use collective_fs::draft::snapshot::{SnapshotEntry, SnapshotLimits, build_snapshot};
 use collective_object::{Cid, FormatPolicy, ObjectRef};
+use evidence::Trial;
 use rustix::process::{Pid, test_kill_process_group};
-use task::{OTHER, PAGE};
+use task::schema::{Action, Actor, Observation};
+use task::{CACHE, DIRECT, OTHER, PAGE};
 
 const WAIT: Duration = Duration::from_secs(6);
 const CACHE_LIMIT: usize = 16 * 1024 * 1024;
+const STOPPED: &str = "Stopped. No host, readers, shares or peer listener. No automatic start.\n";
 
 // As in cli.rs, don't let a concurrent fork inherit a writable executable.
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
-fn publish(label: &str) -> (Account, Running) {
-    let mut librarian = Account::new(label);
+fn prepare(librarian: &mut Account<'_>) {
     librarian.install();
     let town = librarian.home.join("town");
     fs::create_dir_all(town.join("archive")).unwrap();
     fs::write(town.join("page-07.txt"), PAGE).unwrap();
     fs::write(town.join("archive/other.txt"), OTHER).unwrap();
+}
 
+fn review(librarian: &mut Account<'_>, host: Option<&Running>) -> Running {
     let mut serve = librarian.run(&["serve", "./town"]);
     let review = read_through(&mut serve.stderr, "[y/N] ");
     for field in [
-        "Standalone serve",
+        &format!(
+            "Snapshot: {:?} | Link name: town",
+            librarian.home.join("town")
+        ),
         "page-07.txt (5 B)",
-        "archive/other.txt",
-        "Anyone on this machine could read it",
+        "archive/other.txt (9 B)",
+        "Files: 2 | Size: 14 B",
+        DIRECT,
+        "Donated: 0 B",
+        "Anyone on this machine could read it and keep copies.",
+        "collective unserve",
     ] {
         assert!(review.contains(field), "{review}");
     }
+    if let Some(host) = host {
+        assert!(review.contains("Attached to host"));
+        assert!(review.contains("Closing this tab will NOT stop sharing."));
+        assert!(review.contains("foreground host exits?"));
+        assert_eq!(peer::network_sockets(host.child.id()), 0);
+    } else {
+        assert!(review.contains("Standalone serve"));
+        assert!(review.contains("Ctrl-C here or this terminal closes?"));
+    }
+    assert!(!review.contains("collective://"));
     assert!(read_available(&mut serve.stdout).is_empty());
     assert_eq!(peer::network_sockets(serve.child.id()), 0);
+    if let Some((trial, _)) = librarian.trial {
+        trial.observe(Observation::SharePrompt);
+    }
+    serve
+}
+
+fn publish(mut librarian: Account<'_>) -> (Account<'_>, Running, String) {
+    prepare(&mut librarian);
+    let mut serve = review(&mut librarian, None);
     librarian.enter(&mut serve, "y");
-    (librarian, serve)
+    let link = serve.link();
+    let (root, _) = published_link(&link);
+    assert_eq!(root.to_text(), task::town_root().unwrap());
+    if let Some((trial, _)) = librarian.trial {
+        trial.observe(Observation::PublicLink {
+            root: root.to_text(),
+        });
+    }
+    (librarian, serve, link)
 }
 
 fn published_link(link: &str) -> (Cid, SocketAddr) {
@@ -72,57 +112,42 @@ fn published_link(link: &str) -> (Cid, SocketAddr) {
     let address: SocketAddr = address.parse().unwrap();
     assert_eq!(address.ip(), Ipv4Addr::LOCALHOST);
     assert_ne!(address.port(), 0);
+    assert_eq!(
+        link,
+        format!("collective://public/{root}?draft=1&name=town&peer={address}")
+    );
     (root, address)
 }
 
 #[test]
 fn visitor_opens_the_suggested_page_in_four_actions() {
-    let (mut librarian, mut serve) = publish("p");
-    let mut visitor = Account::new("r");
+    let trial = Trial::new();
+    let (mut librarian, mut serve, public) = publish(trial.account("p", Actor::Owner));
+    let mut visitor = trial.account("r", Actor::Newcomer);
     visitor.install();
-    let link = visitor.copy_link(&mut serve);
-    let (root, address) = published_link(&link);
+    let link = visitor.copy_link(&public);
+    let (_, address) = published_link(&link);
     let mut join = visitor.run(&["join", &link]);
     let (out, joined) = join.prompt();
-    assert!(joined.starts_with(&format!("Joined town at {root} (root verified).\n")));
-    for field in [
-        "Standalone reader",
-        "To close it: 'leave town'",
-        "DRAFT PUBLIC | Network: Direct (loopback only; not anonymous)",
-        "Donated: 0 B",
-        "No listener. Sharing nothing.",
-    ] {
-        assert!(joined.contains(field), "{joined}");
-    }
-    assert!(out.is_empty());
-    serve.expect_reads(1);
+    trial.terminal(&out, &joined);
+    trial.requests(serve.reads(), 1);
 
     let suggested = joined
         .lines()
         .find_map(|line| line.strip_prefix("Try: "))
         .expect("the verified root must suggest a file without a listing");
-    let path = suggested.strip_prefix("open ").unwrap();
+    assert_eq!(suggested, "open town/page-07.txt");
     visitor.enter(&mut join, suggested);
     let (out, receipt) = join.prompt();
-    assert!(
-        receipt.contains("Network: Direct (loopback only"),
-        "{receipt}"
-    );
-    assert!(
-        receipt.starts_with(&format!("VERIFIED {path} against {root} (5 B)\n")),
-        "{receipt}"
-    );
-    assert_eq!(out, PAGE);
-    serve.expect_reads(1);
-    assert_eq!(
-        visitor.actions,
-        ["install", "copy link", "join", "open town/page-07.txt"]
-    );
-    assert_eq!(librarian.actions, ["install", "serve", "y"]);
+    trial.terminal(&out, &receipt);
+    trial.requests(serve.reads(), 1);
+    let report = trial.first_page().unwrap();
+    assert_eq!(report["install_to_first_page_steps"], 4);
+    assert_eq!(report["owner_actions"], 3);
+    trial.finish();
     println!(
         "Public preview v1: {} visitor actions to first page; {} separate publisher actions",
-        visitor.actions.len(),
-        librarian.actions.len()
+        report["newcomer_actions"], report["owner_actions"]
     );
 
     // Optional inspections and teardown are not inputs to the first read.
@@ -131,8 +156,11 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
     let (out, prompt_help) = join.prompt();
     assert!(out.is_empty());
     let (reading, _) = visitor.run(&["status"]).finish();
+    assert!(reading.contains("Peer listener: none | Serving: nothing"));
+    assert!(reading.contains("Donated: 0 B"));
     visitor.stop("reader", join);
     let (stopped, _) = visitor.run(&["status"]).finish();
+    assert!(stopped.starts_with(STOPPED));
     let (status, _) = librarian.run(&["status"]).finish();
     assert!(status.contains("Owner: Standalone serve"), "{status}");
     assert!(
@@ -162,9 +190,152 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
 }
 
 #[test]
+fn one_shot_uses_the_supplied_path_and_keeps_no_session() {
+    let trial = Trial::new();
+    let (mut owner, mut serve, public) = publish(trial.account("o", Actor::Owner));
+    let (root, address) = published_link(&public);
+    let observer = peer::Observer::bind();
+    let mut visitor = trial.account("u", Actor::Newcomer);
+    visitor.install();
+    let link = visitor.copy_link(&observer.link(&root));
+    let path = visitor.copy_path("page-07.txt");
+    let read = visitor.run(&["open", &link, &path]);
+    let top = observer.forward(address, &root);
+    observer.forward(address, &child(&root, &top, &path));
+    let (out, receipt) = read.finish();
+    trial.requests(observer.take_requests(), 2);
+    serve.expect_reads(2);
+    trial.verified(
+        out.as_bytes(),
+        &receipt,
+        &format!("VERIFIED {path} against {root} (5 B)\n{DIRECT} | Standalone, one read\n"),
+    );
+    trial.finish();
+    visitor.stopped();
+    assert_entries(&visitor.home, &["collective"]);
+    observer.expect_no_dials();
+    owner.stop("share", serve);
+    peer::assert_closed(address);
+    owner.uninstall("share");
+}
+
+#[test]
+fn foreground_host_keeps_the_reader_after_the_join_client_exits() {
+    let trial = Trial::new();
+    let (mut owner, mut serve, public) = publish(trial.account("h", Actor::Owner));
+    let (root, address) = published_link(&public);
+    let observer = peer::Observer::bind();
+    let mut visitor = trial.account("j", Actor::Newcomer);
+    visitor.install();
+    let link = visitor.copy_link(&observer.link(&root));
+    let host = visitor.host();
+    let join = visitor.run(&["join", &link]);
+    let top = observer.forward(address, &root);
+    let (out, notice) = join.finish();
+    trial.requests(observer.take_requests(), 1);
+    assert!(out.is_empty());
+    assert_eq!(
+        notice,
+        format!(
+            "Joined town at {root} (root verified).\nTry: collective open town/page-07.txt\n\
+             Foreground host keeps this reader until 'collective leave town' or host exit.\n\
+             {DIRECT} | Donated: 0 B\nNo listener. Sharing nothing.\n"
+        )
+    );
+    let (status, _) = visitor.run(&["status"]).finish();
+    assert!(status.contains("Owner: Foreground host | Readers: 1 joined"));
+    assert!(status.contains(&format!("Joined town at {root}")));
+    assert!(status.contains("Peer listener: none | Serving: nothing"));
+    assert_eq!(peer::network_sockets(host.child.id()), 0);
+    trial.requests(observer.take_requests(), 0);
+
+    let read = visitor.run(&["open", "town/page-07.txt"]);
+    observer.forward(address, &child(&root, &top, "page-07.txt"));
+    let (out, receipt) = read.finish();
+    trial.verified(
+        out.as_bytes(),
+        &receipt,
+        &format!("VERIFIED town/page-07.txt against {root} (5 B)\n{DIRECT} | Attached to host\n"),
+    );
+    trial.requests(observer.take_requests(), 1);
+    let (left, log) = visitor.run(&["leave", "town"]).finish();
+    assert!(log.is_empty());
+    assert!(left.starts_with("Left town. Reader closed. Foreground host still running (idle)."));
+    visitor.idle(&host);
+    visitor.stop("host", host);
+    visitor.stopped();
+    trial.requests(observer.take_requests(), 0);
+    trial.finish();
+    serve.expect_reads(2);
+    owner.stop("share", serve);
+    peer::assert_closed(address);
+    visitor.uninstall("host");
+    owner.uninstall("share");
+    observer.expect_no_dials();
+}
+
+#[test]
+fn host_requires_consent_and_withdraws_the_share_before_stopping() {
+    let trial = Trial::new();
+    let mut owner = trial.account("w", Actor::Owner);
+    prepare(&mut owner);
+    let mut host = owner.host();
+    let mut declined = review(&mut owner, Some(&host));
+    owner.enter(&mut declined, "n");
+    declined.fails(
+        1,
+        "Sharing declined. Nothing shared. Foreground host still running.",
+    );
+    owner.idle(&host);
+
+    let mut offer = review(&mut owner, Some(&host));
+    owner.enter(&mut offer, "y");
+    let (out, notice) = offer.finish();
+    assert_eq!(
+        notice,
+        "Serving town. No live updates. To withdraw: collective unserve\n"
+    );
+    let (root, address) = published_link(out.strip_suffix('\n').unwrap());
+    assert_eq!(root.to_text(), task::town_root().unwrap());
+    assert_eq!(peer::network_sockets(host.child.id()), 1);
+    let (status, err) = owner.run(&["status"]).finish();
+    assert!(err.is_empty());
+    for field in [
+        "Owner: Foreground host | Readers: 0 joined",
+        "Serving: 1 snapshot until 'collective unserve' or the host exits.",
+        &format!("Snapshot: town at {root}"),
+        &format!("Peer listener: {address} (anyone on this machine)"),
+        "Donated: 0 B",
+        "Announcing: no",
+    ] {
+        assert!(status.contains(field), "{status}");
+    }
+    let connection = TcpStream::connect_timeout(&address, WAIT).unwrap();
+    connection.set_read_timeout(Some(WAIT)).unwrap();
+    let (withdrawn, err) = owner.run(&["unserve"]).finish();
+    assert!(err.is_empty());
+    assert_eq!(
+        withdrawn,
+        "Sharing withdrawn. Peer listener closed. Others may still have copies.\n\
+         Foreground host still running (idle). To end it: collective stop.\n"
+    );
+    peer::expect_no_reply(connection);
+    peer::assert_closed(address);
+    trial.requests(host.reads(), 0);
+    owner.idle(&host);
+    owner.stop("host", host);
+    owner.stopped();
+    peer::assert_closed(address);
+    trial.finish();
+    owner.uninstall("host");
+}
+
+#[test]
 fn a_crashed_share_needs_explicit_recovery_and_fresh_consent() {
-    let (mut publisher, mut serve) = publish("c");
-    let (root, address) = published_link(&publisher.copy_link(&mut serve));
+    let trial = Trial::new();
+    let (mut publisher, mut serve, public) = publish(trial.account("c", Actor::Owner));
+    let (root, address) = published_link(&public);
+    trial.requests(serve.reads(), 0);
     serve.crash();
     peer::assert_closed(address);
     for args in [&["status"][..], &["stop"], &["host"], &["serve", "town"]] {
@@ -183,28 +354,27 @@ fn a_crashed_share_needs_explicit_recovery_and_fresh_consent() {
     }
     for _ in 0..2 {
         let (out, err) = publisher.run(&["stop", "--recover-stale"]).finish();
-        assert_eq!(
-            out,
-            "Stopped. No host, readers, shares or peer listener. No automatic start.\n"
-        );
+        assert_eq!(out, STOPPED);
         assert!(err.is_empty());
         publisher.released("share");
     }
-    let mut restart = publisher.run(&["serve", "town"]);
-    read_through(&mut restart.stderr, "[y/N] ");
-    assert_eq!(peer::network_sockets(restart.child.id()), 0);
+    publisher.stopped();
+    let mut restart = review(&mut publisher, None);
     publisher.enter(&mut restart, "y");
-    let (fresh, address) = published_link(&publisher.copy_link(&mut restart));
+    let (fresh, address) = published_link(&restart.link());
     assert_eq!(fresh, root);
+    trial.requests(restart.reads(), 0);
     publisher.stop("share", restart);
     peer::assert_closed(address);
+    publisher.stopped();
+    trial.finish();
     publisher.uninstall("share");
 }
 
 #[test]
 fn joining_a_different_snapshot_with_the_same_name_keeps_only_the_confirmed_share() {
-    let (mut publisher, mut source) = publish("d");
-    let (root, upstream) = published_link(&publisher.copy_link(&mut source));
+    let (mut publisher, mut source, public) = publish(Account::new("d"));
+    let (root, upstream) = published_link(&public);
     let observer = peer::Observer::bind();
     for attached in [false, true] {
         let mut account = Account::new("a");
@@ -290,38 +460,45 @@ fn joining_a_different_snapshot_with_the_same_name_keeps_only_the_confirmed_shar
 
 #[test]
 fn browsing_stays_reader_only_and_publisher_loss_does_not_delete_a_name() {
-    let (mut librarian, mut serve) = publish("s");
-    let mut visitor = Account::new("v");
+    let trial = Trial::new();
+    let (mut librarian, mut serve, public) = publish(trial.account("s", Actor::Owner));
+    let mut visitor = trial.account("v", Actor::Newcomer);
     visitor.install();
-    let (root, address) = published_link(&visitor.copy_link(&mut serve));
+    let (root, address) = published_link(&public);
     // Keep the citation, but observe the single peer hop in this second visit.
     let observer = peer::Observer::bind();
-    let mut join = visitor.run(&["join", &observer.link(&root)]);
+    let link = visitor.copy_link(&observer.link(&root));
+    let mut join = visitor.run(&["join", &link]);
     let top = observer.forward(address, &root);
     let (out, notice) = join.prompt();
-    assert!(
-        out.is_empty() && notice.contains("root verified"),
-        "{notice}"
-    );
+    assert!(out.is_empty());
+    assert!(notice.starts_with(&format!("Joined town at {root} (root verified).\n")));
+    trial.requests(observer.take_requests(), 1);
     visitor.private_socket("reader");
     let (cold, details) = visitor.run(&["status", "--verbose"]).finish();
     check_reader(&cold, &details, &root, top.len(), &join);
     assert_eq!(visitor.run(&["status"]).finish(), (cold, String::new()));
     for args in [&["help"][..], &["help", "--verbose"]] {
-        visitor.run(args).finish();
+        let (out, _) = visitor.run(args).finish();
+        assert!(out.contains("Reading shares nothing and donates 0 B."));
         visitor.enter(&mut join, &args.join(" "));
         let (out, help) = join.prompt();
         assert!(out.is_empty() && help.contains("open town/page-07.txt"));
+        trial.requests(observer.take_requests(), 0);
     }
-    observer.expect_no_dials();
 
     visitor.enter(&mut join, "ls town");
-    assert_eq!(join.prompt().0, b"archive/\npage-07.txt\n");
-    observer.expect_no_dials();
+    let (out, log) = join.prompt();
+    assert_eq!(out, b"archive/\npage-07.txt\n");
+    assert_eq!(log, format!("{CACHE}\nreader> "));
+    trial.requests(observer.take_requests(), 0);
     visitor.enter(&mut join, "ls town/archive");
     let archive = child(&root, &top, "archive");
     let listing = observer.forward(address, &archive);
-    assert_eq!(join.prompt().0, b"other.txt\n");
+    let (out, log) = join.prompt();
+    assert_eq!(out, b"other.txt\n");
+    assert_eq!(log, format!("{DIRECT}\nreader> "));
+    trial.requests(observer.take_requests(), 1);
 
     let page = child(&root, &top, "page-07.txt");
     let bad = visitor.run(&["open", "town/page-07.txt"]);
@@ -330,6 +507,7 @@ fn browsing_stays_reader_only_and_publisher_loss_does_not_delete_a_name() {
         6,
         "Integrity failure: peer bytes did not match the CID; discarded.",
     );
+    trial.requests(observer.take_requests(), 1);
     let (after_failure, details) = visitor.run(&["status", "--verbose"]).finish();
     check_reader(
         &after_failure,
@@ -343,8 +521,12 @@ fn browsing_stays_reader_only_and_publisher_loss_does_not_delete_a_name() {
     let file = observer.forward(address, &page);
     let (out, receipt) = join.prompt();
     let verified = format!("VERIFIED town/page-07.txt against {root} (5 B)");
-    assert_eq!(out, PAGE);
-    assert!(receipt.contains(&verified), "{receipt}");
+    trial.verified(
+        &out,
+        &receipt,
+        &format!("{verified}\n{DIRECT} | Standalone reader\nreader> "),
+    );
+    trial.requests(observer.take_requests(), 1);
     visitor.enter(&mut join, "status --verbose");
     let (output, log) = join.prompt();
     let warm = String::from_utf8(output).unwrap();
@@ -367,22 +549,24 @@ fn browsing_stays_reader_only_and_publisher_loss_does_not_delete_a_name() {
     peer::assert_closed(address);
     visitor.enter(&mut join, "open town/page-07.txt");
     let (out, receipt) = join.prompt();
-    assert_eq!(out, PAGE);
-    assert!(receipt.contains(&verified), "{receipt}");
-    assert!(
-        receipt.contains("Local cache; 0 peer requests"),
-        "{receipt}"
+    trial.verified(
+        &out,
+        &receipt,
+        &format!("{verified}\n{CACHE} | Standalone reader\nreader> "),
     );
-    observer.expect_no_dials();
+    trial.requests(observer.take_requests(), 0);
 
     let miss = visitor.run(&["open", "town/archive/other.txt"]);
     observer.unavailable(address, &child(&archive, &listing, "other.txt"));
-    miss.fails(4, "Unavailable from peers: unreachable.");
+    miss.fails(4, &format!("Unavailable from peers: unreachable. Ask for a fresh link to the same snapshot.\nEdition: {root}\n{DIRECT}\n"));
+    trial.requests(observer.take_requests(), 1);
     visitor
         .run(&["open", "town/archive/absent.txt"])
-        .fails(3, "No such name in the verified directory.");
+        .fails(3, &format!("No such name in the verified directory. List it with 'ls' and check spelling and case.\nEdition: {root}\n{CACHE}\n"));
+    trial.requests(observer.take_requests(), 0);
     visitor.enter(&mut join, "ls town/archive");
     assert_eq!(join.prompt().0, b"other.txt\n");
+    trial.requests(observer.take_requests(), 0);
     assert_eq!(visitor.run(&["status"]).finish().0, warm);
     observer.expect_no_dials();
 
@@ -393,6 +577,8 @@ fn browsing_stays_reader_only_and_publisher_loss_does_not_delete_a_name() {
     visitor
         .run(&["open", "town/page-07.txt"])
         .fails(1, "Not joined.");
+    trial.requests(observer.take_requests(), 0);
+    trial.finish();
     visitor.uninstall("reader");
     librarian.uninstall("share");
     observer.expect_no_dials();
@@ -517,12 +703,12 @@ fn check_reader(status: &str, details: &str, root: &Cid, used: usize, join: &Run
     assert_eq!(peer::network_sockets(join.child.id()), 0);
 }
 
-struct Account {
+struct Account<'a> {
     home: PathBuf,
-    actions: Vec<String>,
+    trial: Option<(&'a Trial, Actor)>,
 }
 
-impl Account {
+impl Account<'_> {
     fn new(label: &str) -> Self {
         // Keep even the macOS temporary path plus /c/reader/control.sock short.
         let home = std::env::temp_dir()
@@ -530,33 +716,46 @@ impl Account {
             .unwrap()
             .join(format!("cw{}-{label}", process::id()));
         fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
-        Self {
-            home,
-            actions: Vec::new(),
-        }
+        assert_entries(&home, &[]);
+        Self { home, trial: None }
     }
 
     fn install(&mut self) {
+        let id = if matches!(self.trial, Some((_, Actor::Owner))) {
+            "owner-install"
+        } else {
+            "install"
+        };
+        self.record(
+            id,
+            Action::Install {
+                target: "collective".into(),
+            },
+        );
+        assert_entries(&self.home, &[]);
         let _guard = SPAWN_LOCK.lock().unwrap();
         fs::copy(
             env!("CARGO_BIN_EXE_collective"),
             self.home.join("collective"),
         )
         .unwrap();
-        self.actions.push("install".into());
-    }
-
-    fn copy_link(&mut self, publisher: &mut Running) -> String {
-        let line = read_through(&mut publisher.stdout, "\n");
-        assert_eq!(peer::network_sockets(publisher.child.id()), 1);
-        self.actions.push("copy link".into());
-        line.strip_suffix('\n').unwrap().to_owned()
     }
 
     fn run(&mut self, args: &[&str]) -> Running {
         let (stdout, out) = capture();
         let (stderr, err) = capture();
-        self.actions.push(args[0].into());
+        if self.trial.is_some() {
+            let mut argv = vec!["collective".into()];
+            for &arg in args {
+                if arg.starts_with("collective://") {
+                    published_link(arg);
+                    argv.push("@public_link".into());
+                } else {
+                    argv.push(arg.into());
+                }
+            }
+            self.record(args[0], Action::CliCommand { argv });
+        }
         let _guard = SPAWN_LOCK.lock().unwrap();
         let child = profile::command(self.home.join("collective"))
             .args(args)
@@ -579,7 +778,28 @@ impl Account {
 
     fn enter(&mut self, process: &mut Running, line: &str) {
         assert!(!line.contains(['\r', '\n']));
-        self.actions.push(line.into());
+        if matches!(line, "y" | "n") {
+            self.record(
+                if line == "y" {
+                    "confirm-share"
+                } else {
+                    "decline-share"
+                },
+                Action::PromptResponse {
+                    prompt: "share".into(),
+                    answer: line.into(),
+                },
+            );
+        } else {
+            let argv: Vec<_> = line.split_ascii_whitespace().map(String::from).collect();
+            let id = argv[0].clone();
+            let action = if id == "open" {
+                Action::OpenAndVerify { argv }
+            } else {
+                Action::CliCommand { argv }
+            };
+            self.record(&id, action);
+        }
         writeln!(process.child.stdin.as_mut().unwrap(), "{line}").unwrap();
     }
 
@@ -606,8 +826,43 @@ impl Account {
     }
 
     fn stop_command(&mut self) {
-        let (result, _) = self.run(&["stop"]).finish();
-        assert!(result.starts_with("Stopped."), "{result}");
+        let (result, log) = self.run(&["stop"]).finish();
+        assert_eq!(result, STOPPED);
+        assert!(log.is_empty());
+    }
+
+    fn host(&mut self) -> Running {
+        let mut host = self.run(&["host"]);
+        let start = read_through(&mut host.stderr, "Serving: nothing\n");
+        assert!(start.contains("Foreground host running."));
+        assert!(start.contains("Donated: 0 B | Announcing: no"));
+        assert!(start.contains("Peer listener: none"));
+        assert!(read_available(&mut host.stdout).is_empty());
+        self.idle(&host);
+        host
+    }
+
+    fn idle(&mut self, host: &Running) {
+        self.private_socket("host");
+        let (status, details) = self.run(&["status", "--verbose"]).finish();
+        assert!(status.starts_with("Owner: Foreground host (idle) | Readers: 0 joined\n"));
+        assert!(status.contains("Peer listener: none | Serving: nothing"));
+        assert!(status.contains("Donated: 0 B"));
+        assert!(status.contains("Announcing: no"));
+        assert!(details.contains("Cache: 0 B used /"));
+        assert_eq!(peer::network_sockets(host.child.id()), 0);
+    }
+
+    fn stopped(&mut self) {
+        let (status, details) = self.run(&["status", "--verbose"]).finish();
+        assert_eq!(
+            status,
+            format!(
+                "{STOPPED}DRAFT PUBLIC | Offline copies: none | Donated: 0 B | Announcing: no\n"
+            )
+        );
+        assert!(details.contains("Reader slots: 0/8 occupied"));
+        assert!(details.contains("Cache: 0 B used /"));
     }
 
     fn stop(&mut self, role: &str, owner: Running) {
@@ -616,6 +871,13 @@ impl Account {
         let (extra, log) = owner.finish();
         assert!(extra.is_empty(), "{extra}");
         assert!(!log.contains("Peer read:"), "{log}");
+        let ended = match role {
+            "host" => "Foreground host ended. Its readers and shares are closed.",
+            "reader" => "Standalone reader ended.",
+            "share" => "Standalone serve ended. Others may still have copies.",
+            _ => panic!("unknown owner role"),
+        };
+        assert_eq!(log.lines().last(), Some(ended));
         self.released(role);
     }
 
@@ -624,15 +886,11 @@ impl Account {
         self.released(role);
         self.stop_command();
         self.stop_command();
-        let (status, details) = self.run(&["status", "--verbose"]).finish();
-        assert!(
-            status.starts_with("Stopped.") && details.contains("Cache: 0 B used /"),
-            "{status} {details}"
-        );
+        self.stopped();
         fs::remove_file(self.home.join("collective")).unwrap();
         self.released(role);
         // Include hidden files and startup entries anywhere in the isolated home.
-        if role == "share" {
+        if role == "share" || matches!(self.trial, Some((_, Actor::Owner))) {
             assert_entries(&self.home, &["c", "town"]);
             let town = self.home.join("town");
             assert_entries(&town, &["archive", "page-07.txt"]);
@@ -658,7 +916,7 @@ fn assert_entries(dir: &Path, expected: &[&str]) {
     assert_eq!(names, expected, "unexpected contents of {dir:?}");
 }
 
-impl Drop for Account {
+impl Drop for Account<'_> {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.home).unwrap();
     }
@@ -671,14 +929,28 @@ struct Running {
 }
 
 impl Running {
+    fn link(&mut self) -> String {
+        let line = read_through(&mut self.stdout, "\n");
+        assert_eq!(peer::network_sockets(self.child.id()), 1);
+        assert_eq!(
+            read_available(&mut self.stderr),
+            b"Serving town. No live updates. To withdraw: collective unserve\n"
+        );
+        line.strip_suffix('\n').unwrap().to_owned()
+    }
+
     fn crash(mut self) {
         crash::for_recovery(&mut self.child);
     }
 
-    fn expect_reads(&mut self, expected: usize) {
+    fn reads(&mut self) -> usize {
         // The publisher logs before replying, and the prompt follows the reply.
         let log = String::from_utf8(read_available(&mut self.stderr)).unwrap();
-        assert_eq!(log.matches("Peer read:").count(), expected, "{log}");
+        log.matches("Peer read:").count()
+    }
+
+    fn expect_reads(&mut self, expected: usize) {
+        assert_eq!(self.reads(), expected);
     }
 
     fn prompt(&mut self) -> (Vec<u8>, String) {
@@ -765,7 +1037,7 @@ fn read_through(stream: &mut UnixStream, suffix: &str) -> String {
             .read(&mut chunk)
             .unwrap_or_else(|error| panic!("waiting for {suffix:?}: {error}"));
         assert!(
-            n != 0 && start.elapsed() < WAIT,
+            n != 0 && start.elapsed() < WAIT && bytes.len() + n <= 16 * 1024,
             "expected {suffix:?}, got {:?}",
             String::from_utf8_lossy(&bytes)
         );

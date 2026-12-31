@@ -11,8 +11,8 @@ use collective_sim::{
 use collective_transport::{CallKind, TransportKind};
 
 use crate::{
-    DIRECTORY, DRAFT, Failure, Fixture, Observation, PAGE, Requests, SESSIONS, SIBLING, Step,
-    Traffic,
+    ABSENT, DIRECTORY, DRAFT, Failure, Fixture, Observation, PAGE, Requests, SESSIONS, SIBLING,
+    Step, Traffic,
 };
 
 impl NetworkFaultHook for Requests {
@@ -66,6 +66,7 @@ async fn read(
             }
             Ok(names)
         }
+        Step::OfflineAbsent => reader.read_file(ABSENT).await,
         Step::OfflineMiss => reader.read_file(SIBLING).await,
         _ => reader.read_file(PAGE).await,
     }
@@ -92,7 +93,7 @@ fn observe(
         Step::BadReply => (&path[2..], 3),
         Step::Retry => (&path[3..], 4),
         Step::FirstOpen => (&path[2..], 4),
-        Step::Repeat | Step::OfflineHit | Step::OfflineMiss => (&[][..], 4),
+        Step::Repeat | Step::OfflineHit | Step::OfflineAbsent | Step::OfflineMiss => (&[][..], 4),
     };
     assert_eq!(cids, requested, "{step:?}: simulated GetObject");
     assert_eq!(
@@ -100,7 +101,7 @@ fn observe(
         path[..cached].iter().cloned().collect(),
         "{step:?}: simulated cache"
     );
-    if matches!(step, Step::Repeat | Step::OfflineHit) {
+    if matches!(step, Step::Repeat | Step::OfflineHit | Step::OfflineAbsent) {
         assert_eq!(before, after, "{step:?}: cached read used the network");
     }
     let exchanges = Traffic::Exchanges {
@@ -128,6 +129,10 @@ fn observe(
             assert_eq!(telemetry.corrupt_rejections, 1);
             assert_eq!(telemetry.remote_fetches, 0);
             (Err(Failure::Integrity), exchanges)
+        }
+        Step::OfflineAbsent => {
+            assert!(matches!(result, Err(PathError::NameAbsent { .. })));
+            (Err(Failure::NameAbsent), exchanges)
         }
         Step::OfflineMiss => {
             let Err(PathError::Fetch {

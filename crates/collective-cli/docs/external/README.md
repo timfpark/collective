@@ -75,7 +75,9 @@ snapshot. It may be a different one. Leaving a reader doesn't withdraw it.
 cargo test --locked -p collective-cli --test walkthrough
 ```
 
-`./tools/check` runs it on every pull request. The
+`./tools/check` runs it on every pull request. To record the six
+[installed preview tasks](../../../../scenarios/walkthrough/README.md#run-the-installed-preview)
+as advisory JSON, run the separate collector. The
 [transcript counts](../internal/README.md#walkthrough-evidence) measure
 actions and output, not human understanding or completion time.
 [Stage 4](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md#8-ease-of-use)

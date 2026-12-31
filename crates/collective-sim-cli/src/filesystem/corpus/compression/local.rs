@@ -12,10 +12,10 @@ use super::{
     Case, Codec, Error, Json, Leaf, MIB, Profile, Workload, combined, hash, object, ready, storage,
 };
 
-const PEAK_BYTES: u64 = 768 * MIB as u64;
-const CALL_US: u64 = 1_000;
-const ENCODE_US_MIB: u64 = 50_000;
-const DECODE_US_MIB: u64 = 20_000;
+pub(in crate::filesystem::corpus) const PEAK_BYTES: u64 = 768 * MIB as u64;
+pub(in crate::filesystem::corpus) const CALL_US: u64 = 1_000;
+pub(in crate::filesystem::corpus) const ENCODE_US_MIB: u64 = 50_000;
+pub(in crate::filesystem::corpus) const DECODE_US_MIB: u64 = 20_000;
 const SAVE_US: u64 = 20_000;
 const SAVE_US_MIB: u64 = 150_000;
 

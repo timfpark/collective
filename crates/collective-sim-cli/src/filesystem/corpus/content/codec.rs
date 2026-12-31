@@ -4,10 +4,11 @@
 use aegis::aegis256::Aegis256;
 use collective_object::{
     Cid, CompressionCodec, DecodedObject, EncryptionCodec, EnvelopeVersion, FormatPolicy,
-    HashAlgorithm, ObjectEnvelope, ObjectError, ObjectKey, ObjectRef, PayloadCodecHeader,
-    PayloadCodecVersion, SerializationCodec, WriteEncryption, decode_object_for_ref,
-    decode_object_ref_prefix, decode_payload_codec_header, decode_public_ref_prefix,
-    encode_envelope_with_policy, encode_object, verify_and_decode_envelope,
+    HashAlgorithm, ObjectBounds, ObjectEnvelope, ObjectError, ObjectKey, ObjectRef,
+    PayloadCodecHeader, PayloadCodecVersion, SerializationCodec, WriteEncryption,
+    decode_object_for_ref, decode_object_ref_prefix, decode_payload_codec_header,
+    decode_public_ref_prefix, encode_envelope_with_policy, encode_object,
+    verify_and_decode_envelope,
 };
 use collective_runtime::{ChaCha20Rng, DeterministicRng};
 use orion::hazardous::cae::xchacha20poly1305blake2b as ctx;
@@ -17,10 +18,10 @@ use super::Error;
 use super::fixture::{BOUNDS, PUBLIC};
 use crate::filesystem::DRAFT;
 
-pub(super) const TAG_BYTES: usize = 32;
+pub(in crate::filesystem::corpus) const TAG_BYTES: usize = 32;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Suite {
+pub(in crate::filesystem::corpus) enum Suite {
     OrionCtx,
     Aegis256,
 }
@@ -42,7 +43,7 @@ impl Suite {
         }
     }
 
-    fn header(self) -> PayloadCodecHeader {
+    fn header(self, compression: CompressionCodec) -> PayloadCodecHeader {
         let tag = match self {
             Self::OrionCtx => 0xd1,
             Self::Aegis256 => 0xd2,
@@ -50,29 +51,31 @@ impl Suite {
         PayloadCodecHeader::from_raw_parts(
             PayloadCodecVersion::DRAFT_V1,
             SerializationCodec::DRAFT_NAMESPACED_V1,
-            CompressionCodec::NONE,
+            compression,
             EncryptionCodec::from_u8(tag),
         )
     }
 
-    fn seal(
+    pub(in crate::filesystem::corpus) fn seal(
         self,
         rng: &mut ChaCha20Rng,
         links: Vec<Cid>,
         entity: &[u8],
+        compression: CompressionCodec,
+        bounds: &ObjectBounds,
     ) -> Result<(ObjectRef, Vec<u8>), Error> {
         let prefix = ObjectEnvelope::new(
             EnvelopeVersion::DRAFT_V1,
             links,
-            self.header().to_bytes().to_vec(),
+            self.header(compression).to_bytes().to_vec(),
         )?;
-        let mut raw = encode_envelope_with_policy(&prefix, &BOUNDS, DRAFT)?;
+        let mut raw = encode_envelope_with_policy(&prefix, bounds, DRAFT)?;
         let ad_len = raw.len();
         let size = ad_len + self.nonce_bytes() + entity.len() + TAG_BYTES;
-        if size > BOUNDS.max_raw_object_bytes {
+        if size > bounds.max_raw_object_bytes {
             return Err(ObjectError::RawObjectTooLarge {
                 actual: size,
-                limit: BOUNDS.max_raw_object_bytes,
+                limit: bounds.max_raw_object_bytes,
             }
             .into());
         }
@@ -99,11 +102,19 @@ impl Suite {
         Ok((ObjectRef::keyed(Cid::from_draft_sha256(&raw), key), raw))
     }
 
-    fn open(self, reference: &ObjectRef, raw: &[u8]) -> Result<Opened, Error> {
-        let envelope = verify_and_decode_envelope(reference.cid(), raw, &BOUNDS, DRAFT)?;
+    pub(in crate::filesystem::corpus) fn open(
+        self,
+        reference: &ObjectRef,
+        raw: &[u8],
+        allowed: CompressionCodec,
+        bounds: &ObjectBounds,
+    ) -> Result<Opened, Error> {
+        let envelope = verify_and_decode_envelope(reference.cid(), raw, bounds, DRAFT)?;
         let (header, body) = decode_payload_codec_header(envelope.payload_section())?;
         header.check_object_ref(reference)?;
-        if envelope.version() != EnvelopeVersion::DRAFT_V1 || header != self.header() {
+        if envelope.version() != EnvelopeVersion::DRAFT_V1
+            || (header != self.header(CompressionCodec::NONE) && header != self.header(allowed))
+        {
             return Err("outside the selected content encryption suite".into());
         }
         let key = private_key(reference)?;
@@ -198,12 +209,12 @@ impl Arm {
             Self::PublicV1 => Ok(Opened::Public(decode_object_for_ref(
                 reference, raw, &BOUNDS, PUBLIC,
             )?)),
-            Self::Private(suite) => suite.open(reference, raw),
+            Self::Private(suite) => suite.open(reference, raw, CompressionCodec::NONE, &BOUNDS),
         }
     }
 }
 
-pub(super) enum Opened {
+pub(in crate::filesystem::corpus) enum Opened {
     Public(DecodedObject),
     Private(ObjectEnvelope, Zeroizing<Vec<u8>>),
 }
@@ -253,7 +264,13 @@ impl Writer {
                 .into_parts();
                 Ok((ObjectRef::public(cid), raw))
             }
-            Arm::Private(suite) => suite.seal(&mut self.rng, links, &Zeroizing::new(entity)),
+            Arm::Private(suite) => suite.seal(
+                &mut self.rng,
+                links,
+                &Zeroizing::new(entity),
+                CompressionCodec::NONE,
+                &BOUNDS,
+            ),
         }
     }
 }

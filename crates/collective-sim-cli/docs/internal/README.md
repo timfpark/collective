@@ -226,6 +226,18 @@ network seed or by resident [measurement](../../src/filesystem/corpus/benchmark/
 See the [rejection tests](../../src/filesystem/corpus/content/tests.rs)
 and the separate [audit gate](../external/content-encryption-experiment.md#implementation-screen).
 
+For [DPC-5](../external/dpc-experiment.md), the [fixture](../../src/filesystem/corpus/dpc/fixture.rs)
+maps each history-gated flat object to its application reference. Reuse
+only the immediate parent's unchanged capabilities. The [codec](../../src/filesystem/corpus/dpc/codec.rs)
+charges CTX framing before choosing compression and authenticates before
+expansion. Keep [grant checks](../../src/filesystem/corpus/dpc/grants.rs)
+and [path answers](../../src/filesystem/corpus/dpc/reads.rs) outside the
+[blind copy loop](../../src/filesystem/corpus/dpc/network.rs). Verify each
+disk before sharing its storage classification. Scope the traffic meter
+to the initiating future, including concurrent pulls. The [collector](../../src/filesystem/corpus/dpc/evidence.rs)
+uses FSX-18 slot checks, not its layout verdicts. Keep [local counters](../../src/filesystem/corpus/dpc/local.rs)
+out of [paired observations](../../src/filesystem/corpus/dpc/report.rs).
+
 The [history case](../../src/filesystem/corpus/history.rs) derives required
 pairs from the workload, not successful builds. Give the fresh writer only
 the final rows and the editor only the prior graph and operation. Check every

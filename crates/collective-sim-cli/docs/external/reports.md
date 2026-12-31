@@ -48,9 +48,24 @@ it does not waive [coverage or floor checks](../../src/compare/engine.rs).
 ## Opt-in product evidence
 
 `product-evidence` uses the separate [ADR 0034](../../../../docs/adrs/0034-qualifying-scorecard-dimensions.md)
-format. The only producer is a **synthetic example**. Its results are not
-measurements of Collective. Run this from the repository root with unused
-output paths:
+format. [Run the installed preview](../../../../scenarios/walkthrough/README.md#run-the-installed-preview)
+for real loopback checks on Linux or macOS. To recheck its output on
+the same platform without running the visits again:
+
+```sh
+cargo run --offline --locked -q -p collective-sim-cli -- \
+  product-evidence validate --suite pr_smoke --case public-preview-v1 \
+  --candidate "$dir/visit.json"
+```
+
+`public-preview-v1` runs one trial per task for either suite label.
+Each `walkthrough` observation records isolated accounts, the executable
+and task hashes, observed actions, verification and peer counts. Compare
+only like environments. Changes are descriptive, not paired seed results.
+There is no `--control`, human trial or clean-machine qualification.
+
+The **synthetic example** below is not a measurement of Collective.
+Run it from the repository root with unused output paths:
 
 ```sh
 dir=$(mktemp -d "$TMPDIR/product-evidence.XXXXXX")

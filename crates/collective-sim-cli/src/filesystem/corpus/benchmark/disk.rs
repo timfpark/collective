@@ -81,7 +81,7 @@ impl Proxies {
         Ok(Json::uint(index as u64))
     }
 
-    pub(super) fn run(self, repeats: usize) -> Result<Json, Error> {
+    pub(in crate::filesystem::corpus) fn run(self, repeats: usize) -> Result<Json, Error> {
         self.0
             .into_iter()
             .map(|sizes| proxy(&sizes, repeats))

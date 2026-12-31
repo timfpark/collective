@@ -23,7 +23,10 @@ use crate::scorecard::RatioPair;
 // The simulator's MemoryLocalStore accepts draft CIDs only. Independently
 // price public-object-v1 from the logical rows in a test-only namespace.
 // Never import a draft object, reuse its identifiers or compare root CIDs.
-fn public_v1(c: &Checkpoint, graph: &Graph) -> Result<u64, Error> {
+pub(in crate::filesystem::corpus) fn public_v1(
+    c: &Checkpoint,
+    graph: &Graph,
+) -> Result<u64, Error> {
     fn write(store: &mut Objects, value: impl EncodeEntity) -> Result<ObjectRef, Error> {
         let mut entity = Vec::new();
         Schema {
@@ -98,7 +101,7 @@ fn public_v1(c: &Checkpoint, graph: &Graph) -> Result<u64, Error> {
     Ok(lengths.iter().sum())
 }
 
-pub(super) struct Item<'a> {
+pub(in crate::filesystem::corpus) struct Item<'a> {
     pub path: &'a str,
     pub cid: Cid,
     pub leaf: Leaf<'a>,
@@ -106,7 +109,10 @@ pub(super) struct Item<'a> {
 
 /// Match each logical occurrence to its actual stored object. Check cuts
 /// independently of the writer, including short final parts.
-pub(super) fn items<'a>(c: &'a Checkpoint, graph: &Graph) -> Result<Vec<Item<'a>>, Error> {
+pub(in crate::filesystem::corpus) fn items<'a>(
+    c: &'a Checkpoint,
+    graph: &Graph,
+) -> Result<Vec<Item<'a>>, Error> {
     let Image::Tree(rows) = &c.image else {
         return Err("expected personal web files".into());
     };

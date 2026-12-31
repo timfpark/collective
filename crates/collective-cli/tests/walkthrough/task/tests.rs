@@ -253,6 +253,9 @@ fn checks_file_bytes_and_each_root_receipt_on_independent_streams() {
     let mut bad_bytes = trace.clone();
     events(&mut bad_bytes)[6]["observation"]["terminal"]["stdout_bytes"] = json!(b"1890");
     assert!(edited(&plan, &bad_bytes).unwrap_err().contains("stdout"));
+    let mut unverified = trace.clone();
+    events(&mut unverified)[6]["observation"]["terminal"]["stderr"] = json!("reader> ");
+    assert!(edited(&plan, &unverified).unwrap_err().contains("stderr"));
     for index in [5, 6] {
         let mut wrong_root = trace.clone();
         let stderr = &mut events(&mut wrong_root)[index]["observation"]["terminal"]["stderr"];

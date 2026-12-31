@@ -27,7 +27,9 @@ Build a [directory](../../src/draft/directory.rs) with `Directory::new`
 and pass it to `encode_entity`. The writer accepts any enumeration order,
 not duplicate or case-colliding names. `Directory::decode` checks the
 entire stored directory before `entries` or `lookup` can expose a result.
-Neither operation needs the children.
+Neither operation needs the children. Like `FILE_V1` and `DATA_V1`,
+`DIRECTORY_V1` exposes the field decoder for experiments that authenticate
+their own payloads. It does not replace CID, schema or link verification.
 
 Use `validate_name` for a single component, not a path. `lookup` matches
 case exactly. Only `Ok(None)` means the name is absent. A hit gives the

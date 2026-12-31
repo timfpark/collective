@@ -226,12 +226,27 @@ async fn visit(
 
 /// Fail the same logical step in each layout, not the same call ordinal.
 /// The browsing reader and subsequent retained read stay fault-free.
-struct ObjectFault {
+pub(super) struct ObjectFault {
     reader: HostId,
     cid: Cid,
     fault: Fault,
     dropped: AtomicBool,
     interrupt: CancellationToken,
+}
+
+pub(super) fn object_fault(
+    reader: HostId,
+    cid: Cid,
+    fault: Fault,
+    interrupt: CancellationToken,
+) -> Arc<ObjectFault> {
+    Arc::new(ObjectFault {
+        reader,
+        cid,
+        fault,
+        dropped: AtomicBool::new(false),
+        interrupt,
+    })
 }
 
 impl NetworkFaultHook for ObjectFault {
@@ -307,16 +322,15 @@ fn run(
         let browse = session(sim, trial.as_ref())?;
         let ids = [cold.ctx.host_id(), browse.ctx.host_id()];
         let fault = if let Some(fault) = target.request.fault {
-            Some(Arc::new(ObjectFault {
-                reader: ids[0],
-                cid: access.fault_cid(target)?.clone(),
+            Some(object_fault(
+                ids[0],
+                access.fault_cid(target)?.clone(),
                 fault,
-                dropped: AtomicBool::new(false),
-                interrupt: trial
+                trial
                     .as_ref()
                     .map(|t| t.interrupt.clone())
                     .unwrap_or_default(),
-            }))
+            ))
         } else {
             None
         };
