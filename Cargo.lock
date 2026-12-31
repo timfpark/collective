@@ -615,6 +615,7 @@ dependencies = [
  "orion",
  "ruzstd",
  "sha2 0.10.9",
+ "signal-hook",
  "swift-bridge",
  "swift-bridge-build",
  "tempfile",

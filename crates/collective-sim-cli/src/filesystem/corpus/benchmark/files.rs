@@ -10,6 +10,7 @@ use collective_storage::LocalStoreError;
 
 use super::super::graph::reader_answer;
 use super::super::{Answer, Case, Edit, Image, Origin, Request, combined, ready, trees};
+use super::cancel;
 use super::disk::{self, Proxies};
 use super::measure::{repeat, time};
 use super::{Error, Graph, Json, Profile, Workload, fsx19, hash, object, require_match, sizes};
@@ -161,6 +162,7 @@ pub(super) fn run(
     let mut publications: Vec<Option<Published>> = Vec::new();
     let mut checkpoints = Vec::new();
     for (i, c) in workload.checkpoints.iter().enumerate() {
+        cancel::check()?;
         let Some(reference) = &control.graphs[i] else {
             checkpoints.push(rows[i].clone());
             publications.push(None);
@@ -220,6 +222,7 @@ pub(super) fn run(
     }
     let mut requests = Vec::new();
     for (i, request) in workload.requests.iter().enumerate() {
+        cancel::check()?;
         let costs = publications[request.target]
             .as_ref()
             .map(|p| request_cost(p.graph(), request, repeats, proxies))

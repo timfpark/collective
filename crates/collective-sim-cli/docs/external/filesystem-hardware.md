@@ -25,17 +25,21 @@ directory on that volume, outside the checkout. Never use personal files,
 an account store, RAM disk, network mount, disk image or container.
 
 - Build separately, one job at a time. Allow extra space and RAM for Cargo.
-  For measurement use a Pi with at least 2 GiB RAM, preferably 4 GiB.
-  The [earlier Mac peaks](../../../../scorecard/records/fsx-18/README.md#local-caveat-not-a-gate)
-  reached 675 MB. The preflight requires **1,536 MiB available**, not just
-  installed (Linux `MemAvailable`; Mac free plus inactive pages). This
-  is an estimate, not a reservation. Stop on swapping or thermal throttling.
+  For measurement use a quiet Pi with at least 2 GiB RAM, preferably 4 GiB
+  (4 GiB is recommended if compiling locally with Cargo). The
+  [earlier Mac peaks](../../../../scorecard/records/fsx-18/README.md#local-caveat-not-a-gate)
+  reached 675 MB (~643 MiB) for `flat` and 172 MB (~164 MiB) for `adaptive`.
+  The preflight requires **1,024 MiB (1 GiB) available**, not just installed
+  (Linux `MemAvailable`; Mac free plus inactive pages), leaving headroom for
+  both measurement and the OS on a 2 GiB Pi. This is an estimate, not a
+  reservation. Stop on swapping or thermal throttling.
 - Require **1 GiB free** before each layout. Approve up to **704 MiB of
   scratch writes per layout**, 2,112 MiB for all three, plus reports,
   filesystem overhead and possible device write amplification. The program
-  checks the actual schedule including warmups and padding before writing.
-  One anonymous file at a time, at most 10 MiB, with two roughly file-sized
-  buffers. The 257-part capacity case does not write a 257 MiB file.
+  checks the actual schedule including warmups and per-slot page padding
+  before writing. One anonymous file at a time, at most 12 MiB, with two
+  roughly file-sized buffers. The 257-part capacity case does not write a
+  257 MiB file.
 - Use an ordinary user. No peers, services or machine-wide cache changes.
   Never automate an elevated command, global flush, cache purge or reboot.
   Any machine-wide intervention needs separate operator approval. Otherwise
@@ -43,21 +47,27 @@ an account store, RAM disk, network mount, disk image or container.
 
 ## Build and dry run
 
-From the repository root in a fresh shell on each device, replace `hardware`
-with the actual public description. Record and compare the printed commits
-before continuing. The optional Swift bridge uses Xcode command line tools
-on Mac only. Resolve Git before changing `TMPDIR` so the Mac developer tools
-do not cache their lookup in the scratch directory.
+From the repository root in a fresh shell on each device, set `TMPDIR` to an
+approved local directory outside the checkout and replace `hardware` with the
+actual public description. Record and compare the printed commits before
+continuing. `--features macos-cold-io` enables the optional Swift bridge using
+Xcode command line tools on macOS only (Linux/Pi builds use `/proc/self/io`
+and `posix_fadvise` without extra features). Resolve Git before changing
+`TMPDIR` so the Mac developer tools do not cache their lookup in the scratch
+directory.
 
 ```sh
 set -eu
 umask 077
 hardware='CPU model and cores, RAM, OS version, medium, interface, filesystem'
+: "${TMPDIR:?set TMPDIR to an approved existing local directory outside the checkout}"
 test -d "$TMPDIR"
+build_features=''
 if [ "$(uname -s)" = Darwin ]; then
   git_bin=$(xcrun --find git)
   export PATH="$(dirname "$git_bin"):$PATH"
   sw_vers -productVersion
+  build_features='--features macos-cold-io'
 fi
 uname -mrs
 test -z "$(git --no-pager status --porcelain)"
@@ -66,8 +76,9 @@ git --no-pager rev-parse HEAD
 rustc -Vv
 cargo -V
 compiler=$(rustc --version)
+# shellcheck disable=SC2086
 cargo build --offline --locked --release -j 1 -p collective-sim-cli \
-  --features macos-cold-io
+  $build_features
 sim=target/release/collective-sim-cli
 work=$(mktemp -d "$TMPDIR/fsx19.XXXXXXXX")
 bench() {
@@ -86,9 +97,10 @@ revision. If stopping here, `rmdir "$work"`.
 
 In the same shell, after approval, let the device cool after the build.
 Use the same order, no concurrent work and no selective retries. Each
-invocation starts one release process. Ctrl-C stops the run. The OS
-reclaims anonymous scratch on exit, including after an error. Reports
-are published without overwriting files. Record any interruption or
+invocation starts one release process. Ctrl-C (`SIGINT`) or `SIGTERM`
+stops the run cleanly, unwinding so temporary output files are removed
+before exit, while the OS reclaims anonymous scratch files automatically.
+Reports are published without overwriting files. Record any interruption or
 failure; discard an incomplete set and use a new directory to start over.
 
 ```sh
@@ -134,26 +146,50 @@ source contents. Neither establishes cold storage. Draft objects stay
 in memory.
 
 For the four read targets inspect `results.fsx19.probes[].storage`.
-Each attempt uses a fresh anonymous file of unrelated bytes. Only its
-preparation write is padded to a whole system page. The two timed passes
-read the original lengths in lookup order and verify every returned byte.
+**Scope of cold probes:** all four probes target the `original` checkpoint
+(where `adaptive` is still flat for both directory and manifest, differing
+from `flat` in Gear 256 KiB chunking — 33 vs 12 lookups on the full scan).
+The transitioned `names-257` and `parts-257` checkpoints remain resident and
+buffered-only because `flat` cannot represent them.
+
+**Cold access geometry (`page_aligned_interleaved_slots_no_readahead`):**
+Each attempt creates a fresh anonymous file of unrelated bytes. Every lookup
+in the verified sequence gets its own page-aligned slot (padded to a whole
+system page) so no two lookups ever share a kernel VM page. Slots are laid
+out in interleaved order in the file (odd lookup indices before even lookup
+indices) and replayed in exact lookup order via positioned reads (`pread`),
+so consecutive lookups jump across the file rather than streaming forward.
+Sequential kernel readahead is disabled on the file descriptor after sync.
+Both the cold pass and the immediate warm pass read the exact logical lookup
+lengths and verify every returned byte.
 
 | Platform | File-local preparation | Independent process counter |
 | --- | --- | --- |
-| Mac/APFS | Enable `F_NOCACHE` before the aligned write, sync, then restore normal caching before reading. | `proc_pid_rusage` (`RUSAGE_INFO_V2`) `ri_diskio_bytesread` |
-| Pi/Linux ext4 | Write, sync, then request `POSIX_FADV_DONTNEED` for this file only. | `/proc/self/io` `read_bytes`, **not** `rchar` |
+| Mac/APFS | Enable `F_NOCACHE` before the aligned write, sync, then restore normal caching (`F_NOCACHE=0`) and disable sequential readahead (`F_RDAHEAD=0`). | `proc_pid_rusage` (`RUSAGE_INFO_V2`) `ri_diskio_bytesread` |
+| Pi/Linux ext4 | Write, sync, then request `POSIX_FADV_DONTNEED` and `POSIX_FADV_RANDOM` for this file only. | `/proc/self/io` `read_bytes`, **not** `rchar` |
 
 Inspect all six `evidence` rows, warmup first. Require successful cache
-control, `physical_bytes_after_read - physical_bytes_before` **exactly**
-`expected_physical_bytes`, then **zero** additional bytes through
-`physical_bytes_after_warm` on the same file. A new process, a successful
-hint or a slow read alone proves nothing. Only `verified_storage_cold`
-reports `cold_read` and `warm_control` timings. Missing controls or
-counters mean `unavailable`; partial, extra, regressing or warm I/O is
-`inconclusive`. Either withholds the whole timing series, even on exit 0.
-Do not pool successful attempts. These counters establish storage-layer
-reads, not cold controller caches, physical media latency, directory
-eviction or durability.
+control, at least `expected_physical_bytes` (the sum of page-aligned slot
+sizes) and at most `max_physical_bytes` on the cold pass
+(`cold_physical_bytes = physical_bytes_after_read - physical_bytes_before`,
+with any process-wide metadata/page overhead recorded in
+`extra_physical_bytes`), then **strictly zero** additional bytes through
+`physical_bytes_after_warm` on the immediate warm repeat (`warm_physical_bytes
+== 0`). Warmup (`evidence[0]`) is recorded for auditability, but a warmup-only
+page fault does not disqualify five clean measured repetitions (`evidence[1..5]`).
+A new process, a successful hint or a slow read alone proves nothing. Only
+`verified_storage_cold` across all five measured repetitions reports
+`cold_read` and `warm_control` timings. Missing controls or counters mean
+`unavailable`; partial cold reads, regressing counters, excessive unrelated
+I/O or any warm physical I/O in a measured repetition is `inconclusive`.
+Either withholds the whole timing series, even on exit 0. Do not pool
+successful attempts.
+
+**Remaining limitations:** these probes use one anonymous file with
+non-contiguous page-aligned slots rather than separate OS files/inodes.
+Counters establish OS storage-layer reads, not cold SSD/microSD controller
+caches, physical media seek latency, filesystem directory/inode eviction,
+end-to-end object store framing or durability.
 
 ## Sanitized report for the maintainer
 

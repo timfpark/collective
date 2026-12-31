@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use tempfile::tempfile;
 
 use super::super::{Image, MIB, Node, WINDOW};
+use super::cancel;
 use super::measure::{summary, time};
 use super::{Error, Json, object};
 
@@ -43,6 +44,7 @@ pub fn input(image: &Image, repeats: usize) -> Result<Json, Error> {
     let mut read = vec![0; length];
     let mut samples = Vec::new();
     for i in 0..=repeats {
+        cancel::check()?;
         file.rewind()?;
         let (_, sample) = time(|| {
             for chunk in read.chunks_mut(WINDOW) {
@@ -95,11 +97,7 @@ impl Proxies {
     }
 }
 
-pub(super) fn read_shape(
-    file: &mut File,
-    sizes: &[usize],
-    received: &mut [u8],
-) -> Result<(), Error> {
+fn read_shape(file: &mut File, sizes: &[usize], received: &mut [u8]) -> Result<(), Error> {
     let mut start = 0;
     for &size in sizes {
         file.read_exact(&mut received[start..start + size])?;
@@ -123,6 +121,7 @@ fn proxy(sizes: &[usize], repeats: usize) -> Result<Json, Error> {
     let mut received = vec![0; len];
     let (mut writes, mut flushes, mut reads) = (Vec::new(), Vec::new(), Vec::new());
     for i in 0..=repeats {
+        cancel::check()?;
         let mut file = tempfile()?;
         rng.fill_bytes(&mut source);
         let (_, write) = time(|| {

@@ -2085,3 +2085,131 @@ fn filesystem_trees_pair_verified_reads_and_compare_only_representable_flat_inpu
         }
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn fsx19_dry_run_enforces_preflight_and_reports_pins() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let work = TempTestDir::new("fsx19-dry-run");
+    let shared = work.path("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let base_args = [
+        "filesystem-benchmark",
+        "--case",
+        "combined",
+        "--layout",
+        "adaptive",
+        "--hardware",
+        "ci-test",
+        "--rustc",
+        "ci-test",
+        "--repeats",
+        "5",
+    ];
+
+    // Non-private TMPDIR must be refused before any fixture work.
+    let bad_tmp = Command::new(BIN_PATH)
+        .current_dir(repo_root())
+        .env("TMPDIR", &shared)
+        .args(base_args)
+        .args(["--fsx-19", "dry-run"])
+        .output()
+        .unwrap();
+    assert!(!bad_tmp.status.success());
+    let bad_tmp_err = String::from_utf8_lossy(&bad_tmp.stderr);
+    #[cfg(any(
+        target_os = "linux",
+        all(target_os = "macos", feature = "macos-cold-io")
+    ))]
+    assert!(
+        bad_tmp_err.contains("private local TMPDIR"),
+        "unexpected stderr: {bad_tmp_err}"
+    );
+    #[cfg(all(target_os = "macos", not(feature = "macos-cold-io")))]
+    assert!(
+        bad_tmp_err.contains("macos-cold-io"),
+        "unexpected stderr: {bad_tmp_err}"
+    );
+
+    // Dry-run refuses --output.
+    let bad_out = Command::new(BIN_PATH)
+        .current_dir(repo_root())
+        .args(base_args)
+        .args(["--fsx-19", "dry-run", "--output", "out.json"])
+        .output()
+        .unwrap();
+    assert!(!bad_out.status.success());
+
+    // Measure mode refuses debug builds.
+    if cfg!(debug_assertions) {
+        let debug_measure = Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args(base_args)
+            .args(["--fsx-19", "measure"])
+            .output()
+            .unwrap();
+        assert!(!debug_measure.status.success());
+        assert!(
+            String::from_utf8_lossy(&debug_measure.stderr).contains("release build"),
+            "unexpected stderr: {}",
+            String::from_utf8_lossy(&debug_measure.stderr)
+        );
+    }
+
+    // With a private 0700 TMPDIR on a supported platform, dry-run prints pinned preflight JSON.
+    #[cfg(any(
+        target_os = "linux",
+        all(target_os = "macos", feature = "macos-cold-io")
+    ))]
+    {
+        let private = work.path("private");
+        fs::create_dir(&private).unwrap();
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let out = Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .env("TMPDIR", &private)
+            .args(base_args)
+            .args(["--fsx-19", "dry-run"])
+            .output()
+            .unwrap();
+        if out.status.success() {
+            let report = TestJson::parse_and_assert_canonical_key_order(
+                &String::from_utf8(out.stdout).unwrap(),
+            );
+            let obj = report.obj();
+            assert_eq!(obj["kind"].as_str(), "fsx19_preflight");
+            assert!(!obj["hardware_qualification"].as_bool());
+            assert_eq!(obj["repeats"].as_u64(), 5);
+            assert_eq!(obj["warmups"].as_u64(), 1);
+            assert_eq!(
+                obj["expected_fixture_sha256"].as_str(),
+                "36b367e5c28e3e14988faad8cfece3e0bc78ce87fb5fcebb2f60abbfedabf803"
+            );
+            assert_eq!(
+                obj["fsx18_policy_sha256"].as_str(),
+                "12151c1e1d4650956fffc0c697ff3602d275d3c5e37230751d485fc76b908bd1"
+            );
+            let res = obj["resources"].obj();
+            assert_eq!(res["minimum_memory_bytes"].as_u64(), 1024 << 20);
+            assert_eq!(res["max_scratch_file_bytes"].as_u64(), 12 << 20);
+            assert_eq!(fs::read_dir(&private).unwrap().count(), 0);
+        } else {
+            // On Linux CI inside a container, TMPDIR may reside on overlayfs/tmpfs rather than
+            // block-backed ext4; verify that only that explicit filesystem preflight failed.
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            #[cfg(target_os = "macos")]
+            panic!("macOS APFS dry-run failed unexpectedly: {stderr}");
+            #[cfg(target_os = "linux")]
+            assert!(
+                stderr.contains("expected local block-backed ext4")
+                    || stderr.contains("at least 1024 MiB available memory")
+                    || stderr.contains("at least 1 GiB free"),
+                "unexpected Linux dry-run failure: {stderr}"
+            );
+        }
+    }
+}

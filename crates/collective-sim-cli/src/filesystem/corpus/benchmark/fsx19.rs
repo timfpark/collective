@@ -6,7 +6,8 @@ mod resources;
 use super::super::gate::observations::{field, number, text};
 use super::super::{build_fingerprint, gate};
 use super::{
-    Benchmark, Error, Json, Links, Profile, SIMULATOR_VERSION, cold, combined, disk, hash, object,
+    Benchmark, Error, Json, Links, Profile, SIMULATOR_VERSION, cancel, cold, combined, disk, hash,
+    object,
 };
 use crate::evidence::code_revision;
 
@@ -194,6 +195,7 @@ impl Plan {
             resources::budget(input, shapes, selected.iter().map(|s| s.3.as_slice()), page)?;
         let mut probes = Vec::new();
         for (target, operation, index, sizes) in selected {
+            cancel::check()?;
             let probe = self
                 .method
                 .probe(&std::env::temp_dir(), sizes, page, REPEATS)?;

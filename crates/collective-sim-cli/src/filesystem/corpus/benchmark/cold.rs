@@ -5,15 +5,17 @@
 mod macos;
 
 use std::fs::File;
-use std::io::{Seek, Write};
+use std::io::Write;
 use std::path::Path;
 
 use collective_runtime::{ChaCha20Rng, DeterministicRng};
 
+use super::cancel;
 use super::measure::{summary, time};
-use super::{Error, Json, disk, object};
+use super::{Error, Json, object};
 
 const BUFFER_SEED: u64 = 634;
+const ACCESS_GEOMETRY: &str = "page_aligned_interleaved_slots_no_readahead";
 
 pub(super) struct Method<C = fn() -> Option<u64>> {
     pub control: &'static str,
@@ -34,13 +36,19 @@ fn linux_read_bytes(io: &str) -> Option<u64> {
 
 #[cfg(target_os = "linux")]
 pub(super) fn native() -> Result<Method, Error> {
-    use nix::fcntl::{PosixFadviseAdvice::POSIX_FADV_DONTNEED, posix_fadvise};
+    use nix::fcntl::{
+        PosixFadviseAdvice::{POSIX_FADV_DONTNEED, POSIX_FADV_RANDOM},
+        posix_fadvise,
+    };
 
     Ok(Method {
-        control: "POSIX_FADV_DONTNEED on the synced file",
+        control: "POSIX_FADV_DONTNEED + POSIX_FADV_RANDOM on the synced file",
         counter: "/proc/self/io read_bytes",
         before_write: |_| true,
-        after_sync: |file| posix_fadvise(file, 0, 0, POSIX_FADV_DONTNEED).is_ok(),
+        after_sync: |file| {
+            posix_fadvise(file, 0, 0, POSIX_FADV_DONTNEED).is_ok()
+                && posix_fadvise(file, 0, 0, POSIX_FADV_RANDOM).is_ok()
+        },
         read_bytes: || linux_read_bytes(&std::fs::read_to_string("/proc/self/io").ok()?),
     })
 }
@@ -48,10 +56,10 @@ pub(super) fn native() -> Result<Method, Error> {
 #[cfg(all(target_os = "macos", feature = "macos-cold-io"))]
 pub(super) fn native() -> Result<Method, Error> {
     Ok(Method {
-        control: "F_NOCACHE for fresh aligned write only; restore caching after sync",
+        control: "F_NOCACHE for fresh aligned write; restore caching and set F_RDAHEAD=0 after sync",
         counter: "proc_pid_rusage RUSAGE_INFO_V2 ri_diskio_bytesread",
         before_write: |file| macos::no_cache(file, true),
-        after_sync: |file| macos::no_cache(file, false),
+        after_sync: |file| macos::no_cache(file, false) && macos::read_ahead(file, false),
         read_bytes: macos::read_bytes,
     })
 }
@@ -84,11 +92,95 @@ impl Status {
     }
 }
 
-fn classify(expected: u64, counters: [Option<u64>; 3]) -> Status {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Slot {
+    file_offset: usize,
+    dest_offset: usize,
+    len: usize,
+}
+
+/// Place each lookup in its own page-aligned slot, interleaving odd lookup
+/// indices before even indices so consecutive reads jump across the file and
+/// never share a VM page or trigger forward-sequential coalescing.
+fn slot_layout(sizes: &[usize], page: usize) -> Result<(usize, Vec<Slot>), Error> {
+    if page == 0 || !page.is_power_of_two() || sizes.is_empty() {
+        return Err("invalid cold probe page or access shape".into());
+    }
+    let mut offsets = vec![0usize; sizes.len()];
+    let mut padded = 0usize;
+    for index in (1..sizes.len())
+        .step_by(2)
+        .chain((0..sizes.len()).step_by(2))
+    {
+        let len = sizes[index];
+        if len == 0 {
+            return Err("zero-length cold probe access".into());
+        }
+        let slot_bytes = len
+            .checked_next_multiple_of(page)
+            .ok_or("cold probe slot overflow")?;
+        offsets[index] = padded;
+        padded = padded
+            .checked_add(slot_bytes)
+            .ok_or("cold probe file overflow")?;
+    }
+    let mut slots = Vec::with_capacity(sizes.len());
+    let mut dest = 0usize;
+    for (index, &len) in sizes.iter().enumerate() {
+        slots.push(Slot {
+            file_offset: offsets[index],
+            dest_offset: dest,
+            len,
+        });
+        dest = dest.checked_add(len).ok_or("cold probe buffer overflow")?;
+    }
+    Ok((padded, slots))
+}
+
+#[cfg(unix)]
+fn read_slots(file: &File, slots: &[Slot], received: &mut [u8]) -> Result<(), Error> {
+    use std::os::unix::fs::FileExt;
+
+    for slot in slots {
+        file.read_exact_at(
+            &mut received[slot.dest_offset..slot.dest_offset + slot.len],
+            slot.file_offset as u64,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn read_slots(file: &mut File, slots: &[Slot], received: &mut [u8]) -> Result<(), Error> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    for slot in slots {
+        file.seek(SeekFrom::Start(slot.file_offset as u64))?;
+        file.read_exact(&mut received[slot.dest_offset..slot.dest_offset + slot.len])?;
+    }
+    Ok(())
+}
+
+fn verify_slots(source: &[u8], slots: &[Slot], received: &[u8]) -> bool {
+    slots.iter().all(|slot| {
+        received[slot.dest_offset..slot.dest_offset + slot.len]
+            == source[slot.file_offset..slot.file_offset + slot.len]
+    })
+}
+
+fn max_cold_bytes(expected: u64, page: usize) -> u64 {
+    let allowance = (expected / 4).max(16 * page as u64);
+    expected.saturating_add(allowance)
+}
+
+fn classify(expected: u64, max_expected: u64, counters: [Option<u64>; 3]) -> Status {
     let [Some(before), Some(after), Some(warm)] = counters else {
         return Status::Unavailable;
     };
-    if expected > 0 && after.checked_sub(before) == Some(expected) && warm == after {
+    let Some(cold_delta) = after.checked_sub(before) else {
+        return Status::Inconclusive;
+    };
+    if expected > 0 && cold_delta >= expected && cold_delta <= max_expected && warm == after {
         Status::Verified
     } else {
         Status::Inconclusive
@@ -105,9 +197,10 @@ impl<C: Fn() -> Option<u64>> Method<C> {
         Ok(())
     }
 
-    /// One fresh file per attempt. Round only the preparation write to a
-    /// whole page; replay the exact logical lengths in both timed reads.
-    /// Even one uncertain pair withholds the entire cold summary.
+    /// One fresh file per attempt with page-aligned, interleaved slots so each
+    /// lookup incurs an independent cold access without sequential readahead.
+    /// Warmup evidence is recorded separately; any uncertain measured pair
+    /// withholds the entire cold and warm timing series.
     pub(super) fn probe(
         &self,
         dir: &Path,
@@ -115,8 +208,13 @@ impl<C: Fn() -> Option<u64>> Method<C> {
         page: usize,
         repeats: usize,
     ) -> Result<Json, Error> {
-        let bytes = sizes.iter().sum::<usize>();
-        let padded = bytes.next_multiple_of(page);
+        let bytes = sizes
+            .iter()
+            .try_fold(0usize, |acc, &n| acc.checked_add(n))
+            .ok_or("cold probe logical byte overflow")?;
+        let (padded, slots) = slot_layout(sizes, page)?;
+        let expected = padded as u64;
+        let max_expected = max_cold_bytes(expected, page);
         let mut rng = ChaCha20Rng::from_seed_u64(BUFFER_SEED);
         let mut allocation = vec![0; padded + page];
         let start = allocation.as_ptr().align_offset(page);
@@ -124,8 +222,13 @@ impl<C: Fn() -> Option<u64>> Method<C> {
         let mut received = vec![0; bytes];
         let mut evidence = Vec::new();
         let (mut first, mut warm) = (Vec::new(), Vec::new());
-        let mut status = Status::Verified;
+        let mut status = if repeats == 0 {
+            Status::Unavailable
+        } else {
+            Status::Verified
+        };
         for i in 0..=repeats {
+            cancel::check()?;
             rng.fill_bytes(source);
             let mut file = tempfile::tempfile_in(dir)?;
             let mut controlled = (self.before_write)(&file);
@@ -136,19 +239,23 @@ impl<C: Fn() -> Option<u64>> Method<C> {
             }
             let mut counters = [None; 3];
             if controlled {
-                file.rewind()?;
                 received.fill(0);
                 counters[0] = (self.read_bytes)();
-                let (_, candidate) = time(|| disk::read_shape(&mut file, sizes, &mut received))?;
+                #[cfg(unix)]
+                let (_, candidate) = time(|| read_slots(&file, &slots, &mut received))?;
+                #[cfg(not(unix))]
+                let (_, candidate) = time(|| read_slots(&mut file, &slots, &mut received))?;
                 counters[1] = (self.read_bytes)();
-                if received != source[..bytes] {
+                if !verify_slots(source, &slots, &received) {
                     return Err("cold proxy readback mismatch".into());
                 }
-                file.rewind()?;
                 received.fill(0);
-                let (_, negative) = time(|| disk::read_shape(&mut file, sizes, &mut received))?;
+                #[cfg(unix)]
+                let (_, negative) = time(|| read_slots(&file, &slots, &mut received))?;
+                #[cfg(not(unix))]
+                let (_, negative) = time(|| read_slots(&mut file, &slots, &mut received))?;
                 counters[2] = (self.read_bytes)();
-                if received != source[..bytes] {
+                if !verify_slots(source, &slots, &received) {
                     return Err("warm negative control readback mismatch".into());
                 }
                 if i != 0 {
@@ -156,14 +263,26 @@ impl<C: Fn() -> Option<u64>> Method<C> {
                     warm.push(negative);
                 }
             }
-            let outcome = classify(padded as u64, counters);
-            status = status.max(outcome);
+            let outcome = classify(expected, max_expected, counters);
+            if i > 0 {
+                status = status.max(outcome);
+            }
+            let cold_delta = counters[0]
+                .zip(counters[1])
+                .and_then(|(b, a)| a.checked_sub(b));
+            let warm_delta = counters[1]
+                .zip(counters[2])
+                .and_then(|(a, w)| w.checked_sub(a));
+            let extra = cold_delta.and_then(|d| d.checked_sub(expected));
             evidence.push(object([
                 ("warmup", Json::Bool(i == 0)),
                 ("cache_control_succeeded", Json::Bool(controlled)),
                 ("physical_bytes_before", Json::opt_uint(counters[0])),
                 ("physical_bytes_after_read", Json::opt_uint(counters[1])),
                 ("physical_bytes_after_warm", Json::opt_uint(counters[2])),
+                ("cold_physical_bytes", Json::opt_uint(cold_delta)),
+                ("extra_physical_bytes", Json::opt_uint(extra)),
+                ("warm_physical_bytes", Json::opt_uint(warm_delta)),
                 ("status", Json::string(outcome.name())),
             ]));
         }
@@ -176,10 +295,12 @@ impl<C: Fn() -> Option<u64>> Method<C> {
         };
         Ok(object([
             ("status", Json::string(status.name())),
+            ("access_geometry", Json::string(ACCESS_GEOMETRY)),
             ("buffer_seed", Json::uint(BUFFER_SEED)),
             ("accesses", Json::uint(sizes.len() as u64)),
             ("bytes", Json::uint(bytes as u64)),
-            ("expected_physical_bytes", Json::uint(padded as u64)),
+            ("expected_physical_bytes", Json::uint(expected)),
+            ("max_physical_bytes", Json::uint(max_expected)),
             ("evidence", Json::Array(evidence)),
             ("cold_read", timing(&first)),
             ("warm_control", timing(&warm)),

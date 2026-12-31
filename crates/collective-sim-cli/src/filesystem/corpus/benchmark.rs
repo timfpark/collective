@@ -1,6 +1,7 @@
 //! FSX-12: one public layout per process. Reuse the simulation's control
 //! and oracle, but never put real observations into a replay fingerprint.
 
+mod cancel;
 mod cold;
 pub(super) mod disk;
 mod files;
@@ -12,7 +13,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env::consts::{ARCH, OS};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use collective_fs::draft::catalog::Layout;
 use collective_fs::draft::file::FileSchema;
@@ -217,6 +218,7 @@ impl Benchmark {
     }
 
     pub(crate) fn execute(&self) -> Result<(), Error> {
+        cancel::install()?;
         let mut profiles = BTreeMap::new();
         let links = Links::load()?;
         let plan = if let Some(mode) = self.fsx19 {
@@ -229,6 +231,7 @@ impl Benchmark {
         } else {
             None
         };
+        cancel::check()?;
         for (name, _) in PROFILES {
             let (hash, _) = links.broadband(name, PUBLISHER_BUDGET)?;
             profiles.insert(
@@ -245,6 +248,7 @@ impl Benchmark {
             let fingerprint = hash(&workload.json(self.case))?;
             Ok((workload, fingerprint))
         })?;
+        cancel::check()?;
         if plan.is_some() {
             fsx19::check_fixture(&fingerprint)?;
         }
@@ -278,7 +282,9 @@ impl Benchmark {
             )
         })?;
         drop(workload);
+        cancel::check()?;
         let proxies = proxies.run(self.repeats)?;
+        cancel::check()?;
         if let Some(plan) = &plan {
             plan.check_revision()?;
         }
@@ -327,11 +333,7 @@ impl Benchmark {
             ("disk_proxies", proxies),
         ]).to_canonical_pretty()?;
         if let Some(path) = &self.output {
-            let mut file =
-                NamedTempFile::new_in(path.parent().ok_or("expected a report filename")?)?;
-            file.write_all(report.as_bytes())?;
-            file.persist_noclobber(path)
-                .map_err(|e| format!("failed to save new benchmark report: {}", e.error))?;
+            persist_report(path, &report)?;
             println!(
                 "Local {} {} {fingerprint} ({} repeats, not scored)",
                 self.case.name(),
@@ -339,6 +341,7 @@ impl Benchmark {
                 self.repeats
             );
         } else {
+            cancel::check()?;
             io::stdout().write_all(report.as_bytes())?;
         }
         if failures.is_empty() {
@@ -347,6 +350,25 @@ impl Benchmark {
             Err(format!("{} disqualified: {}", self.layout, failures.join("; ")).into())
         }
     }
+}
+
+fn persist_report(path: &Path, report: &str) -> Result<(), Error> {
+    persist_report_with(path, report, cancel::check)
+}
+
+fn persist_report_with(
+    path: &Path,
+    report: &str,
+    check_cancel: impl Fn() -> Result<(), Error>,
+) -> Result<(), Error> {
+    check_cancel()?;
+    let mut file = NamedTempFile::new_in(path.parent().ok_or("expected a report filename")?)?;
+    file.write_all(report.as_bytes())?;
+    file.as_file().sync_all()?;
+    check_cancel()?;
+    file.persist_noclobber(path)
+        .map_err(|e| format!("failed to save new benchmark report: {}", e.error))?;
+    Ok(())
 }
 
 pub(super) fn require_match<P: PartialEq>(

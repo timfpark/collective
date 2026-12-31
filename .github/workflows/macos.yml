@@ -12,6 +12,7 @@ on:
       - crates/collective-sim/src/host.rs
       - crates/collective-sim/src/simulator.rs
       - crates/collective-sim/src/store.rs
+      - crates/collective-sim-cli/**
       - crates/collective-storage-fs/**
       - crates/collective-storage-trial/**
       - crates/collective-storage/**
@@ -64,6 +65,16 @@ jobs:
 
       - name: Test the storage trial harness and macOS I/O bridge
         run: cargo test --locked -p collective-storage-trial
+
+      - name: Lint the simulation CLI with the macOS cold-I/O bridge
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}/tools/lints/edge
+        run: cargo clippy --locked --all-targets --features macos-cold-io -p collective-sim-cli -- -D warnings
+
+      - name: Test the macOS cold-I/O bridge and FSX-19 preflight
+        run: |
+          cargo test --locked -p collective-sim-cli --features macos-cold-io --bin collective-sim-cli filesystem::corpus::benchmark::
+          cargo test --locked -p collective-sim-cli --features macos-cold-io --test sim_cli_e2e fsx19_dry_run_enforces_preflight_and_reports_pins
 
       - name: Test bundle packaging without signing credentials
         run: node --test tools/tests/package-macos.test.js

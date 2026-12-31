@@ -4,6 +4,10 @@ func fsxNoCache(fd: Int32, value: Int32) -> Int32 {
     fcntl(fd, F_NOCACHE, value)
 }
 
+func fsxReadAhead(fd: Int32, value: Int32) -> Int32 {
+    fcntl(fd, F_RDAHEAD, value)
+}
+
 func fsxDiskReadBytes(out: UnsafeMutablePointer<UInt64>) -> Int32 {
     var info = rusage_info_v2()
     let status = withUnsafeMutablePointer(to: &info) { ptr in
