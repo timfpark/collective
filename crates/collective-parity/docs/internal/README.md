@@ -23,6 +23,11 @@ without promoting a verified position to a readable directory.
   device and inode. Use an unnamed socket pair for the disposable item and
   barrier handshake. Bound waits, reap workers, require empty output and
   let only the parent clean up.
+- [Catalog tests](../../tests/storage_parity/process/catalog.rs): Start
+  isolated test workers at fixed paths under the verified fixture, with
+  the private account outside both trees. Use the real account lock and
+  pass each authenticated metadata row to the library's retention classifier.
+  Only the harness assembles the sample save batch. No CLI or key service.
 - [Scanner](../../tests/storage_parity/scan.rs): Match fingerprints against
   whole files and filenames before cleanup. Keep observations in memory.
   [Access](../../tests/storage_parity/access.rs) and [damage](../../tests/storage_parity/tamper.rs)

@@ -1,0 +1,22 @@
+[package]
+name = "collective-working-folder"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Checked working-folder bindings and account-local edition history for Collective."
+
+[package.metadata.collective]
+kind = "implementation"
+runtime = "io"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+collective-fs = { path = "../collective-fs" }
+collective-object = { path = "../collective-object" }
+collective-runtime = { path = "../collective-runtime" }
+collective-storage = { path = "../collective-storage" }
+rustix = { workspace = true, features = ["fs", "std"] }
+
+[lints]
+workspace = true

@@ -14,7 +14,8 @@ use collective_fs::draft::file::MAX_FILE_BYTES;
 use collective_fs::draft::snapshot::{Snapshot, SnapshotEntry, SnapshotLimits, build_snapshot};
 use collective_fs::draft::{MAX_PATH_BYTES, MAX_PATH_COMPONENTS};
 use collective_object::{FormatPolicy, ObjectError};
-use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, statat};
+use collective_working_folder::{open_child, open_root};
+use rustix::fs::{AtFlags, Dir, FileType, Stat, fstat, statat};
 
 use crate::session::STORE_BYTES;
 
@@ -91,49 +92,6 @@ pub(crate) fn build<'a>(
         ));
     }
     Ok(snapshot)
-}
-
-pub(crate) fn open_root(path: &Path) -> io::Result<File> {
-    // Reject links in the caller's path too, including before a trailing slash.
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    #[cfg(target_os = "linux")]
-    let root = fs::openat2(
-        fs::CWD,
-        path,
-        flags,
-        Mode::empty(),
-        fs::ResolveFlags::NO_SYMLINKS,
-    )?;
-    #[cfg(target_os = "macos")]
-    let root = fs::open(path, flags | OFlags::NOFOLLOW_ANY, Mode::empty())?;
-    Ok(root.into())
-}
-
-/// `name` must be one validated component, never a path.
-pub(crate) fn open_child(parent: &File, name: &str, kind: FileType) -> io::Result<File> {
-    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-    let flags = match kind {
-        FileType::Directory => flags | OFlags::DIRECTORY,
-        // A substitution between statat and openat must not block on a FIFO.
-        FileType::RegularFile => flags | OFlags::NONBLOCK | OFlags::NOCTTY,
-        _ => {
-            return Err(io::Error::new(
-                ErrorKind::Unsupported,
-                "unsupported directory entry",
-            ));
-        }
-    };
-    #[cfg(target_os = "linux")]
-    let child = fs::openat2(
-        parent,
-        name,
-        flags,
-        Mode::empty(),
-        fs::ResolveFlags::BENEATH | fs::ResolveFlags::NO_XDEV,
-    )?;
-    #[cfg(target_os = "macos")]
-    let child = fs::openat(parent, name, flags, Mode::empty())?;
-    Ok(child.into())
 }
 
 struct Input {
