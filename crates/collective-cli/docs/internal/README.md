@@ -266,6 +266,17 @@ release.
 
 ## Walkthrough evidence
 
+The [offline counter](../../examples/count_walkthrough.rs) checks the
+[versioned task and synthetic trace](../../../../scenarios/walkthrough/README.md).
+The [schema](../../tests/walkthrough/task/schema.rs) separates planned steps
+from observed actions. The [validator](../../tests/walkthrough/task/mod.rs)
+builds the expected root from the same two files as the process test,
+checks action order and receipts, then counts each role separately.
+Run only the [offline cases](../../tests/walkthrough/task/tests.rs) with
+`cargo test --locked -p collective-cli --test walkthrough task::`.
+Running a manifest against the installed binary is separate work
+([#483](https://github.com/timfpark/collective/issues/483)).
+
 Run the same preview task at `0e98bd6b7b23` (measurement only, unchanged
 CLI) and at this change. From each checkout:
 
@@ -274,9 +285,7 @@ cargo test --locked -p collective-cli --test walkthrough \
   visitor_opens_the_suggested_page_in_four_actions -- --exact --nocapture
 ```
 
-Until [#474](https://github.com/timfpark/collective/issues/474) and
-[#483](https://github.com/timfpark/collective/issues/483) provide task
-manifests and a runner, the installed-binary test counts the same
+The installed-binary test counts the same
 **four visitor actions** in both runs: install, transfer one link, join,
 open. With synthetic files provided, the publisher separately installs,
 runs `serve` and confirms. Help and status come after the first verified
