@@ -19,6 +19,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aegis"
+version = "0.9.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28a2d793784cba599ce942ba5df184b69f439604af3ede74d696be9cf6689a8b"
+dependencies = [
+ "cc",
+ "softaes",
+]
+
+[[package]]
 name = "aes"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -579,6 +589,7 @@ dependencies = [
 name = "collective-sim-cli"
 version = "0.1.0"
 dependencies = [
+ "aegis",
  "brotli",
  "chacha20",
  "collective-fs",
@@ -593,6 +604,7 @@ dependencies = [
  "jpeg-encoder",
  "lz4_flex",
  "nix",
+ "orion",
  "ruzstd",
  "sha2 0.10.9",
  "tempfile",
@@ -1571,6 +1583,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "orion"
+version = "0.18.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84f0aada8804ae528b6e68c4b3c255d41a6ed3d6dfbc4e0d5e90c3af728dbbb6"
+dependencies = [
+ "cmov",
+ "fiat-crypto",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2001,6 +2025,12 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "softaes"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c63890bd112432d974bab5e562a256e2ea23c6b690c02f0e2210d774e6ead2b"
 
 [[package]]
 name = "sponge-cursor"
