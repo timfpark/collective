@@ -50,7 +50,8 @@ amended 2026-12-29 by [ADR 0033](./0033-public-releases-and-local-history.md);
 amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
 amended 2026-12-30 by
 [ADR 0036](./0036-private-saves-and-adaptive-compression.md);
-amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md)
+amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md);
+amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md)
 
 *The folder still has one local history. Under ADR 0033, publication
 consumes a separate pending public commit, never the folder tip. A
@@ -70,6 +71,10 @@ a separate, explicitly reviewed public tree.*
 *ADR 0039 allows independent offers once named sharing ships. Confirm
 each saved public tree separately. Neither a later save nor withdrawal
 of another offer changes that permission.*
+
+*ADR 0041 adds a separate first-use question before the registration
+examples below. Preparing storage does not register the folder, and
+declining registration leaves a prepared store intact.*
 
 ## A volunteer's first correction
 

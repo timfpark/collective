@@ -38,9 +38,9 @@ new network access. Only confirmed sharing opens a peer listener. Reject
 private and Tor-only inputs before dialing.
 
 Status: Accepted; amended 2026-12-31 by
-[ADR 0041](./0041-direct-loopback-sessions.md)
+[ADR 0042](./0042-direct-loopback-sessions.md)
 
-*ADR 0041 selects rustls, contact-specific trust and a standard proof
+*ADR 0042 selects rustls, contact-specific trust and a standard proof
 to qualify for the first direct loopback read. The test root and
 experimental proof below remain lab candidates only. No implementation
 or lab is authorized.*
