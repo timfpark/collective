@@ -154,7 +154,7 @@ Status: Accepted; amended 2026-12-23 by
 amended 2026-12-26 by [ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
 amended 2026-12-27 by [ADR 0023](./0023-working-folders-and-local-editions.md);
 amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
-amended 2026-12-31 by [ADR 0040](./0040-read-only-snapshot-mounts.md)
+amended 2026-12-31 by [ADR 0041](./0041-read-only-snapshot-mounts.md)
 
 *ADR 0019 supersedes the managed host default, automatic donation of spare
 capacity and examples mixing verification messages with file output.
@@ -170,7 +170,7 @@ The folder is the draft. Saving locally and publishing remain separate.*
 output. Review a saved edition against the last public release. Report
 signing, announcement, sharing and confirmed copies separately.*
 
-*ADR 0040 replaces the mounted walkthrough and its step count for the
+*ADR 0041 replaces the mounted walkthrough and its step count for the
 first trial. Attach selected readers explicitly to one read-only view.
 Try Linux FUSE only, with synthetic snapshots. No mount on join, writable
 overlay or automatic browser fallback. Count setup and confirmation.*
