@@ -49,27 +49,23 @@ not guarantees about the current implementation.
 
 ## Subsystem to ADR lookup
 
-| Subsystem | Crates / directories | Key ADRs |
-| --- | --- | --- |
-| Stored formats, CIDs, codecs & access control | `collective-object`, `spec/` | [0002](./docs/adrs/0002-immutable-content-addressed-merkle-dags.md), [0003](./docs/adrs/0003-storage-objects-and-application-entities.md), [0004](./docs/adrs/0004-implementation-language-and-stored-formats.md), [0009](./docs/adrs/0009-self-describing-cids-and-composable-codecs.md), [0010](./docs/adrs/0010-read-access-control-key-distribution-and-revocation.md) |
-| Application schemas & read-only filesystem | `collective-fs`, `spec/` | [0003](./docs/adrs/0003-storage-objects-and-application-entities.md), [0009](./docs/adrs/0009-self-describing-cids-and-composable-codecs.md), [0016](./docs/adrs/0016-application-entity-schemas.md), [0018](./docs/adrs/0018-read-only-filesystem.md) |
-| Local-first storage, budgets & retention | `collective-storage`, `collective-host` | [0001](./docs/adrs/0001-decentralized-local-first-storage.md), [0002](./docs/adrs/0002-immutable-content-addressed-merkle-dags.md), [0003](./docs/adrs/0003-storage-objects-and-application-entities.md), [0010](./docs/adrs/0010-read-access-control-key-distribution-and-revocation.md), [0012](./docs/adrs/0012-threat-model-and-privacy-goals.md), [0013](./docs/adrs/0013-commit-history-edition-chaining-and-mutable-heads.md) |
-| Networking, transport & privacy | `collective-transport`, `collective-host`, `collective-http` | [0006](./docs/adrs/0006-transport-independent-service-interfaces.md), [0009](./docs/adrs/0009-self-describing-cids-and-composable-codecs.md), [0010](./docs/adrs/0010-read-access-control-key-distribution-and-revocation.md), [0012](./docs/adrs/0012-threat-model-and-privacy-goals.md) |
-| Versioning & Merkle DAG edits | `collective-host`, `collective-object` | [0001](./docs/adrs/0001-decentralized-local-first-storage.md), [0002](./docs/adrs/0002-immutable-content-addressed-merkle-dags.md), [0003](./docs/adrs/0003-storage-objects-and-application-entities.md), [0010](./docs/adrs/0010-read-access-control-key-distribution-and-revocation.md), [0013](./docs/adrs/0013-commit-history-edition-chaining-and-mutable-heads.md) |
-| Standalone runtime | `collective-runtime`, `collective-tokio` | [0005](./docs/adrs/0005-deterministic-simulated-network.md), [0007](./docs/adrs/0007-workspace-layout-and-dependency-rules.md) |
-| Deterministic simulation & scorecard | `collective-runtime`, `collective-sim`, `collective-sim-cli`, `scenarios/`, `scorecard/` | [0005](./docs/adrs/0005-deterministic-simulated-network.md), [0006](./docs/adrs/0006-transport-independent-service-interfaces.md), [0007](./docs/adrs/0007-workspace-layout-and-dependency-rules.md), [0008](./docs/adrs/0008-scorecard-for-evaluating-changes.md), [0012](./docs/adrs/0012-threat-model-and-privacy-goals.md) |
-| User workflows & filesystem UX | `collective-cli`, `collective-host` (future `collective-mount`) | [0001](./docs/adrs/0001-decentralized-local-first-storage.md), [0007](./docs/adrs/0007-workspace-layout-and-dependency-rules.md), [0010](./docs/adrs/0010-read-access-control-key-distribution-and-revocation.md), [0011](./docs/adrs/0011-user-walkthrough-and-day-1-day-2-workflows.md), [0012](./docs/adrs/0012-threat-model-and-privacy-goals.md), [0013](./docs/adrs/0013-commit-history-edition-chaining-and-mutable-heads.md), [0019](./docs/adrs/0019-cli-sessions-and-hosting-consent.md) |
-| Workspace layout & tooling | `Cargo.toml`, `tools/` | [0004](./docs/adrs/0004-implementation-language-and-stored-formats.md), [0007](./docs/adrs/0007-workspace-layout-and-dependency-rules.md) |
+The [ADR index](./docs/adrs/README.md#records) is the authoritative
+subsystem map. Search `Subsystems` for each affected area and scan `Summary`
+for relevant decisions. Follow the amendment links in each `Decision summary`
+before applying the original rule, even if the later record lists different
+subsystems. Add new decisions to the index, not to this guide.
 
 ## Verification commands
 
 Run targeted checks while iterating, and always run `./tools/check` before
-committing:
+committing. It compares PR smoke results against the
+[active Stage 2 scorecard](./scorecard/README.md#status) baseline and
+thresholds for dimensions 1–4, separately for direct and simulated Tor links.
 
 ```sh
 ./tools/check-workspace-deps                       # Workspace policy rules
 cargo test --locked -p <crate>                     # Single-crate tests
-cargo run --locked -p collective-sim-cli -- smoke  # Stage 1 PR smoke suite
+cargo run --locked -p collective-sim-cli -- smoke  # PR smoke (no comparison)
 node --test tools/tests/*.test.js                  # Tooling self-tests
 ./tools/check                                      # Mandatory full validation
 ```

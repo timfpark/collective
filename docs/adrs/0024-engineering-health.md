@@ -18,6 +18,9 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amended 2026-12-28 by
+[ADR 0029](./0029-crash-recovery-coverage.md)
+
 **Time the checks contributors already run. Keep extra builds and coverage
 off the path to review.** Show where the time went and which behavior a
 change leaves untested. Collect a baseline before warning about slowdowns.
@@ -38,9 +41,6 @@ sets advisory developer experience policy, not a ninth dimension of
 [ADR 0008](./0008-scorecard-for-evaluating-changes.md). It changes no
 existing check, timeout, workflow, tool installation, merge rule, product
 baseline, threshold or scenario.
-
-Status: Accepted; amended 2026-12-28 by
-[ADR 0029](./0029-crash-recovery-coverage.md)
 
 ## Which wait got longer?
 

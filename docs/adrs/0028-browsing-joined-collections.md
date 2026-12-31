@@ -19,6 +19,12 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amends
+[ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
+amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
+amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md);
+amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md)
+
 **Join several snapshots under one owner.** Give each snapshot's verified
 root directory a temporary local name (an **alias**). `collective ls`
 lists those names without asking peers. `collective open town/page-07.txt`
@@ -36,12 +42,6 @@ changes the command-line interface (CLI) design, not the
 Keep the preview public, in memory, on explicit same-machine loopback
 addresses only, with 0 B donated. No persistent joins, new link or object
 formats, mounts, private authoring or wider network access.
-
-Status: Accepted; amends
-[ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
-amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
-amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md);
-amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md)
 
 *ADR 0035 adds `join --as` and local `rename` and shortens default
 notices. It preserves the snapshot binding, navigation from `[/] reader>`,

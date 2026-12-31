@@ -20,17 +20,16 @@ deliberate decision from an accident.
 Decisions that have not been made yet carry a story in the Github Backlog
 alongside the delivery work they unblock.
 
-Every subsystem shares this log and its numbering, including decisions that
-affect only one subsystem. ADR and backlog numbers are independent. Each record
-starts with a concise and highly readable `Decision summary` so contributors
-and coding agents can read the active decisions without paging through
-rejected options, and lists the subsystems it governs in its `subsystems`
-frontmatter repeated in the `Subsystems` column below.
+Every subsystem shares this log and its numbering. ADR and backlog numbers
+are independent.
 
-When a new ADR amends one or more earlier ADRs, record the amendment
-bidirectionally: list `amends [ADR NNNN](./NNNN-slug.md)` on the new ADR's
-`Status` line and add `amended YYYY-MM-DD by [ADR NNNN](./NNNN-slug.md)` to
-each amended ADR's `Status` line.
+Find your area in `Subsystems`, which mirrors the `subsystems` list in each
+record's frontmatter. Scan `Summary` for relevant decisions. `amends` names
+earlier records and `amended by` names later ones. Before applying the
+original rule, follow the `Status` links at the start of the amended
+record's `Decision summary`.
+
+See the [authoring guide](./AGENTS.md) to add or amend a record.
 
 ## Records
 
@@ -40,9 +39,9 @@ each amended ADR's `Status` line.
 | [0002](./0002-immutable-content-addressed-merkle-dags.md)             | Immutable, content-addressed Merkle DAGs                        | Storage, Filesystem, Versioning, Networking             | A root CID identifies an immutable edition. Readers verify one page along its path from the root. Edits write a new root and reuse unchanged objects.                                      | Accepted |
 | [0003](./0003-storage-objects-and-application-entities.md)            | Storage objects and application entities                        | Storage, Filesystem, Versioning, Networking             | Each object lists the children it needs beside an opaque payload. Hosts follow links to keep a dataset or shard they cannot read. Only readers can detect a wrong list.                    | Accepted |
 | [0004](./0004-implementation-language-and-stored-formats.md)          | Implementation language and language-independent stored formats | Storage, Filesystem, Versioning, Networking, Simulation | Collective's hosts and tools use Rust for repeatable async simulation, memory safety, and native binaries. Published byte specs and test vectors define stored formats.                    | Accepted |
-| [0005](./0005-deterministic-simulated-network.md)                     | Deterministic simulated network                                 | Storage, Networking, Simulation                         | Real host code runs on a single-threaded executor with injected clock, randomness, tasks, storage, and wire-encoded transport so one seed repeats thousands of hosts.                      | Accepted |
-| [0006](./0006-transport-independent-service-interfaces.md)            | Transport-independent service interfaces                        | Storage, Networking, Simulation                         | Local storage stays separate from a narrow runtime-neutral peer transport seam carrying wire bytes and chunked streams; direct TCP and isolated Tor share HTTP/1.1.                        | Accepted |
-| [0007](./0007-workspace-layout-and-dependency-rules.md)               | Workspace layout and dependency rules                           | Storage, Filesystem, Versioning, Networking, Simulation | Single-responsibility crates use four kinds (`kit`, `contract`, `implementation`, `binary`) plus runtime tiers enforced by `no_std`, Clippy, and `cargo metadata`.                         | Accepted |
+| [0005](./0005-deterministic-simulated-network.md)                     | Deterministic simulated network                                 | Storage, Networking, Simulation                         | Real host code runs on a single-threaded executor with injected clock, randomness, tasks, storage, and wire-encoded transport so one seed repeats thousands of hosts (amended by 0007).    | Accepted |
+| [0006](./0006-transport-independent-service-interfaces.md)            | Transport-independent service interfaces                        | Storage, Networking, Simulation                         | Local storage stays separate from a narrow runtime-neutral peer transport seam carrying wire bytes and chunked streams; direct TCP and isolated Tor share HTTP/1.1 (amended by 0007).      | Accepted |
+| [0007](./0007-workspace-layout-and-dependency-rules.md)               | Workspace layout and dependency rules                           | Storage, Filesystem, Versioning, Networking, Simulation | Single-responsibility crates use four kinds (`kit`, `contract`, `implementation`, `binary`) plus runtime tiers enforced by `no_std`, Clippy, and `cargo metadata` (amends 0005, 0006).     | Accepted |
 | [0008](./0008-scorecard-for-evaluating-changes.md)                    | Scorecard for evaluating network and storage changes            | Storage, Filesystem, Versioning, Networking, Simulation | Keep eight user-visible dimensions separate. Check floors on paired seeds across direct, simulated Tor and protected workloads. Qualify new dimensions independently (amended by 0034).    | Accepted |
 | [0009](./0009-self-describing-cids-and-composable-codecs.md)          | Self-describing content identifiers and composable codecs       | Storage, Filesystem, Versioning, Networking             | CIDs identify raw bytes and hash algorithms; readers decode namespaced entities, and durable readers reject draft IDs despite the preview exception (amended by 0016, 0019).               | Accepted |
 | [0010](./0010-read-access-control-key-distribution-and-revocation.md) | Read access control, key distribution, and revocation           | Storage, Filesystem, Versioning, Networking             | Keep read keys off hosts. Require anonymous, post-quantum-capable key delivery, offline reading, scoped grants and forward revocation (amended by 0036).                                   | Accepted |

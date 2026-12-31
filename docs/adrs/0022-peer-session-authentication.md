@@ -16,6 +16,9 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amended 2026-12-31 by
+[ADR 0043](./0043-direct-loopback-sessions.md)
+
 **Authenticate the peer on this encrypted connection. Authorize each
 operation separately.** Check the expected server before sending a
 request. Name a caller only if the caller proves its identity on the
@@ -36,9 +39,6 @@ stays public, disposable, in memory and limited to explicit numeric
 loopback addresses on this machine. No discovery, persistent identity or
 new network access. Only confirmed sharing opens a peer listener. Reject
 private and Tor-only inputs before dialing.
-
-Status: Accepted; amended 2026-12-31 by
-[ADR 0043](./0043-direct-loopback-sessions.md)
 
 *ADR 0043 selects rustls, contact-specific trust and a standard proof
 to qualify for the first direct loopback read. The test root and

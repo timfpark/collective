@@ -20,6 +20,16 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amends
+[ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
+amended 2026-12-27 by [ADR 0027](./0027-durable-public-object-profile.md);
+amended 2026-12-29 by [ADR 0033](./0033-public-releases-and-local-history.md);
+amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
+amended 2026-12-30 by
+[ADR 0036](./0036-private-saves-and-adaptive-compression.md);
+amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md);
+amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md)
+
 **Start in the folder you already use.** Run `collective create` once.
 Edit files with ordinary applications. From anywhere inside the folder,
 `collective status` shows what would be saved and `collective commit`
@@ -42,16 +52,6 @@ choose a disk store or freeze a format. The
 still has no edition history. It remains disposable, public, in memory
 and limited to explicit loopback addresses on this machine. Reject private
 and Tor-only inputs before dialing.
-
-Status: Accepted; amends
-[ADR 0011](./0011-user-walkthrough-and-day-1-day-2-workflows.md);
-amended 2026-12-27 by [ADR 0027](./0027-durable-public-object-profile.md);
-amended 2026-12-29 by [ADR 0033](./0033-public-releases-and-local-history.md);
-amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
-amended 2026-12-30 by
-[ADR 0036](./0036-private-saves-and-adaptive-compression.md);
-amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md);
-amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md)
 
 *The folder still has one local history. Under ADR 0033, publication
 consumes a separate pending public commit, never the folder tip. A

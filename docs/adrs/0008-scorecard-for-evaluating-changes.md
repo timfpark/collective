@@ -22,6 +22,9 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amended 2026-12-30 by
+[ADR 0034](./0034-qualifying-scorecard-dimensions.md)
+
 Judge every protocol, storage, sharding, routing, placement, replication,
 fairness, and abuse-defense change in Collective against an **eight-dimension
 user-visible scorecard** rather than intuition or isolated benchmarks:
@@ -73,9 +76,6 @@ not alter host behavior or wire/storage logic need only pass the PR smoke suite
 exists yet; this record establishes the evaluation contract before code is
 written. Concrete threat-model assumptions, user walkthrough commands, and
 protocol or storage algorithms are separate decisions.
-
-Status: Accepted; amended 2026-12-30 by
-[ADR 0034](./0034-qualifying-scorecard-dimensions.md)
 
 *ADR 0034 replaces joint activation in Stages 3 and 4 with separate
 evidence and human qualification for each dimension. Keep Stage 2,

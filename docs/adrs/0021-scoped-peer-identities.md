@@ -17,6 +17,9 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amended 2026-12-31 by
+[ADR 0043](./0043-direct-loopback-sessions.md)
+
 **Recognize a serving key within one peer pool, not a device at an
 address.** A pool is the set of peers allowed to meet for a particular
 purpose. A library can move networks without losing its name in that pool.
@@ -37,9 +40,6 @@ remains public, in memory and limited to explicit numeric loopback addresses
 on one machine. No persistent identity, discovery, announcement or new
 network access. Reject private and Tor-only inputs before dialing. Only an
 explicitly confirmed share can open a peer listener.
-
-Status: Accepted; amended 2026-12-31 by
-[ADR 0043](./0043-direct-loopback-sessions.md)
 
 *Only for the single-object loopback step in ADR 0043, keep the serving
 key, revision counter and verified history in memory for one run. Start

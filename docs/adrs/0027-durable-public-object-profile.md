@@ -20,6 +20,11 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amends
+[ADR 0023](./0023-working-folders-and-local-editions.md);
+amended 2026-12-30 by
+[ADR 0036](./0036-private-saves-and-adaptive-compression.md)
+
 **A citation must still open the same bytes after a software upgrade.**
 For the first single-author public editions, use SHA-256, one canonical
 binary encoding and no compression or object encryption. Cite the
@@ -37,11 +42,6 @@ durable snapshot links from the disposable preview. It assigns no
 identifiers, freezes no bytes and enables no storage, commands or network
 service. Filesystem layout, private authoring and new encryption schemes
 are outside this decision.
-
-Status: Accepted; amends
-[ADR 0023](./0023-working-folders-and-local-editions.md);
-amended 2026-12-30 by
-[ADR 0036](./0036-private-saves-and-adaptive-compression.md)
 
 *ADR 0036 keeps frozen, uncompressed `public-object-v1` as the plaintext
 public baseline and a permanent citation format, not the only profile

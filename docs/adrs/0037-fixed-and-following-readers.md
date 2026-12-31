@@ -20,6 +20,12 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amends
+[ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
+amends [ADR 0028](./0028-browsing-joined-collections.md);
+amends [ADR 0035](./0035-collection-cli.md);
+amended 2026-12-30 by [ADR 0038](./0038-link-targets.md)
+
 **The reader chooses, not the publisher.** Maya follows Sam's blog.
 Once Publication 2 is verified and readable, her next read uses it
 automatically. Say `Updated to Publication 2.` Don't ask again. Finish
@@ -41,12 +47,6 @@ updates freezes both. A pin on a specific edition never moves.
 decides how to read a single-author, plaintext public collection.
 **All transcripts are proposed future behavior.** Human merge required.
 No new commands, formats, network access, trial or deployment today.
-
-Status: Accepted; amends
-[ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
-amends [ADR 0028](./0028-browsing-joined-collections.md);
-amends [ADR 0035](./0035-collection-cli.md);
-amended 2026-12-30 by [ADR 0038](./0038-link-targets.md)
 
 *ADR 0038 uses `link --snapshot` for the selected content and
 `link --collection` for the living link. Neither checks for updates.*

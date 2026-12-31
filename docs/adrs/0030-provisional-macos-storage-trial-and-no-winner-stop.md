@@ -21,6 +21,11 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amends
+[ADR 0025](./0025-local-storage-and-crash-consistency.md); amended
+2026-12-29 by
+[ADR 0031](./0031-select-sqlite-wal-for-local-storage.md)
+
 **Allow macOS/APFS-first provisional storage evaluation while keeping
 cross-platform and power-loss checks as pre-release gates.**
 `collective-storage-trial analyze --provisional-macos` evaluates a
@@ -49,11 +54,6 @@ requires a human decision after reviewing these measurements: either
 complete the elevated cold-cache and Linux/ext4 runs, or adopt a narrow
 follow-up ADR choosing an engine by explicit trade-off priorities rather
 than zero-regression dominance.
-
-Status: Accepted; amends
-[ADR 0025](./0025-local-storage-and-crash-consistency.md); amended
-2026-12-29 by
-[ADR 0031](./0031-select-sqlite-wal-for-local-storage.md)
 
 ## Why amend ADR 0025 before executing `#340`?
 

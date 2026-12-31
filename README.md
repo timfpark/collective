@@ -96,9 +96,11 @@ Collective is in active workspace implementation. The foundational Rust
 workspace crates — deterministic execution primitives, `#![no_std]` stored
 objects and draft format test vectors, local storage and peer transport
 contracts, schema-agnostic Merkle DAG host orchestration (including edits,
-commits, retirement, and naive replication), and the deterministic simulator
-with Stage 1 pull-request scorecard comparison — are implemented and tested in
-CI. The [filesystem contract](./crates/collective-fs/README.md) checks
+commits, retirement, and naive replication), and the deterministic simulator —
+are implemented and tested in CI. On each pull request, the
+[Stage 2 scorecard](./scorecard/README.md#status) checks opening speed,
+durability, hosting cost, and edit cost.
+The [filesystem contract](./crates/collective-fs/README.md) checks
 namespaced application schemas and child links, and reads and writes
 bounded draft files, data objects, and directories. It builds reproducible
 public snapshots from in-memory paths and bytes. Readers can resolve
@@ -197,9 +199,12 @@ toolchain from [`rust-toolchain.toml`](./rust-toolchain.toml) (`rustc`,
 the repository root to lint Markdown, run the
 [`tools/check-workspace-deps`](./tools/check-workspace-deps) policy checker
 and its self-tests, verify the Rust toolchain, and check formatting,
-`#![no_std]` compilation, dual-pass Clippy, tests, and the Stage 1 smoke
-scorecard comparison. To run the check outside the container, use the same npm
-registry, tool versions, and Rust toolchain as the
+`#![no_std]` compilation, dual-pass Clippy, and tests. It also runs both
+PR smoke scenarios (`stage1-opening-speed` and `stage2-edits-and-departures`)
+and compares the results against the [active scorecard](./scorecard/README.md#status)
+baseline and thresholds separately for direct and simulated Tor links.
+To run the check outside the container, use the same npm registry, tool
+versions, and Rust toolchain as the
 [Dockerfile](./.devcontainer/Dockerfile).
 On macOS, install the Xcode command line tools for the in-process Swift
 bridge. Ordinary builds and tests need no signing identity.

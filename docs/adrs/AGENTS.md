@@ -22,15 +22,18 @@ block.
 
 ## Amending a decision
 
-Preserve the original rationale and link the records in both directions:
+In each amended record, put the entire `Status` paragraph immediately after
+`## Decision summary`, before the original rule. Move it rather than copying
+it. Preserve the original scope, rationale, dates, and earlier links.
+
+Link the records in both directions:
 
 - On the new record's `Status` line, add `amends [ADR NNNN](./NNNN-slug.md)`
   for each earlier record it changes.
 - On each earlier record's `Status` line, add
   `amended YYYY-MM-DD by [ADR NNNN](./NNNN-slug.md)` pointing to the new record.
 
-Use the actual date, numbers, and filenames. Update the affected index rows
-so readers can identify the current guidance; keep the index `Status` column
-as `Accepted` (recording amendment notes in the `Summary` column and on each
-ADR's `Status` line) so `fabrica render-prompt` continues to include amended
-records.
+Use the actual date, numbers, and filenames. In the index, note `amends NNNN`
+in the new record's `Summary` and `amended by NNNN` in each earlier record's
+`Summary`. Keep the `Status` column exactly `Accepted` so
+`fabrica render-prompt` continues to include amended records.

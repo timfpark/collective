@@ -22,6 +22,14 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amended 2026-12-23 by
+[ADR 0012](./0012-threat-model-and-privacy-goals.md) and 2026-12-24 by
+[ADR 0013](./0013-commit-history-edition-chaining-and-mutable-heads.md);
+amended 2026-12-26 by [ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
+amended 2026-12-27 by [ADR 0023](./0023-working-folders-and-local-editions.md);
+amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
+amended 2026-12-31 by [ADR 0042](./0042-read-only-snapshot-mounts.md)
+
 Design Collective's user experience around **one `collective` binary**,
 **four everyday concepts** (collections, space budgets & pins, local drafts &
 editions, and access invites), and **safe-by-default single-artifact
@@ -147,14 +155,6 @@ and byte encodings under `spec/formats/`
 shard-partitioning and placement algorithms, mutable collection naming and
 signed heads, OS-specific FUSE/FSKit/WinFsp driver internals, and formal
 threat-model proofs are separate decisions.
-
-Status: Accepted; amended 2026-12-23 by
-[ADR 0012](./0012-threat-model-and-privacy-goals.md) and 2026-12-24 by
-[ADR 0013](./0013-commit-history-edition-chaining-and-mutable-heads.md);
-amended 2026-12-26 by [ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
-amended 2026-12-27 by [ADR 0023](./0023-working-folders-and-local-editions.md);
-amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
-amended 2026-12-31 by [ADR 0042](./0042-read-only-snapshot-mounts.md)
 
 *ADR 0019 supersedes the managed host default, automatic donation of spare
 capacity and examples mixing verification messages with file output.
