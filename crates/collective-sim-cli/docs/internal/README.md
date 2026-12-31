@@ -200,16 +200,19 @@ samples the same store before and after retirement. See the
 [trial limits](../external/publication-experiment.md) and
 [failure tests](../../src/filesystem/corpus/publication/tests.rs).
 
-The [content trial](../../src/filesystem/corpus/content/mod.rs) is separate
-from the draft archive. Its [fixture](../../src/filesystem/corpus/content/fixture.rs)
-uses public v1 objects and counts reference occurrences before link
-deduplication. The [simulated helper](../../src/filesystem/corpus/content/network.rs)
-follows only CID-verified envelope links. Keep the draft-only object
-store out of this path. The local run uses the same reader with resident
-objects and [process counters](../../src/filesystem/corpus/benchmark/measure.rs).
-An [excluded suite](../external/content-encryption-experiment.md#implementation-screen)
-has no encoder, measurements or paired delta. See the
-[rejection tests](../../src/filesystem/corpus/content/tests.rs).
+The [content trial](../../src/filesystem/corpus/content/mod.rs) freezes one
+[workload](../../src/filesystem/corpus/content/fixture.rs) before writing
+public v1 and two experimental private graphs. Pin the
+[arm](../../src/filesystem/corpus/content/codec.rs) through every read.
+Keep the disposable key stream separate from file bytes and link seeds.
+Count keyed references before deduplicating visible links. The driver
+recovers keys from authenticated indexes and scans the host-visible bytes.
+Only bare CIDs and raw objects reach the [provider and helper](../../src/filesystem/corpus/content/network.rs).
+Both use checked maps, not the draft-only object store. Pair
+[deltas](../../src/filesystem/corpus/content/delta.rs) by operation and
+network seed or by resident [measurement](../../src/filesystem/corpus/benchmark/measure.rs).
+See the [rejection tests](../../src/filesystem/corpus/content/tests.rs)
+and the separate [audit gate](../external/content-encryption-experiment.md#implementation-screen).
 
 The [history case](../../src/filesystem/corpus/history.rs) derives required
 pairs from the workload, not successful builds. Give the fresh writer only
