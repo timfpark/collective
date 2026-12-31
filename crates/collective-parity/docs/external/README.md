@@ -14,6 +14,8 @@ Run `cargo test --locked -p collective-parity --test storage_parity` for
 the small regression. Use the [storage acceptance runbook](./storage-parity.md)
 for the two-owner race, child exits, record damage and pre-cleanup disk
 scans. Only the opt-in example emits an acceptance report.
+Measure [working-folder open and save preparation](./save-preparation.md)
+separately on a disposable protected SQLite store.
 
 ## Isolated TLS binding
 

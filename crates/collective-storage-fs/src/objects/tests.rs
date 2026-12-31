@@ -563,6 +563,37 @@ fn damaged_pages_never_become_misses_or_get_replaced_by_duplicate_puts() {
 }
 
 #[test]
+fn unchanged_checkpoint_cannot_attest_to_a_damaged_object_row() {
+    use async_io::block_on;
+    use collective_storage::LocalStore;
+
+    with_account(|account, _| {
+        let keys = provider();
+        let mut store = ObjectStore::create_confirmed(account, &keys, LIMITS).unwrap();
+        let (cid, bytes) = object(b"retained");
+        store.put_object(&cid, bytes).unwrap();
+        store.flush().unwrap();
+        let (token, mut row) = only_row(&store);
+        row[0] ^= 1;
+        let session = store.0.as_ref().unwrap();
+        session
+            .db
+            .conn
+            .execute("UPDATE kv SET v=?1 WHERE k=?2", [&row, &token])
+            .unwrap();
+        session
+            .db
+            .barrier(session.head.decision.base_pages())
+            .unwrap();
+
+        let store = FsLocalStore::new(store);
+        store.checkpoint().unwrap();
+        assert!(block_on(store.verified_generation()).is_err_and(|e| e.is_corrupt_local_data()));
+        assert!(store.checkpoint().unwrap_err().is_corrupt_local_data());
+    });
+}
+
+#[test]
 fn damaged_inventory_is_not_durable_and_fences_reads_writes_and_gc() {
     use async_io::block_on;
     use collective_storage::LocalStore;

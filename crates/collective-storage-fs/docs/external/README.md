@@ -25,6 +25,8 @@ enable it in an application or use it on an account store.
 - On `OutcomeUnknown`, stop. Reopen and check the recovered `checkpoint`
   and records before retrying. An interrupted flush can have committed even
   if its reply was lost. If verification fails, preserve the store and key.
+  `LocalStore::verified_generation` checks every sealed row on a clean
+  handle. Unlike `checkpoint`, its identity never survives a reopen.
 - Bind a [RetentionSource](../../src/objects/gc.rs) for tips, history,
   placements and active readers. Without it, opaque metadata blocks
   reclamation. Flush releases before deleting objects or calling

@@ -35,7 +35,9 @@
   unchanged pages. Stage only sealed changes. Pins can precede objects;
   placements and other metadata are opaque. Flush rows, deletions and
   the next checkpoint in one transaction. Dropping the owner never
-  publishes pending changes.
+  publishes pending changes. Give each session and each successful dirty
+  flush a fresh `VerifiedGeneration`. Return it only after checking the
+  lease, checkpoint, row proofs and absence of staging under the gate.
 - [Reclamation](../../src/objects/gc.rs): Walk verified visible links
   with the contract planner. Include both live and durable claims, ask
   the owner to classify opaque metadata, and recheck before deletion.
@@ -58,7 +60,9 @@
 - [Barrier hooks](../../src/objects/cuts.rs) compile only in tests or
   with `parity-harness`. Record synchronously on the polling thread
   before returning an error or exiting. Only the caller can observe an
-  acknowledgement.
+  acknowledgement. The feature also reports raw object reads, SQLite
+  value lengths and timed inventory passes for the
+  [save measurements](../../../collective-parity/docs/external/save-preparation.md).
 - [Disposable provider](../../src/objects/parity_harness.rs): Substitute
   one guarded item and scripted access, never `SodiumProtection`. Expose
   fingerprints, not keys, to the scanner. The [offline checks](../../src/objects/parity_harness/offline.rs)

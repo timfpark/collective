@@ -70,6 +70,53 @@ pub enum Event {
         allocated: u64,
         limit: u64,
     },
+    /// Raw bytes returned by a successful LocalStore::get_object.
+    #[cfg(feature = "parity-harness")]
+    ObjectRead(usize),
+    /// One value fetched from SQLite, including repeated checkpoint lookups.
+    #[cfg(feature = "parity-harness")]
+    SqlRead(usize),
+    /// A full inventory pass. Object rows are a subset of SqlRead, not
+    /// additional reads. Their lengths include record protection.
+    #[cfg(feature = "parity-harness")]
+    Inventory {
+        elapsed: std::time::Duration,
+        objects: usize,
+        object_bytes: usize,
+    },
+}
+
+#[cfg(feature = "parity-harness")]
+pub(super) struct InventoryReads {
+    started: std::time::Instant,
+    objects: usize,
+    object_bytes: usize,
+}
+
+#[cfg(feature = "parity-harness")]
+impl InventoryReads {
+    pub(super) fn start() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            objects: 0,
+            object_bytes: 0,
+        }
+    }
+
+    pub(super) fn record(&mut self, purpose: collective_storage::RecordPurpose, bytes: usize) {
+        if purpose == collective_storage::RecordPurpose::Object {
+            self.objects += 1;
+            self.object_bytes += bytes;
+        }
+    }
+
+    pub(super) fn finish(self) {
+        report(|| Event::Inventory {
+            elapsed: self.started.elapsed(),
+            objects: self.objects,
+            object_bytes: self.object_bytes,
+        });
+    }
 }
 
 pub const EXIT: i32 = 72;

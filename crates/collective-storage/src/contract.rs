@@ -22,6 +22,25 @@ use crate::budget::StorageUsage;
 use crate::error::LocalStoreError;
 use crate::metadata::MetadataNamespace;
 
+/// Process-local identity of one flushed inventory in one uninterrupted
+/// owner session. Create a fresh identity on open, recovery and every
+/// committed change. Clones compare equal; a new identity never does,
+/// even after reopening the same durable checkpoint.
+#[derive(Clone)]
+pub struct VerifiedGeneration(Arc<()>);
+
+impl VerifiedGeneration {
+    #[must_use]
+    pub fn fresh() -> Self {
+        Self(Arc::new(()))
+    }
+
+    #[must_use]
+    pub fn matches(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// Object-safe local storage contract for [`crate::MemoryLocalStore`], the
 /// simulator's crash-consistent store (`collective-sim`), and the protected
 /// on-disk adapter (`collective-storage-fs`).
@@ -201,6 +220,25 @@ pub trait LocalStore: Send + Sync {
     /// capacity budget (ADRs 0005 and 0008).
     fn storage_usage<'a>(&'a self) -> BoxFuture<'a, Result<StorageUsage, LocalStoreError>>;
 
+    /// Require a clean batch. A store may additionally attest that every
+    /// object, metadata entry and pin still matches the exact authenticated
+    /// inventory. Return its session-local identity only after rechecking
+    /// access and all row bindings. Propagate damage and uncertain outcomes.
+    ///
+    /// Callers must serialize the check and use at the owner's write gate.
+    /// `None` means no reuse: neither usage nor a revision alone proves
+    /// equality. This cannot establish a save outcome or replace recovery.
+    fn verified_generation(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<VerifiedGeneration>, LocalStoreError>> {
+        Box::pin(async move {
+            if self.storage_usage().await?.has_unflushed_changes {
+                return Err(LocalStoreError::Busy);
+            }
+            Ok(None)
+        })
+    }
+
     /// Explicitly flush all volatile object, metadata, and pin mutations to
     /// crash-durable storage together, including deletions (ADRs 0005, 0025).
     ///
@@ -315,6 +353,12 @@ impl<S: LocalStore + ?Sized> LocalStore for &S {
         (**self).storage_usage()
     }
 
+    fn verified_generation(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<VerifiedGeneration>, LocalStoreError>> {
+        (**self).verified_generation()
+    }
+
     fn flush<'a>(&'a self) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         (**self).flush()
     }
@@ -424,6 +468,12 @@ impl<S: LocalStore + ?Sized> LocalStore for Box<S> {
         (**self).storage_usage()
     }
 
+    fn verified_generation(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<VerifiedGeneration>, LocalStoreError>> {
+        (**self).verified_generation()
+    }
+
     fn flush<'a>(&'a self) -> BoxFuture<'a, Result<(), LocalStoreError>> {
         (**self).flush()
     }
@@ -531,6 +581,12 @@ impl<S: LocalStore + ?Sized> LocalStore for Arc<S> {
 
     fn storage_usage<'a>(&'a self) -> BoxFuture<'a, Result<StorageUsage, LocalStoreError>> {
         (**self).storage_usage()
+    }
+
+    fn verified_generation(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<VerifiedGeneration>, LocalStoreError>> {
+        (**self).verified_generation()
     }
 
     fn flush<'a>(&'a self) -> BoxFuture<'a, Result<(), LocalStoreError>> {

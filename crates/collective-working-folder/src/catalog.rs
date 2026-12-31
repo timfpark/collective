@@ -19,7 +19,7 @@ use collective_object::{
 use collective_runtime::CryptoRng;
 use collective_storage::{
     GcRetention, GcSweepPlanner, LOCAL_COMMITS_NAMESPACE, LocalStore, LocalStoreError,
-    MetadataNamespace, PendingLocalCommitTip, encode_pending_local_commit_tip,
+    MetadataNamespace, PendingLocalCommitTip, VerifiedGeneration, encode_pending_local_commit_tip,
 };
 
 use super::{Directory, Error, Registry};
@@ -51,6 +51,7 @@ pub struct Receipt {
 pub struct SaveRequest {
     expected: BindingRecord,
     receipt: Receipt,
+    verified: Option<VerifiedGeneration>,
 }
 
 /// One protected metadata put for the owner's existing write batch.
@@ -72,6 +73,7 @@ pub struct SaveMutations {
 pub struct History {
     binding: BindingRecord,
     receipts: BTreeMap<u64, Receipt>,
+    verified: Option<VerifiedGeneration>,
 }
 
 impl History {
@@ -122,6 +124,7 @@ impl History {
             .map_err(|_| Error::InvalidCommit)?;
         Ok(SaveRequest {
             expected: self.binding.clone(),
+            verified: self.verified.clone(),
             receipt: Receipt {
                 operation,
                 expected_revision: self.binding.revision,
@@ -171,10 +174,22 @@ pub struct Catalog {
 impl Catalog {
     /// Reconstruct only from authenticated metadata. Reopen every registered
     /// location, including those that no longer lexically enclose the caller.
+    /// Always verify all retained graphs, including after an uncertain save.
     pub async fn open(account: &Path, store: &dyn LocalStore) -> Result<Self, Error> {
-        if store.storage_usage().await?.has_unflushed_changes {
-            return Err(LocalStoreError::Busy.into());
-        }
+        Self::load(account, store, None).await
+    }
+
+    async fn load(
+        account: &Path,
+        store: &dyn LocalStore,
+        reviewed: Option<&VerifiedGeneration>,
+    ) -> Result<Self, Error> {
+        let generation = store.verified_generation().await?;
+        // Only preparation can supply evidence from a completed open. An
+        // unchanged inventory says nothing about live directory locations.
+        let reuse = reviewed
+            .zip(generation.as_ref())
+            .is_some_and(|(old, now)| old.matches(now));
         let mut registry = Registry::new(account)?;
         let mut histories = BTreeMap::new();
         for key in store.list_metadata_keys(&FOLDERS).await? {
@@ -191,6 +206,7 @@ impl Catalog {
             let history = History {
                 binding,
                 receipts: BTreeMap::new(),
+                verified: generation.clone(),
             };
             if histories.insert(history.key(), history).is_some() {
                 return Err(corrupt().into());
@@ -213,11 +229,13 @@ impl Catalog {
                 return Err(corrupt().into());
             }
         }
-        let mut roots = BTreeSet::new();
+        let mut roots = (!reuse).then(BTreeSet::new);
         for history in histories.values() {
-            history.verify(store, &mut roots).await?;
+            history.verify(store, roots.as_mut()).await?;
         }
-        verify_data(store, &roots).await?;
+        if let Some(roots) = roots {
+            verify_data(store, &roots).await?;
+        }
         Ok(Self {
             registry,
             histories,
@@ -264,7 +282,8 @@ impl Catalog {
     }
 
     /// Under the owner's write gate, **before** staging any objects, reread
-    /// the current generation and compare the reviewed binding, base and tip.
+    /// the current binding, receipts, pins and tip. Reuse the graph check
+    /// only if the same owner reauthenticates the exact reviewed generation.
     /// Keep the gate until the entire batch has flushed or been isolated.
     /// Returns only mutations; this does not save or acknowledge an edition.
     pub async fn prepare_save(
@@ -273,7 +292,7 @@ impl Catalog {
         caller: &Directory,
         request: &SaveRequest,
     ) -> Result<SaveMutations, Error> {
-        let current = Self::open(account, store).await?;
+        let current = Self::load(account, store, request.verified.as_ref()).await?;
         let history = current.history(caller)?;
         if history.outcome(request)?.is_some() {
             return Err(Error::OperationConflict);
@@ -313,7 +332,7 @@ impl History {
     async fn verify(
         &self,
         store: &dyn LocalStore,
-        roots: &mut BTreeSet<Cid>,
+        mut roots: Option<&mut BTreeSet<Cid>>,
     ) -> Result<(), LocalStoreError> {
         let mut revision = 1u64;
         let mut previous = None;
@@ -327,8 +346,10 @@ impl History {
             {
                 return Err(corrupt());
             }
-            let raw = retained(store, cid).await?;
-            roots.insert(verify_commit(cid, &raw, previous)?);
+            if let Some(roots) = roots.as_deref_mut() {
+                let raw = retained(store, cid).await?;
+                roots.insert(verify_commit(cid, &raw, previous)?);
+            }
             previous = Some(&row.edition);
             revision = revision.checked_add(1).ok_or_else(corrupt)?;
         }

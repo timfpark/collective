@@ -32,7 +32,7 @@ pub use completeness::{
     evaluate_completeness, evaluate_completeness_with_policy, inspect_link_graph,
     inspect_link_graph_with_policy,
 };
-pub use contract::LocalStore;
+pub use contract::{LocalStore, VerifiedGeneration};
 pub use error::{LocalStoreError, ProtectionError};
 pub use gc::{
     GcPlanError, GcReachabilityBlocker, GcRetention, GcStorePlanError, GcSweepPlan, GcSweepPlanner,

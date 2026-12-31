@@ -204,6 +204,7 @@ impl Recorder {
         observe(move |event| {
             let mut tape = tape.borrow_mut();
             match event {
+                Event::ObjectRead(_) | Event::SqlRead(_) | Event::Inventory { .. } => {}
                 Event::CiphertextHash(hash) => tape.hashes.push(hash),
                 Event::Reservation {
                     requested,

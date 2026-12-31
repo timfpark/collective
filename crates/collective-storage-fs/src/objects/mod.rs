@@ -33,7 +33,7 @@ use std::sync::Arc;
 use collective_object::{Cid, FormatPolicy, ObjectBounds, verify_and_decode_envelope};
 use collective_storage::{
     LocalStoreError, MetadataNamespace, ProtectionError, RecordKey, SealedInventory, StorageUsage,
-    StoreKeyProvider, StoreProtection, validate_delete_allowed,
+    StoreKeyProvider, StoreProtection, VerifiedGeneration, validate_delete_allowed,
 };
 use rustix::fs::{AtFlags, unlinkat};
 use zeroize::Zeroize;
@@ -159,6 +159,7 @@ struct Session {
     head: Head,
     lease: Box<dyn StoreProtection>,
     flushed: Index,
+    generation: VerifiedGeneration,
     root: Arc<[u8]>,
     live: Index,
     staged: SealedInventory,
@@ -239,6 +240,7 @@ impl ObjectStore {
             staged: SealedInventory::new(),
             reserved: PendingPages::default(),
             flushed: index,
+            generation: VerifiedGeneration::fresh(),
             root,
             _owner: owner,
         };
@@ -276,9 +278,13 @@ impl ObjectStore {
 
     pub(crate) fn get_object(&mut self, cid: &Cid) -> Result<Arc<[u8]>> {
         check_cid(cid)?;
-        self.access(|s| s.get(&RecordKey::Object(cid.clone())))?
+        let bytes = self
+            .access(|s| s.get(&RecordKey::Object(cid.clone())))?
             .map(Value::into_bytes)
-            .ok_or(LocalStoreError::UnavailableLocally)
+            .ok_or(LocalStoreError::UnavailableLocally)?;
+        #[cfg(feature = "parity-harness")]
+        cuts::report(|| cuts::Event::ObjectRead(bytes.len()));
+        Ok(bytes)
     }
 
     pub(crate) fn contains_object(&mut self, cid: &Cid) -> Result<bool> {

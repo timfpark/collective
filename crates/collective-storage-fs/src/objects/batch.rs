@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use collective_object::Cid;
 use collective_storage::{
-    LocalStoreError, LookupToken, RecordKey, StorageUsage, StoreRecord, len_to_u64,
+    LocalStoreError, LookupToken, RecordKey, StorageUsage, StoreRecord, VerifiedGeneration,
+    len_to_u64,
 };
 use rusqlite::{Connection, TransactionBehavior};
 
@@ -219,6 +220,7 @@ impl Session {
         match self.commit(&next) {
             Ok(()) => {
                 self.flushed = self.live.clone();
+                self.generation = VerifiedGeneration::fresh();
                 self.root = next;
             }
             Err(_) if !self.db.conn.is_autocommit() => return Err(LocalStoreError::OutcomeUnknown),
