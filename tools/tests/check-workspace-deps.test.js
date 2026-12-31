@@ -1790,6 +1790,13 @@ describe("tools/check-workspace-deps", () => {
       path.join(wsDir, "tools", "check-markdown-links")
     );
     fs.chmodSync(path.join(wsDir, "tools", "check-markdown-links"), 0o755);
+    fs.copyFileSync(
+      path.join(REPO_ROOT, "tools", "check-doc-indexes"),
+      path.join(wsDir, "tools", "check-doc-indexes")
+    );
+    fs.chmodSync(path.join(wsDir, "tools", "check-doc-indexes"), 0o755);
+    writeFile(path.join(wsDir, "docs/adrs/README.md"), "# Decisions\n");
+    writeFile(path.join(wsDir, "scorecard/records/README.md"), "# Experiments\n");
     fs.copyFileSync(CHECKER_BIN, path.join(wsDir, "tools", "check-workspace-deps"));
     fs.chmodSync(path.join(wsDir, "tools", "check-workspace-deps"), 0o755);
   }

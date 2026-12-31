@@ -55,6 +55,7 @@ function withTempCheckRepo(fn) {
   fs.chmodSync(path.join(repoDir, "tools", "run-within-budget"), 0o755);
 
   writeExecutable(path.join(repoDir, "tools", "check-markdown-links"), "#!/bin/sh\nexit 0\n");
+  writeExecutable(path.join(repoDir, "tools", "check-doc-indexes"), "#!/bin/sh\nexit 0\n");
   writeExecutable(
     path.join(repoDir, "tools", "check-workspace-deps"),
     [

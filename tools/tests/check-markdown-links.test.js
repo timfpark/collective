@@ -759,6 +759,13 @@ describe("tools/check-markdown-links", () => {
       );
       fs.chmodSync(path.join(repoDir, "tools", "check-markdown-links"), 0o755);
       fs.copyFileSync(
+        path.join(REPO_ROOT, "tools", "check-doc-indexes"),
+        path.join(repoDir, "tools", "check-doc-indexes")
+      );
+      fs.chmodSync(path.join(repoDir, "tools", "check-doc-indexes"), 0o755);
+      writeFile(path.join(repoDir, "docs/adrs/README.md"), "# Decisions\n");
+      writeFile(path.join(repoDir, "scorecard/records/README.md"), "# Experiments\n");
+      fs.copyFileSync(
         WORKSPACE_CHECKER_BIN,
         path.join(repoDir, "tools", "check-workspace-deps")
       );
