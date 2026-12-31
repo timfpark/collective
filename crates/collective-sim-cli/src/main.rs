@@ -13,7 +13,7 @@
 //!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `filesystem-experiment`, `directory-experiment`,
 //!   `filesystem-benchmark`, `compression-experiment`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
 //!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`,
-//!   `publication-experiment`, `recipient-experiment`, `content-encryption-experiment`,
+//!   `publication-experiment`, `catch-up-experiment`, `recipient-experiment`, `content-encryption-experiment`,
 //!   `calendar-experiment`, `compare`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
 //! - `reconnect`: verified returns to a known service with and without scoped updates.
@@ -223,6 +223,9 @@ fn main() -> ExitCode {
         Ok(CliCommand::PublicationExperiment { output }) => {
             finish_experiment(filesystem::corpus::publication::execute(output.as_deref()))
         }
+        Ok(CliCommand::CatchUpExperiment { output }) => finish_experiment(
+            filesystem::corpus::publication::catch_up::execute(output.as_deref()),
+        ),
         #[cfg(feature = "recipient-trial")]
         Ok(CliCommand::RecipientExperiment { mode, output }) => {
             finish_experiment(recipient::execute(mode, output.as_deref()))

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use collective_host::{CachePolicy, DagNode, Host, HostPeerHandler, PeerClientError};
 use collective_object::{Cid, WriteEncryption};
 use collective_runtime::InstantNs;
-use collective_sim::{HostConfig, HostContext, SimConfig, Simulator, TraceMode};
+use collective_sim::{HostConfig, HostContext, HostId, SimConfig, Simulator, TraceMode};
 use collective_transport::{PeerId, TransportError};
 use sha2::{Digest, Sha256};
 
@@ -62,6 +62,35 @@ impl Action {
         }
         Ok(())
     }
+}
+
+/// Replay one foreground reader's absence, including the return boundary
+/// even when it falls exactly at the end of the 90-day calendar.
+pub(crate) fn during_absence(
+    sim: &mut Simulator,
+    reader: HostId,
+    days: u64,
+    offline: impl FnOnce(&mut Simulator) -> Result<(), Error>,
+) -> Result<String, Error> {
+    if !(1..=END / DAY).contains(&days) {
+        return Err("reader absence outside the calendar".into());
+    }
+    let back = days * DAY;
+    let mut device = schedule::Device {
+        awake: vec![(0, back + 1)],
+        away: vec![(0, back)],
+        ..Default::default()
+    };
+    let mut events = Vec::new();
+    device.power(reader, back + 1, &mut events);
+    if events != [(0, Action::Sleep(reader)), (back, Action::Wake(reader))] {
+        return Err("incomplete absence schedule".into());
+    }
+    events[0].1.apply(sim)?;
+    offline(sim)?;
+    sim.run_until(instant(back))?;
+    events[1].1.apply(sim)?;
+    Ok(schedule::fingerprint(&events))
 }
 
 /// The entire policy-visible input. In particular, an unreachable peer has

@@ -104,6 +104,9 @@ pub enum CliCommand {
     PublicationExperiment {
         output: Option<PathBuf>,
     },
+    CatchUpExperiment {
+        output: Option<PathBuf>,
+    },
     #[cfg(feature = "recipient-trial")]
     RecipientExperiment {
         mode: RecipientMode,
@@ -268,6 +271,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli storage-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli traffic-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli publication-experiment [--output <json>]\n  \
+     collective-sim-cli catch-up-experiment [--output <json>]\n  \
      collective-sim-cli recipient-experiment [--seeds <list> | --benchmark <mlkem768|xwing>] [--output <json>]\n  \
      collective-sim-cli content-encryption-experiment [--local] [--output <json>]\n  \
      collective-sim-cli calendar-experiment --run-dir <dir> [--seeds <list>] [--partition <I/N> | --check]\n  \
@@ -321,6 +325,7 @@ pub fn usage_text() -> &'static str {
        storage-experiment         Break down Stage 2 smoke durable byte-time by content and retention\n  \
        traffic-experiment         Attribute Stage 2 smoke traffic by initiating work and charged interface\n  \
        publication-experiment     Compare separate and public-only blog histories (fixed 20 pairs; no --seeds)\n  \
+       catch-up-experiment        Compare fixed, following and every-release blog reads (fixed 20 pairs; no --seeds)\n  \
        recipient-experiment       With --features recipient-trial: compare synthetic offline grants; --benchmark measures one profile locally instead\n  \
        content-encryption-experiment  Compare experiment-only CTX and AEGIS-256 with public v1 (fixed seeds or --local CPU/RSS)\n  \
        --seeds <list>             Subset of 1000..=1004 (default: all five)\n  \
@@ -441,6 +446,7 @@ where
         | "storage-experiment"
         | "traffic-experiment"
         | "publication-experiment"
+        | "catch-up-experiment"
         | "content-encryption-experiment"
         | "transfer-experiment") => parse_fixture_args(cmd, &items[1..]),
         "shard-experiment" | "recovery-experiment" => ExperimentArgs::parse(&items[0], &items[1..]),
@@ -448,7 +454,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'compression-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'publication-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'compression-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -544,6 +550,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                     command,
                     "filesystem-corpus"
                         | "publication-experiment"
+                        | "catch-up-experiment"
                         | "content-encryption-experiment"
                 ) =>
             {
@@ -615,6 +622,9 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
     }
     if command == "publication-experiment" {
         return Ok(CliCommand::PublicationExperiment { output });
+    }
+    if command == "catch-up-experiment" {
+        return Ok(CliCommand::CatchUpExperiment { output });
     }
     #[cfg(feature = "recipient-trial")]
     if let Some(mode) = benchmark {

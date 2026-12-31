@@ -23,6 +23,7 @@ baselines, and records scorecard milestones. Opt-in
 [traffic attribution](./docs/external/traffic-experiment.md),
 [durable storage breakdowns](./docs/external/storage-experiment.md),
 [separate blog publication history](./docs/external/publication-experiment.md),
+[catching up after an absence](./docs/external/catch-up-experiment.md),
 [first-peer searches](./docs/external/bootstrap-experiment.md),
 [verified reconnects and scoped traffic audits](./docs/external/reconnect-experiment.md),
 [filesystem reads](./docs/external/filesystem-read.md),

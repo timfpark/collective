@@ -27,6 +27,7 @@ pub(super) struct Save {
     pub note: String,
 }
 
+#[derive(Clone)]
 pub(super) struct Release {
     pub number: u64,
     pub title: &'static str,
@@ -85,7 +86,7 @@ fn blog(rows: &Rows) -> Image {
 }
 
 impl Release {
-    fn approved(
+    pub(super) fn approved(
         rows: &Rows,
         old: Option<(&Rows, &Self)>,
         title: &'static str,
@@ -157,7 +158,7 @@ impl Release {
             None
         };
         Ok(Self {
-            number: if old.is_some() { 2 } else { 1 },
+            number: old.map_or(1, |(_, prior)| prior.number + 1),
             title,
             tree,
             post,
