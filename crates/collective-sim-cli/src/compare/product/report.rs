@@ -3,7 +3,7 @@
 //! result, qualification, safety verdict or total.
 
 use super::plan::{Metric, Plan, Schedule};
-use super::{Error, Json, digest, object};
+use super::{Error, Json, digest, object, preview};
 use crate::compare::json_helpers::{
     reject_unknown_keys, require_array, require_bool, require_field, require_object,
     require_sha256_hex, require_str, require_u64,
@@ -312,8 +312,23 @@ impl<'a> Row<'a> {
         let mut observations = Vec::new();
         let mut values = Vec::new();
         for (&id, sample) in ids.iter().zip(samples) {
+            // A physical visit supplies the observed actions, not a score.
+            // Recount them on both collection and validation.
+            let (sample, walkthrough) = if plan.id == preview::ID {
+                if build.control {
+                    return Err("the installed preview has no synthetic control".into());
+                }
+                (preview::measure(metric, &sample)?, Some(sample))
+            } else {
+                (sample, None)
+            };
             let (state, pair) = inspect(metric, &sample, &mut totals)
                 .map_err(|err| format!("{:?} observation {id}: {err}", metric.key()))?;
+            if walkthrough.is_some() && state == Outcome::Failed {
+                // Unlike a missing capture, a failed visit is an observed attempt.
+                totals.checked += 1;
+                totals.eligible += 1;
+            }
             outcome = outcome.max(state);
             values.extend(pair);
             let replay = if metric.source.simulated()
@@ -329,7 +344,7 @@ impl<'a> Row<'a> {
             } else {
                 Json::Null
             };
-            observations.push(object([
+            let mut observation = object([
                 (
                     if metric.source.simulated() {
                         "seed"
@@ -343,7 +358,11 @@ impl<'a> Row<'a> {
                 ("value", pair.map_or(Json::Null, |p| value(metric.unit, p))),
                 ("replay_sha256", replay),
                 ("sample", sample),
-            ]));
+            ]);
+            if let (Some(visit), Json::Object(fields)) = (walkthrough, &mut observation) {
+                fields.insert("walkthrough".into(), visit);
+            }
+            observations.push(observation);
         }
         let summary = (outcome == Outcome::Measured).then(|| Summary::new(metric, values));
         let status = metric
@@ -506,9 +525,14 @@ impl<'a> Report<'a> {
             }
             let observations =
                 require_array(require_field(row, "observations", ctx)?, "observations")?;
+            let input = if plan.id == preview::ID {
+                "walkthrough"
+            } else {
+                "sample"
+            };
             let samples = observations
                 .iter()
-                .map(|obs| require_field(require_object(obs, ctx)?, "sample", ctx).cloned())
+                .map(|obs| require_field(require_object(obs, ctx)?, input, ctx).cloned())
                 .collect::<Result<_, _>>()?;
             let checked = Row::reduce(plan, metric, &build, samples)?;
             if checked.json() != *record {

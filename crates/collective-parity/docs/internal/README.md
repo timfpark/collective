@@ -141,6 +141,8 @@ only after the separate decision in #234. For this change, review the
 - [Simulation](../../tests/filesystem/simulated.rs): Run the filesystem
   reader against `Host::fetch_object_bytes`. Check actual `GetObject`
   calls, transport counters and the reader's cache after each operation.
+  After withdrawal the cached directory proves absence without a call.
+  Only the listed but uncached sibling needs the departed publisher.
 - [Processes](../../tests/filesystem/standalone.rs): Wait for review,
   the public link and the reader prompt, not sleeps. Reuse the joined
   reader across shell commands. Read cache usage from `status --verbose`

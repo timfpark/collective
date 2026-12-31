@@ -17,7 +17,10 @@ Neither implementation depends on the other
 It runs library and Merkle DAG workloads, compares opening speed, durability,
 hosting cost, and edit cost against
 [ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md)
-baselines, and records scorecard milestones. Opt-in
+baselines, and records scorecard milestones. The separate
+[product evidence commands](./docs/external/reports.md#opt-in-product-evidence)
+collect and check advisory results from the installed CLI walkthrough.
+Opt-in
 [public and keyed library reads](./docs/external/README.md#replay-the-library-fixtures),
 [offline recipient envelopes](./docs/external/recipient-experiment.md),
 [traffic attribution](./docs/external/traffic-experiment.md),

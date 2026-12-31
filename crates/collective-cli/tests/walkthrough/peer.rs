@@ -1,6 +1,7 @@
 //! Observe the reader's only peer route. Normally close each reply so even
 //! a dial without a request is observable between prompt actions.
 
+use std::cell::Cell;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 
@@ -11,26 +12,40 @@ use collective_transport::DEFAULT_MAX_RESPONSE_BYTES;
 
 use super::{WAIT, wait_for};
 
-pub struct Observer(TcpListener);
+pub struct Observer {
+    listener: TcpListener,
+    requests: Cell<usize>,
+}
 
 impl Observer {
     pub fn bind() -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
-        Self(listener)
+        Self {
+            listener,
+            requests: Cell::new(0),
+        }
     }
 
     pub fn link(&self, root: &Cid) -> String {
-        let peer = self.0.local_addr().unwrap();
+        let peer = self.listener.local_addr().unwrap();
         format!("collective://public/{root}?draft=1&name=town&peer={peer}")
     }
 
     pub fn expect_no_dials(&self) {
-        assert_eq!(self.0.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(
+            self.listener.accept().unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+    }
+
+    pub fn take_requests(&self) -> usize {
+        self.expect_no_dials();
+        self.requests.replace(0)
     }
 
     fn expect_get(&self, cid: &Cid) -> TcpStream {
-        let mut stream = wait_for(|| match self.0.accept() {
+        let mut stream = wait_for(|| match self.listener.accept() {
             Ok((stream, _)) => Some(stream),
             Err(error) if error.kind() == ErrorKind::WouldBlock => None,
             Err(error) => panic!("accepting reader: {error}"),
@@ -42,6 +57,7 @@ impl Observer {
         let mut actual = vec![0; expected.len()];
         stream.read_exact(&mut actual).unwrap();
         assert_eq!(actual, expected, "expected only GetObject({cid})");
+        self.requests.set(self.requests.get() + 1);
         stream
     }
 

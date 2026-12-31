@@ -9,7 +9,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
 use super::relay::Relay;
-use crate::{DIRECTORY, Failure, Fixture, Observation, PAGE, SIBLING, Step};
+use crate::{ABSENT, DIRECTORY, Failure, Fixture, Observation, PAGE, SIBLING, Step};
 
 #[path = "../../../collective-cli/tests/support/profile.rs"]
 mod profile;
@@ -149,6 +149,7 @@ impl<'a> Account<'a> {
     async fn read(&self, step: Step, root: &Cid) -> Result<Vec<u8>, Failure> {
         let (verb, path) = match step {
             Step::List => ("ls", DIRECTORY),
+            Step::OfflineAbsent => ("open", ABSENT),
             Step::OfflineMiss => ("open", SIBLING),
             _ => ("open", PAGE),
         };
@@ -160,7 +161,7 @@ impl<'a> Account<'a> {
             .unwrap();
         let log = String::from_utf8(out.stderr).unwrap();
         let source = match step {
-            Step::Repeat | Step::OfflineHit => "Local cache; 0 peer requests",
+            Step::Repeat | Step::OfflineHit | Step::OfflineAbsent => "Local cache; 0 peer requests",
             _ => "Network: Direct (loopback only; not anonymous)",
         };
         assert!(log.contains(source), "{step:?}: {log}");
@@ -178,6 +179,9 @@ impl<'a> Account<'a> {
         );
         let integrity = "Integrity failure: peer bytes did not match the CID; discarded.";
         match out.status.code() {
+            Some(3) if log.contains("No such name in the verified directory.") => {
+                Err(Failure::NameAbsent)
+            }
             Some(6) if log.contains(integrity) => Err(Failure::Integrity),
             Some(4) if log.contains("Unavailable from peers: unreachable.") => {
                 Err(Failure::Unreachable)

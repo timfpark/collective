@@ -125,14 +125,15 @@ requests, listing, exact file bytes, cache usage and failure categories.
    the two directories. Opening page 7 fetches only its file and data
    objects, not page 8 or `atlas/`. Repeating returns the same 5,120
    bytes without a peer request.
-3. Withdraw the publisher. The same reader can still open page 7.
-   Page 8 is listed but unreachable (exit `4`), not an absent name.
+3. Withdraw the publisher. The same reader can still open page 7 and
+   prove `absent.txt` is missing (exit `3`) without a request. Page 8 is
+   listed but unreachable (exit `4`), not an absent name.
 
 `--nocapture` shows request and raw reply bytes separately from HTTP
 framing. A disconnect shows the request reaching the observer, not the
 departed publisher. Failures name the step and show differing requests,
-counts or the first differing output byte. A negative test substitutes
-a sibling CID and changes a byte to check that both discrepancies fail.
+counts or the first differing output byte. Negative checks substitute
+a sibling CID, change a byte and add a request to a cached read.
 This checks behavior, not elapsed time, disk durability or live Tor.
 
 ## Single-object exchange

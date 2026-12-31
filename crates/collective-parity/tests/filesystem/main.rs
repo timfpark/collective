@@ -20,6 +20,7 @@ const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
 const DIRECTORY: &str = "town-history";
 const PAGE: &str = "town-history/page-07.txt";
 const SIBLING: &str = "town-history/page-08.txt";
+const ABSENT: &str = "town-history/absent.txt";
 
 struct Fixture {
     files: [(&'static str, Vec<u8>); 3],
@@ -87,6 +88,7 @@ enum Step {
     FirstOpen,
     Repeat,
     OfflineHit,
+    OfflineAbsent,
     OfflineMiss,
 }
 
@@ -99,6 +101,7 @@ const SESSIONS: [&[Step]; 2] = [
         Step::FirstOpen,
         Step::Repeat,
         Step::OfflineHit,
+        Step::OfflineAbsent,
         Step::OfflineMiss,
     ],
 ];
@@ -148,6 +151,7 @@ enum Traffic {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failure {
     Integrity,
+    NameAbsent,
     Unreachable,
 }
 
@@ -227,4 +231,15 @@ fn parity_rejects_same_count_sibling_substitution_and_wrong_bytes() {
         error.contains("FirstOpen: output differs at byte 17"),
         "{error}"
     );
+
+    let (_, cached) = run
+        .iter()
+        .find(|(step, _)| *step == Step::OfflineHit)
+        .unwrap();
+    let mut extra = cached.clone();
+    let Traffic::Exchanges { requested, .. } = &mut extra.traffic else {
+        panic!("expected a cached read");
+    };
+    requested.push(fixture.path[0].clone());
+    assert!(cached.compare(Step::OfflineHit, &extra).is_err());
 }
