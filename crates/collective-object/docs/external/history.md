@@ -25,13 +25,38 @@ remain [draft-only](../../src/commit/format.rs). Only draft commits can
 carry an author signature. Check `verify_author_signature` separately
 after object verification.
 
+## Public collection v1
+
+Use [`public_collection`](../../src/public_collection/mod.rs) with
+`FormatPolicy::DurableOnly`. Decode the expected `col-` identifier
+with `decode_collection_text` or its binary form with `decode_collection_id`.
+Get it independently of the bytes to check. The genesis policy's CID
+is not the collection identifier.
+
+1. Start a [`Reader`](../../src/public_collection/verify.rs) with that ID,
+   the raw genesis policy and a byte budget for the entire walk.
+2. Pass each next policy and its detached endorsement to `Reader::policy`.
+   Keep the same reader across pages, gaps and retries.
+3. Pass signed heads and public commits to `Reader::head`. Supply the
+   time and any minimum live position in `Request`. Use `historical`
+   for missing steps below the signed floor, not for live updates.
+
+`floor()` can advance even if the commit is missing. `proven()` reports
+contiguous public ancestry, not a verified directory or an instruction
+to switch readers. Check the outcome, including stale and conflicting
+records. `Failure` identifies the first check and its fault attribution.
+See the [proof examples](../../../../spec/vectors/public-collection-v1/README.md#checking-a-trace).
+
+The [wire codecs](../../src/public_collection/wire.rs) encode `Policy`,
+`Endorsement` and `Head` separately. Use `transcript` for exact signing
+inputs and `Head::hash` for a predecessor. Encoding or decoding fields
+alone does not verify authority. No signing keys or publication service
+are part of this library.
+
 ## Signed heads
 
-The library interfaces below are **draft-only**. The [candidate public
-collection profile](../../../../spec/formats/candidate-public-collection-v1.md)
-binds a publication number in the head, not a commit. It has only
-[offline tests](../../../../spec/README.md#check-the-public-collection-candidate),
-no selectable runtime profile.
+The interfaces below are **draft-only**. A draft head has no signed
+publication number. Never retry it as a public head or vice versa.
 
 - Start with the [`CollectionId`](../../src/collection/id.rs) derived from
   the initial policy. Use [`verify_policy_chain`](../../src/collection/verify.rs)

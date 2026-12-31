@@ -1,12 +1,12 @@
 # Running the parity checks
 
-## Public collection candidate
+## Public collection v1
 
-Run the [two offline targets](../../../../spec/README.md#check-the-public-collection-candidate)
+Run the [offline checks](../../../../spec/README.md#check-public-collection-v1)
 to compare exact policy, signature and head bytes and check public
-updates. The [synthetic examples](../../../../spec/vectors/candidate-public-collection-v1/README.md)
-use no live account, peer, clock or user keys. They do not authorize
-durable use or qualify the candidate independently.
+updates. The [synthetic examples](../../../../spec/vectors/public-collection-v1/README.md)
+use no live account, peer, clock or user keys. They exercise the
+library, not publication or delivery.
 
 ## Protected storage and crash recovery
 

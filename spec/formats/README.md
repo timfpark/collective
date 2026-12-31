@@ -20,7 +20,7 @@ uses draft `0x81`.
 | --- | --- | --- |
 | [`public-object-v1.md`](./public-object-v1.md) | Frozen durable | Public SHA-256 CIDs, envelopes, links, tagged references, identity transformations and namespaced serialization |
 | [`public-history-v1.md`](./public-history-v1.md) | Frozen durable | Public commits with bare parent mentions and separate history indexes with required archive links |
-| [`candidate-public-collection-v1.md`](./candidate-public-collection-v1.md) | Offline candidate, no assignments | Collection identity, policy succession, signed public numbers and commit targets, replay and conflict rules |
+| [`public-collection-v1.md`](./public-collection-v1.md) | Frozen durable | Collection identity, policy succession, signed public numbers and commit targets, replay and conflict rules |
 | [`draft-object-v0.md`](./draft-object-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 1–2 simulation binary/text `Cid`, `ObjectEnvelope`, `PayloadCodecHeader`, `ObjectRef`, draft codec stages, and six-step pipeline |
 | [`draft-entity-v0.md`](./draft-entity-v0.md) | Unstable / non-durable draft (`0x82` serialization) | Namespaced application entity prefix, exact version selection and child reference checks |
 | [`draft-namespaced-library-v0.md`](./draft-namespaced-library-v0.md) | Simulation only (`0x82` serialization) | Library `collection`, `book` and `page` v1, repeated references and non-required mentions |
@@ -49,9 +49,16 @@ both `none` (`0x00`). The [durable core](./public-history-v1.md#exact-bytes)
 uses UUIDv4 `3d0aa317-31d6-4593-8a6e-55780bbe254b` for `commit` v1 and
 `history-index` v1. No filesystem schema is assigned here.
 
+[Public collection v1](./public-collection-v1.md#durable-assignments)
+assigns `0x21` to the collection ID, `0x22` and `0x23` to the endorsement
+and head kinds, `0x24` and `0x25` to their respective versions, and `0x26`
+to Ed25519. `policy-record` v1 uses its own UUIDv4
+`201f811e-3ef0-4b3c-a152-7ac473540c0c`. No assignment changes a CID,
+commit, history page or peer operation.
+
 Keep these versions and [vectors](../vectors/README.md) unchanged for
-existing citations. Retired test identifiers `0xf1..=0xf5` and the test
-core UUID are not aliases. [Qualify new versions separately](../../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers).
+existing citations. Retired test identifiers `0xe1..=0xe6` and `0xf1..=0xf5`
+and the test UUIDs are not aliases. [Qualify new versions separately](../../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers).
 
 ## Draft status
 

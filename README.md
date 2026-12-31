@@ -135,8 +135,9 @@ user's account or key service.
 The [storage trial](./crates/collective-storage-trial/README.md) uses
 the record protection with disposable keys and synthetic data. The preview
 still keeps objects in memory.
-The [public object and history formats](./spec/README.md#check-the-frozen-public-formats)
-are frozen and available in the format library. The preview still uses drafts.
+The format library supports the frozen [public object and history formats](./spec/README.md#check-the-frozen-public-formats)
+and [public collection records](./spec/README.md#check-public-collection-v1).
+It can verify signed releases offline. The preview still uses drafts.
 Non-loopback TCP, Tor, production disk storage, durable filesystem
 editions and filesystem mounts are not yet available in `collective`. The
 [architecture decision records](./docs/adrs/README.md) track the choices we

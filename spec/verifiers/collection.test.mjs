@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import objectTable from "../vectors/public-object-v1/bindings.json" with { type: "json" };
 import historyTable from "../vectors/public-history-v1/bindings.json" with { type: "json" };
-import table from "../vectors/candidate-public-collection-v1/bindings.json" with { type: "json" };
+import table from "../vectors/public-collection-v1/bindings.json" with { type: "json" };
 import { PublicReader } from "./public.mjs";
 import { binary, checkHex, checkRoundTrip, loadExamples, readCase, text, u } from "./fixtures.mjs";
 import { CollectionReader, be64, collectionBounds, governanceInput } from "./collection.mjs";
@@ -14,12 +14,12 @@ import { validPublicKey, verifySignature } from "./ed25519.mjs";
 
 const objects = new PublicReader(objectTable, historyTable);
 const reader = new CollectionReader(objects, table);
-const format = "candidate-public-collection-v1";
-const { dir, cases, manifest } = loadExamples(format, collectionBounds, "test-only",
+const format = "public-collection-v1";
+const { dir, cases, manifest } = loadExamples(format, collectionBounds, "frozen",
   ["valid", "boundary", "contextual", "malformed"]);
 const examples = new Map(cases.map(example => [example.row.id, example]));
 assert.equal(examples.size, cases.length);
-assert.equal(cases.length, 184);
+assert.equal(cases.length, 191);
 assert.equal(new Set(manifest.traces.map(trace => trace.id)).size, manifest.traces.length);
 assert.equal(manifest.traces.length, 47);
 for (const [name, { file, cid }] of Object.entries(manifest.directories)) {
@@ -137,9 +137,10 @@ for (const { group, row, raw } of cases) {
       assert.deepEqual(envelope.links, fields.links);
       if (group !== "contextual") checkKeys(kind, decoded);
     }
-    if (decoded.signatures && group !== "contextual") {
-      for (const { key, signature } of decoded.signatures) {
-        assert(verifySignature(binary(key), binary(decoded.transcript_hex), binary(signature)));
+    if (decoded.signatures) {
+      for (const [index, { key, signature }] of decoded.signatures.entries()) {
+        const valid = verifySignature(binary(key), binary(decoded.transcript_hex), binary(signature));
+        assert.equal(valid, manifest.invalid_signatures[id] !== index, `signature ${index}`);
       }
     }
   });
@@ -233,10 +234,10 @@ test("a title-only publication keeps the second tree without rewriting the two-r
   assert.deepEqual(objects.decode(objects.prefix(archive), "history-index").entries, [first, second]);
 });
 
-test("candidate bindings cannot be redirected, reassigned or used by the public decoder", () => {
+test("frozen bindings cannot be redirected, reassigned or confused with public history", () => {
   for (const change of [
     { object_bindings: "bindings.json" }, { history_bindings: "bindings.json" },
-    { status: "frozen" }, { table_version: 2 },
+    { status: "test-only" }, { table_version: 2 },
     { symbols: { ...table.symbols, HEAD: table.symbols.ENDORSEMENT } },
     { symbols: { ...table.symbols, ED25519: "01" } },
     { symbols: { ...table.symbols, POLICY_NS: historyTable.namespace_uuid } },
@@ -245,7 +246,29 @@ test("candidate bindings cannot be redirected, reassigned or used by the public 
   }
   const envelope = objects.verify(example("genesis").row.cid, bytes("genesis"));
   assert.throws(() => objects.prefix(envelope), /UnsupportedSchema/);
-  assert.throws(() => objects.standalone("cid", bytes("binary-id")), /DraftNotAllowed/);
+  // A host can frame an unfamiliar CID version, not use it to verify an object.
+  const id = objects.standalone("cid", bytes("binary-id"));
+  assert.throws(() => objects.verify(id, bytes("genesis")), /UnsupportedCidVersion/);
+  assert.throws(() => reader.identifier("collection_id", binary(example("genesis").row.cid)),
+    /UnsupportedFormat/);
+});
+
+test("no draft identifier is accepted in any public collection slot", () => {
+  for (const [name, offsets] of [
+    ["binary-id", [0, 1]], ["daily", [8, 9, 10, 11, 46, 47, 82]],
+    ["h1", [8, 9, 10, 11, 46, 47, 83, 84, 123]], ["genesis", [70, 71, 72, 73, 74, 75, 76, 110]],
+  ]) {
+    const { raw, row } = example(name);
+    for (const offset of offsets) {
+      const changed = Buffer.from(raw);
+      for (let id = 0x80; id <= 0xfe; id++) {
+        changed[offset] = id;
+        assert.throws(() => decode(row.kind, changed, {
+          collection_id: reader.collectionId(changed),
+        }), { problem: { step: row.kind, code: "DraftNotAllowed", fault: "PolicyGap" } });
+      }
+    }
+  }
 });
 
 test("a flipped genesis byte fails binding before parsing; rehashing does not permit overlong LEB128", () => {
@@ -258,6 +281,27 @@ test("a flipped genesis byte fails binding before parsing; rehashing does not pe
   const overlong = Buffer.concat([raw.subarray(0, 1), binary("8000"), raw.subarray(2)]);
   assert.throws(() => new CollectionProof(reader, reader.collectionId(overlong), overlong), {
     problem: { step: "genesis", code: "MalformedEncoding", fault: "Protocol" },
+  });
+});
+
+test("policy keys are checked before accepting the record's epoch", () => {
+  const raw = encode("policy", {
+    ...example("rotate").row, publishers: { threshold: 1, keys: ["00".repeat(32)] },
+  });
+  assert.throws(() => new CollectionProof(reader, reader.collectionId(raw), raw), {
+    problem: { step: "genesis", code: "InvalidPublicKey", fault: "Protocol" },
+  });
+});
+
+test("a history reader can frame a foreign root that a public release cannot use", () => {
+  const { raw_hex, data_root } = example("p1").row;
+  const foreign = "02" + data_root.slice(2);
+  const raw = binary(raw_hex.replaceAll(data_root, foreign));
+  const cid = objects.cid(raw);
+  const envelope = objects.verify(cid, raw);
+  assert.equal(objects.decode(objects.prefix(envelope), "commit").data_root, foreign);
+  assert.throws(() => reader.target(cid, raw), {
+    problem: { step: "target", code: "UnsupportedFormat", fault: "PostCid" },
   });
 });
 

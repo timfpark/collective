@@ -17,7 +17,7 @@ specifications and conformance fixtures outside `crates/`
 
 ## Draft vs. durable identifier namespaces
 
-See the [durable assignments](./formats/public-object-v1.md#profile-selection)
+See the [durable assignments](./formats/README.md#durable-registry)
 and [draft registry](./formats/draft-object-v0.md#2-identifier-namespaces-and-draft-registry).
 Select the profile before reading any bytes. Never fall back to the other.
 
@@ -33,11 +33,12 @@ Select the profile before reading any bytes. Never fall back to the other.
   to durable IDs.
 - `0xFF`: reserved upper sentinel (malformed in public v1).
 
-Keep [public object v1](./formats/public-object-v1.md) and
-[public history v1](./formats/public-history-v1.md), their identifiers,
+Keep [public object v1](./formats/public-object-v1.md),
+[public history v1](./formats/public-history-v1.md) and
+[public collection v1](./formats/public-collection-v1.md), their identifiers,
 schema triples and vectors immutable. Follow [ADR 0027](../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers)
-for a new version. Never reuse the retired `0xf1..=0xf5` test octets
-or the test core namespace. The freeze does not authorize filesystem
+for a new version. Never reuse the retired `0xe1..=0xe6` or `0xf1..=0xf5`
+test octets or test namespaces. The freeze does not authorize filesystem
 formats, durable saves or sharing.
 
 ## Keeping vectors and conformance tests in sync
@@ -55,12 +56,13 @@ formats, durable saves or sharing.
   [collection verifier](./verifiers/collection.mjs) independent of Rust.
   Use only the published specifications, fixture tables and examples, and
   Node.js 24 built-ins. Never import, generate from or invoke the Rust codecs.
-  Select the [collection test table](./vectors/candidate-public-collection-v1/bindings.json)
-  explicitly. Do not register its symbols in the frozen reader.
+  Pin the [collection assignments](./vectors/public-collection-v1/bindings.json)
+  independently. Check the same signed records and proof traces in both
+  languages. Never select a profile or binding table from input.
 
 ```sh
 ./tools/check-spec-conformance
 cargo test --locked -p collective-object
-cargo test --locked -p collective-parity --test candidate_public_collection_v1
+cargo test --locked -p collective-parity --test public_collection_v1
 ./tools/check
 ```
