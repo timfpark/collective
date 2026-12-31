@@ -13,7 +13,7 @@
 //!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `filesystem-experiment`, `directory-experiment`,
 //!   `filesystem-benchmark`, `compression-experiment`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
 //!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`,
-//!   `publication-experiment`, `catch-up-experiment`, `recipient-experiment`, `content-encryption-experiment`,
+//!   `publication-experiment`, `catch-up-experiment`, `recipient-experiment`, `content-encryption-experiment`, `dpc-experiment`,
 //!   `calendar-experiment`, `compare`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
 //! - `reconnect`: verified returns to a known service with and without scoped updates.
@@ -146,6 +146,8 @@ fn main() -> ExitCode {
             finish_experiment(filesystem::corpus::execute(case, output.as_deref()))
         }
         Ok(CliCommand::FilesystemBenchmark(args)) => finish_experiment(args.execute()),
+        #[cfg(feature = "dpc-trial")]
+        Ok(CliCommand::DpcExperiment(args)) => finish_experiment(args.execute()),
         #[cfg(feature = "compression-trial")]
         Ok(CliCommand::CompressionExperiment {
             case,

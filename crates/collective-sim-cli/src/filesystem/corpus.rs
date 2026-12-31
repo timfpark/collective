@@ -9,6 +9,8 @@ mod combined;
 pub(crate) mod compression;
 pub(crate) mod content;
 pub(crate) mod directories;
+#[cfg(feature = "dpc-trial")]
+pub(crate) mod dpc;
 mod fill;
 mod flat;
 pub(crate) mod gate;

@@ -1,7 +1,7 @@
 //! FSX-18. Collection never makes a selection. The renderer has no producer:
 //! it must check a complete sealed Smoke run or Full and both protected runs.
 
-mod archive;
+pub(in crate::filesystem::corpus) mod archive;
 mod observe;
 #[cfg(test)]
 mod tests;
@@ -166,7 +166,7 @@ impl Args {
     }
 }
 
-fn fresh(extra: &[u64]) -> Result<(), CliError> {
+pub(in crate::filesystem::corpus) fn fresh(extra: &[u64]) -> Result<(), CliError> {
     // Already published as holdout_unseen in fsx-13/comparison.json and
     // adr-0020/holdout.json. Those draws are replay inputs, not fresh seeds.
     const SPENT: [u64; 40] = [

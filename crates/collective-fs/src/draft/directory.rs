@@ -17,6 +17,12 @@ pub const SCHEMA: Schema<'static> = Schema {
     entity_type: "directory",
     schema_version: 1,
 };
+/// Field decoder for a verified v1 directory, like `FILE_V1` and `DATA_V1`.
+/// The caller must also check the schema, trailing bytes and required links.
+pub const DIRECTORY_V1: Decoder<Directory> = Decoder {
+    schema: SCHEMA,
+    decode_fields,
+};
 pub const MAX_ENTRIES: usize = 256;
 pub const MAX_NAME_BYTES: usize = 255;
 
@@ -104,12 +110,8 @@ impl Directory {
         raw_bytes: &[u8],
         policy: FormatPolicy,
     ) -> Result<Self, EntityError> {
-        let decoder = Decoder {
-            schema: SCHEMA,
-            decode_fields,
-        };
         let decoders = [
-            decoder,
+            DIRECTORY_V1,
             wrong_kind(FILE_V1.schema),
             wrong_kind(DATA_V1.schema),
         ];

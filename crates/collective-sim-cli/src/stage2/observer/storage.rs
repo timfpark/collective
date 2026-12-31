@@ -60,7 +60,7 @@ fn roles(editions: &[ActiveEdition]) -> BTreeMap<&Cid, Role> {
 }
 
 /// Bytes in an instantaneous snapshot; byte-nanoseconds after weighting.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Charges {
     current: u128,
     history: u128,

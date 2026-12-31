@@ -31,7 +31,7 @@ use observations::Observations;
 
 const MAX_RAW_BYTES: usize = 128 << 20;
 
-fn protected_draw(seed: u64) -> Result<Draw, CliError> {
+pub(super) fn protected_draw(seed: u64) -> Result<Draw, CliError> {
     let data = seed.checked_mul(2).ok_or_else(|| {
         CliError::new(format!(
             "filesystem seed {seed} overflows the paired corpus draw"
@@ -235,7 +235,7 @@ impl<'a> Batch<'a> {
     }
 }
 
-fn seed_list(seeds: &[u64]) -> Json {
+pub(super) fn seed_list(seeds: &[u64]) -> Json {
     Json::Array(seeds.iter().copied().map(Json::uint).collect())
 }
 

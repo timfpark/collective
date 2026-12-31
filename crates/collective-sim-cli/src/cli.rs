@@ -49,6 +49,8 @@ pub enum CliCommand {
         output: Option<PathBuf>,
     },
     FilesystemBenchmark(Benchmark),
+    #[cfg(feature = "dpc-trial")]
+    DpcExperiment(crate::filesystem::corpus::dpc::Args),
     #[cfg(feature = "compression-trial")]
     CompressionExperiment {
         case: Case,
@@ -254,6 +256,9 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli filesystem-corpus [--case <quick|personal-web-tiny|personal-web|edits|parts|million|history|fill|chunks|hybrid|sizes|trees|combined|catalogs|manifests>] [--output <json>]\n  \
      collective-sim-cli filesystem-benchmark --case <sizes|trees|combined|quick|million|personal-web-tiny|personal-web> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--output <json>]\n  \
      collective-sim-cli compression-experiment [--case <personal-web-tiny|personal-web>] [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli dpc-experiment <smoke|full> --run-dir <dir> [--jobs <n>]\n  \
+     collective-sim-cli dpc-experiment holdout --run-dir <dir> --frozen-full <json> --extra-seeds <list> [--jobs <n>]\n  \
+     collective-sim-cli dpc-experiment --local --hardware <description> --output <json>\n  \
      collective-sim-cli filesystem-experiment [--case <quick|personal-web-tiny|personal-web|edits|parts|million|sizes|trees|combined|catalogs|manifests|parallel|batch>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-experiment full --output <json> [--raw-dir <dir>]\n  \
      collective-sim-cli filesystem-experiment holdout --frozen-full <json> --extra-seeds <list> --output <json> [--raw-dir <dir>] [--jobs <n>]\n  \
@@ -300,6 +305,7 @@ pub fn usage_text() -> &'static str {
        filesystem-corpus          Generate logical editions and check public snapshot identity locally\n  \
        filesystem-benchmark       Local CPU, peak RSS and temporary I/O only; 3..=9 repeats (default 5)\n  \
        compression-experiment     With --features compression-trial: adaptive content encodings (default personal-web-tiny).\n  \
+       dpc-experiment             With --features dpc-trial: combined experimental reads, retention, repair and recovery. No durable recommendation.\n  \
                                    Use the same cases with filesystem-benchmark --layout none|zstd|lz4|brotli for local costs.\n  \
        --layout <name>            Benchmark: trees flat/fixed/anchored; quick/million flat/ordered/prefix/adaptive\n  \
                                   combined flat/ordered/adaptive (flat, ordered/indexed, both adaptive)\n  \
@@ -409,6 +415,12 @@ where
         "compression-experiment" => Err(CliError::new(
             "build collective-sim-cli with --features compression-trial",
         )),
+        #[cfg(feature = "dpc-trial")]
+        "dpc-experiment" => crate::filesystem::corpus::dpc::Args::parse(&items[1..]),
+        #[cfg(not(feature = "dpc-trial"))]
+        "dpc-experiment" => Err(CliError::new(
+            "build collective-sim-cli with --features dpc-trial",
+        )),
         #[cfg(feature = "recipient-trial")]
         "recipient-experiment" => parse_fixture_args("recipient-experiment", &items[1..]),
         #[cfg(not(feature = "recipient-trial"))]
@@ -454,7 +466,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'compression-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
