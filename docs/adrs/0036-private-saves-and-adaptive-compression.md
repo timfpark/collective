@@ -2,7 +2,7 @@
 title: Private saves and adaptive compression from day one
 description: What Sam must be able to save, recover and share before Collective can offer a general-purpose durable release.
 author: Collective contributors
-ms.date: 2026-12-30
+ms.date: 2026-12-31
 ms.topic: reference
 keywords:
   - adr
@@ -43,7 +43,12 @@ authorizes no deployment.
 Status: Accepted; amends
 [ADR 0010](./0010-read-access-control-key-distribution-and-revocation.md);
 amends [ADR 0023](./0023-working-folders-and-local-editions.md);
-amends [ADR 0027](./0027-durable-public-object-profile.md)
+amends [ADR 0027](./0027-durable-public-object-profile.md);
+amended 2026-12-31 by [ADR 0039](./0039-durable-profile-no-go.md)
+
+*ADR 0039 records a no-go at DPC-6. Keep DPC-7 qualification and
+dependent delivery blocked until a new human-approved decision on
+replacement evidence. The public baseline and release requirements stand.*
 
 ## One folder, three protections
 
