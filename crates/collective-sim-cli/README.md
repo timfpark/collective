@@ -65,8 +65,8 @@ how many bytes and how much time it takes to preserve those edits. A
 separate [local benchmark](./docs/external/filesystem-benchmark.md) checks
 CPU, memory and temporary I/O costs that virtual time cannot measure.
 The [content encryption trial](./docs/external/content-encryption-experiment.md)
-records why no screened private implementation qualified and measures
-the uncompressed public v1 control, not a private fallback.
+measures experiment-only CTX and AEGIS-256 against uncompressed public v1.
+Neither private implementation has qualified for durable use.
 
 - [CLI commands, inputs, reports, and exit codes](./docs/external/README.md)
 - [Module map and implementation invariants](./docs/internal/README.md)
