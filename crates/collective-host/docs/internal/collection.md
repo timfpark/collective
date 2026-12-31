@@ -1,5 +1,8 @@
 # Living collection state and publication
 
+Keep [public v1 evidence](./peer.md#public-release-dispatch) separate
+from these draft policy, head and conflict records.
+
 The [write permit](./host.md) serializes each local decision through flush
 or rollback. Never use a caller's snapshot as the rollback floor.
 

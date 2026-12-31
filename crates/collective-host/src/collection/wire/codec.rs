@@ -22,7 +22,8 @@ pub const OP_GET_GOVERNANCE_CONFLICT: OperationId =
 
 #[must_use]
 pub fn is_collection_control_operation(op: &OperationId) -> bool {
-    op == &OP_GET_POLICY_CHAIN
+    op == &super::OP_GET_PUBLIC_RELEASE
+        || op == &OP_GET_POLICY_CHAIN
         || op == &OP_GET_SIGNED_HEAD
         || op == &OP_GET_EQUIVOCATION_PROOF
         || op == &OP_GET_GOVERNANCE_CONFLICT

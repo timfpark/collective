@@ -1,7 +1,9 @@
 //! Deterministic executor, sample DAGs, and peer and storage doubles.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fs;
 use std::future::Future;
+use std::path::Path;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
@@ -19,13 +21,30 @@ use collective_runtime::{
     BoxFuture, CancellationToken, ChaCha20RngSource, Clock, ManualClock, RngSource, SpawnError,
     TaskAbortHandle, TaskGroup, TaskSpawner,
 };
+use collective_storage::protection::scripted::{ScriptedEntropy, ScriptedKeyProvider};
 use collective_storage::{
-    LocalStore, LocalStoreError, MemoryLocalStore, MetadataNamespace, StorageUsage,
+    LocalStore, LocalStoreError, MemoryLocalStore, MetadataNamespace, ProtectedMemoryStore,
+    StorageUsage,
 };
 use collective_transport::{
     BoxChunkStream, Bytes, LoopbackPeerTransport, OperationId, PeerContext, PeerHandler, PeerId,
     PeerTransport, TransportError,
 };
+
+pub(crate) fn fixture(suite: &str, file: &str) -> Bytes {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../spec/vectors")
+        .join(suite)
+        .join(file);
+    fs::read(path).expect(file).into()
+}
+
+pub(crate) fn public_store(seed: u64) -> ProtectedMemoryStore {
+    let keys = Arc::new(ScriptedKeyProvider::new(ScriptedEntropy::new(seed)));
+    let owner = ProtectedMemoryStore::with_policy(8 << 20, keys, FormatPolicy::DurableOnly);
+    owner.create().unwrap();
+    owner
+}
 
 // ---------------------------------------------------------------------------
 // Deterministic single-threaded contract-double executor (no collective-sim)

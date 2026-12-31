@@ -21,8 +21,9 @@ and [remember a serving key](./docs/external/host.md#remember-a-serving-key)
 across test-store restarts without changing the host's configured peers or
 volunteering to serve. Scoped endpoints require a verified connection and
 explicit permission for each resource, even for presence queries.
-The [public v1 peer profile](./docs/external/peer.md#exact-public-object-reads)
-permits only exact object reads, independently of the draft protocols.
+The public v1 peer operations check [exact object reads](./docs/external/peer.md#exact-public-object-reads)
+and [signed release evidence](./docs/external/peer.md#public-release-reads)
+under separate grants, independently of the draft protocols.
 
 The host is schema-agnostic. Readers interpret application payloads. When
 serving peers, replicating objects or shards, repairing replicas, or

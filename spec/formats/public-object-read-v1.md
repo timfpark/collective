@@ -28,10 +28,12 @@ hash, envelope, codec and transport adapter versions.
 Reject a version outside the selected profile. A draft request requires
 draft CID and hash identifiers as well. There is no negotiation,
 sniffing, alternate encoding, retry in the other profile or promotion of
-preview data. A change in meaning needs a new qualified version. In the
-durable profile reject **all** other operations and all stream opens,
+preview data. A change in meaning needs a new qualified version. In this
+object-only profile reject **all** other operations and all stream opens,
 including presence probes, inventory, announcements, collection and
-recovery calls, bulk transfers and writes.
+recovery calls, bulk transfers and writes. The separate
+[public release operation](./public-collection-read-v1.md) requires
+its own explicit grant. It does not change this operation or its bytes.
 
 ## Exact bytes
 

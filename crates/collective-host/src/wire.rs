@@ -1,5 +1,5 @@
 //! Canonical peer request/response codecs and operation identifiers for
-//! public object reads and draft traffic (ADRs 0004, 0006, 0008, and 0009).
+//! public reads and draft traffic (ADRs 0004, 0006, 0008, and 0009).
 //!
 //! Every peer request uses an explicit, definite-length canonical byte
 //! encoding — never derived serialization traits. For `GetObject`, the
@@ -68,8 +68,8 @@ pub fn is_payload_operation(op: &OperationId) -> bool {
         || crate::shard_wire::is_shard_payload_operation(op)
 }
 
-/// `public-object-read-v1` framing, only for [`OP_GET_OBJECT`] under
-/// [`FormatPolicy::DurableOnly`]. Independent of all stored-format versions.
+/// Public object and release reads under [`FormatPolicy::DurableOnly`].
+/// Independent of all stored-format versions.
 pub const PEER_WIRE_VERSION_PUBLIC_V1: u8 = 0x01;
 
 /// Unstable Stage 1/2 draft peer wire framing version (`0x80..=0xFE` draft
@@ -334,16 +334,29 @@ pub fn decode_get_object_request_with_policy(
     bytes: &[u8],
     policy: FormatPolicy,
 ) -> Result<GetObjectRequest, PeerWireError> {
-    if bytes.len() > MAX_GET_OBJECT_REQUEST_BYTES {
+    let rest = split_read_version(bytes, MAX_GET_OBJECT_REQUEST_BYTES, policy)?;
+    let cid = Cid::from_canonical_bytes_with_policy(rest, policy).map_err(get_object_cid_error)?;
+    if policy.allows_draft() {
+        check_draft_object_cid(&cid)?;
+    }
+    Ok(GetObjectRequest::new(cid))
+}
+
+pub(crate) fn split_read_version(
+    bytes: &[u8],
+    limit: usize,
+    policy: FormatPolicy,
+) -> Result<&[u8], PeerWireError> {
+    if bytes.len() > limit {
         return Err(PeerWireError::TooLarge {
             actual: bytes.len(),
-            limit: MAX_GET_OBJECT_REQUEST_BYTES,
+            limit,
         });
     }
     let (&version, rest) = bytes
         .split_first()
         .ok_or(PeerWireError::MalformedEncoding {
-            detail: "GetObject request payload is empty",
+            detail: "empty peer read frame",
         })?;
     match version {
         RESERVED_ZERO | RESERVED_MAX => {
@@ -361,11 +374,7 @@ pub fn decode_get_object_request_with_policy(
         }
     }
 
-    let cid = Cid::from_canonical_bytes_with_policy(rest, policy).map_err(get_object_cid_error)?;
-    if policy.allows_draft() {
-        check_draft_object_cid(&cid)?;
-    }
-    Ok(GetObjectRequest::new(cid))
+    Ok(rest)
 }
 
 /// Pass raw stored object bytes through directly as a `GetObject` wire

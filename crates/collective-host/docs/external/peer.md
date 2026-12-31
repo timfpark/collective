@@ -23,7 +23,7 @@ the CID; real TLS + HTTP session binding and outbound route enforcement
 belong to `#556`. `Host::fetch_object_bytes` checks locally first and can
 cache the verified reply without understanding the application.
 
-Serving requires [`Host::with_public_object_share`](../../src/collection/wire/share.rs).
+For an object-only share use [`Host::with_public_object_share`](../../src/collection/wire/share.rs).
 Supply the host's public-direct session acceptor, limits and a live
 permission for each confirmed `ShareResource::Object`. No listener starts.
 Without this separate grant even a verified connection cannot read.
@@ -32,6 +32,32 @@ grant and concurrency slot through reply delivery or cancellation.
 This path needs no collection ID and supports only
 [`v1.object.get` with wire version `0x01`](../../../../spec/formats/public-object-read-v1.md).
 It never negotiates or falls back to the preview.
+
+## Public release reads
+
+Start a [`PublicReleaseReader`](../../src/collection/wire/public/client.rs)
+with the independently obtained public collection ID and a verification
+budget. Keep it across checks and failures. Select `DurableOnly` and
+call `PeerClient::get_public_release` with the peer, time, optional
+minimum position and cancellation token. Supply an established
+anonymous public-direct `Reader` session with the binary collection ID
+as its local window tag. No address-only dispatch or fallback.
+
+The [control operation](../../../../spec/formats/public-collection-read-v1.md)
+fetches policies, endorsements and signed heads. Only verified steps
+can trigger requests for predecessor evidence or [exact public commits](#exact-public-object-reads).
+Inspect `proof()` for the signed floor, conflicts, proven head and
+`proven_root()`. A missing commit can leave the floor ahead. Keep the
+old selection on errors or `Stale`. Even success does not verify a
+directory, move a reader, pin data or persist account state.
+
+To offer one reviewed proof, pass its exact records to
+[`PublicRelease::verify`](../../src/collection/wire/public/mod.rs).
+Opt in with `Host::with_public_release_share`. Check the collection,
+approved head hash and exact `ShareResource::PublicRelease` page on
+every request. Grant each `ShareResource::Object` separately, including
+any public commits required for catch-up. A parent mention does not
+grant its bytes. No listing, history archive or future release is implied.
 
 ## Draft operations
 
@@ -48,6 +74,9 @@ collection and shard protocols:
 | `OP_ANNOUNCE_ROOT` | Whether a root hint was accepted, not a storage commitment |
 
 ## Living collections
+
+These four operations use the draft profile only. They do not implement
+[public release reads](#public-release-reads).
 
 Use [`Host::new_for_collection`](../../src/collection/wire/scope.rs) with a
 collection signature verifier and `CollectionScope::new(id, pool)`. Supply

@@ -10,8 +10,8 @@ use collective_transport::{
     RoutedSession, SessionQuery, StreamOptions, TransportError,
 };
 
-use super::CollectionPeerError;
 use super::share::{Share, check_operation, operation_role};
+use super::{CollectionPeerError, PublicRelease};
 use crate::{CollectionVerifier, Host, HostCapabilities, HostConfig, PeerClient};
 
 /// Local binding between a collection and one independently chosen pool.
@@ -69,14 +69,15 @@ pub(crate) struct CollectionService {
 #[derive(Clone)]
 pub(crate) enum InboundScope {
     Collection(CollectionService),
-    PublicObjects {
+    Public {
         share: Arc<Share>,
         cancel: CancellationToken,
+        release: Option<Arc<PublicRelease>>,
     },
 }
 
 impl Host {
-    /// Bind both directions to one collection before registering
+    /// Bind both directions to one draft collection before registering
     /// [`Self::peer_handler`]. Use separate stores, transports and logical
     /// identities for unrelated privacy scopes. Every pool also gates
     /// ordinary object probes, streams and background calls on this endpoint.
@@ -93,6 +94,9 @@ impl Host {
             return Err(TransportError::Rejected.into());
         }
         scope.id.check_verifiable(config.policy)?;
+        if !config.policy.allows_draft() {
+            return Err(TransportError::Rejected.into());
+        }
         capabilities.transport = scope.transport(capabilities.transport);
         let mut host = Self::new(config, capabilities);
         let access = CollectionAccess {
