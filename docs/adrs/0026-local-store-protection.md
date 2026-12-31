@@ -2,7 +2,7 @@
 title: Local store protection and host-local keys
 description: How to keep an account's saved editions, notes and holdings private on disk and recover them after a key or machine is lost.
 author: Collective contributors
-ms.date: 2026-12-27
+ms.date: 2026-12-31
 ms.topic: reference
 keywords:
   - adr
@@ -36,7 +36,12 @@ selects an engine nor implements disk storage. It does not encrypt the
 user's ordinary files, make public data private on the wire or change the
 [disposable, in-memory preview](./0019-cli-sessions-and-hosting-consent.md).
 
-Status: Accepted; amends [ADR 0012](./0012-threat-model-and-privacy-goals.md)
+Status: Accepted; amends [ADR 0012](./0012-threat-model-and-privacy-goals.md);
+amended 2026-12-31 by [ADR 0040](./0040-protected-storage-setup.md)
+
+*ADR 0040 requires an interactive terminal for first use on both
+platforms. Keep Linux enrollment settings outside the store. Unattended
+access can reopen an existing store, never provision one.*
 
 ## Why protect a public book?
 
