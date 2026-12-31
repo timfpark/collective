@@ -9,9 +9,50 @@ use super::super::Draw;
 use super::super::compression::Leaf;
 use super::super::gate::observations::{field, number};
 use super::*;
-use crate::cli::parse_cli_args;
+use crate::cli::{CliCommand, parse_cli_args};
 use crate::filesystem::DRAFT;
 use crate::read_sim::{Links, PROFILES};
+
+#[test]
+fn dpc_local_requires_exactly_one_matrix_arm() {
+    let parse = |flags: &[&str]| {
+        parse_cli_args(
+            [
+                "dpc-experiment",
+                "--local",
+                "--hardware=test",
+                "--output=local.json",
+            ]
+            .into_iter()
+            .chain(flags.iter().copied()),
+        )
+    };
+    for expected in Arm::matrix() {
+        let CliCommand::DpcExperiment(Args::Local { arm, .. }) =
+            parse(&["--arm", &expected.id()]).unwrap()
+        else {
+            panic!("expected a local benchmark");
+        };
+        assert_eq!(arm, expected);
+    }
+    for flags in [
+        &[][..],
+        &["--arm=public-zstd"],
+        &["--arm=orion_ctx-xwing-2-none"],
+        &["--arm=public-none", "--arm=public-lz4"],
+    ] {
+        assert!(parse(flags).is_err());
+    }
+    assert!(
+        parse_cli_args([
+            "dpc-experiment",
+            "smoke",
+            "--run-dir=run",
+            "--arm=public-none"
+        ])
+        .is_err()
+    );
+}
 
 #[test]
 fn dpc_replays_actual_private_reads_loss_repair_and_offline_recovery() -> Result<()> {

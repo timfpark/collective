@@ -74,15 +74,15 @@ fn review() -> Json {
     ])
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Recipients {
     Public,
     MlKem(usize),
     XWing(usize),
 }
 
-#[derive(Clone, Copy)]
-struct Arm {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Arm {
     codec: Codec,
     recipients: Recipients,
 }
