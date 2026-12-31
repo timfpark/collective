@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use collective_fs::draft::catalog::Layout;
 
+use crate::compare::product;
 use crate::evidence::Evidence;
 use crate::experiment::ExperimentArgs;
 use crate::filesystem::corpus::benchmark::Benchmark;
@@ -119,6 +120,7 @@ pub enum CliCommand {
     CalendarExperiment(calendar::Args),
     ShardExperiment(Box<ExperimentArgs>),
     Compare(CompareArgs),
+    ProductEvidence(product::Args),
     Record(RecordArgs),
     History(HistoryArgs),
     Help,
@@ -278,6 +280,9 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli shard-experiment <smoke|full|holdout> --vary <factor> --output <json> [--jobs <n>] [--target-bytes <n>] [--scenario <name>]... [--seeds <list>] [--shape <deep|wide>]\n  \
      collective-sim-cli recovery-experiment <smoke|full|holdout> --output <json> [--k <sources>] [--m <parity>] [--hot-replicas <n>] [--boundary-tier <off|coded|full>] [--jobs <n>] [--scenario <name>]... [--seeds <list>]\n  \
      collective-sim-cli compare --baseline <path> --candidate <path> --thresholds <path> [--markdown-out <path>] [--json-out <path>] [--allow-rebaseline-audit]\n  \
+     collective-sim-cli product-evidence collect --suite <pr_smoke|nightly> --case <id> [--control] --output <json>\n  \
+     collective-sim-cli product-evidence validate --suite <pr_smoke|nightly> --case <id> --candidate <json>\n  \
+     collective-sim-cli product-evidence compare --suite <pr_smoke|nightly> --case <id> --baseline <json> [--baseline-case <id>] --candidate <json> [--json-out <json>]\n  \
      collective-sim-cli record --id <milestone-id> --title <label> --suite <smoke|full|holdout> --baseline <json> [--previous <json>] --thresholds <json> --out <json> [--adr <ref>] [--pr <ref>] [--rebaseline-id <id>] [--definition-override <sel>=<id>]... [--amendment <ref-or-sel=ref>]... [--notes <text>]\n  \
      collective-sim-cli history [--records-dir <dir>] [--thresholds <json>] [--out <md>] [--check]\n\n\
      Run options:\n  \
@@ -356,6 +361,10 @@ pub fn usage_text() -> &'static str {
        --markdown-out <path>      Optional output path for Markdown comparison table\n  \
        --json-out <path>          Optional output path for canonical JSON comparison record\n  \
        --allow-rebaseline-audit   Permit provenance drift for explicit re-baseline audits\n\n\
+     Product evidence (opt-in, separate from compare):\n  \
+       --case <id>                Registered synthetic-v1 or synthetic-v2 (changed workload)\n  \
+       --control                  Produce the synthetic control instead of the change\n  \
+       --baseline-case <id>       Validate the reference against a previous registered plan\n\n\
      Record options:\n  \
        --id <milestone-id>        Ordered milestone identifier (e.g., 0001-stage1-baseline) (required)\n  \
        --title <label>            Human-readable milestone title (required)\n  \
@@ -451,10 +460,11 @@ where
         | "transfer-experiment") => parse_fixture_args(cmd, &items[1..]),
         "shard-experiment" | "recovery-experiment" => ExperimentArgs::parse(&items[0], &items[1..]),
         "compare" => parse_compare_args(&items[1..]),
+        "product-evidence" => product::Args::parse(&items[1..]),
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'compression-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'compression-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }

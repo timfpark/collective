@@ -780,6 +780,11 @@ fn edit_cost_scores_multi_edit_nearest_rank_rejects_noops_and_preserves_mixed_an
     );
 
     let canonical = report.to_canonical_json().expect("canonical json");
+    assert_eq!(
+        crate::config::sha256_hex(canonical.as_bytes()),
+        "b18d48d487f2e642589131ce2344271dc83bb1e0efac8e717e2494b1e3e1c21d",
+        "the fixed Stage 2 edit fixture must retain its v1 encoding"
+    );
     let parsed = ParsedScorecardReport::parse_str(&canonical)
         .expect("ParsedScorecardReport must parse active Dimension 4 edit_cost");
     let entry = &parsed.scenarios["edit-cost-check"]["direct"];

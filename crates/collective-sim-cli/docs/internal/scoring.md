@@ -82,6 +82,43 @@ paired medians on both held batches. First apply capacity and per-depth
 serial request limits to each combined layout. Never credit a parallel
 wave as a single serial call or a capacity gain as a speedup.
 
+## Register product evidence
+
+Use the [companion commands](../external/reports.md#opt-in-product-evidence),
+not a new Stage 2 metric. Only `product-evidence collect` invokes a producer.
+`validate` and `compare` never run producer code. Do not accept shell
+commands, executable paths, arbitrary arguments or policy from a report.
+
+1. Add a versioned `Case` in the [registry](../../src/compare/product/plan.rs)
+   and a fixed Rust adapter like the [synthetic fixture](../../src/compare/product/synthetic.rs).
+   For each allowed suite declare the owner, task, input hashes, ordered
+   IDs, expected rows and audit coverage before collecting anything. Pin
+   fixture bytes, schedules, instructions and link settings, not just names.
+   Keep both profiles for PR and add `dual` for nightly. Mark unsupported
+   and not-due work explicitly. Never schedule protected or human trials here.
+2. Register each metric's definition, unit, direction, population, window,
+   exclusions, cohort and arm. Declare a useful effect before observing
+   a candidate. Leave references and limits absent until separately reviewed.
+   Keep the old registration for reading old evidence. Updating the same ID
+   is not a way to accept incompatible inputs.
+3. Return one [sanitized observation](../../src/compare/product/report.rs)
+   per scheduled seed or trial, including failures. Count all eligible
+   attempts. Reconcile every audit against independent counts; include
+   both live and durable budget violations and any supported safety rules.
+   Never emit a key, address, personal detail or raw observer log.
+4. Exercise [validation and rollback](../../src/compare/product/tests.rs)
+   and the [CLI controls](../../tests/sim_cli_e2e/smoke_and_compare.rs).
+   Future PR and nightly callers must name the reviewed case and suite,
+   preserve the separate Stage 2 result and check every due command's exit
+   code. Demonstrate headroom in the same 120-second PR budget before
+   adding a PR invocation. Do not register a new workflow here.
+
+The [comparison](../../src/compare/product/analysis.rs) checks series
+identity before applying `paired_raw_statistics`. Use 10,000 deterministic
+resamples. A claim requires at least 20 seed pairs, a useful effect, an
+interval excluding zero and matching two-sided Wilcoxon `p < 0.05`.
+Trial IDs and replays never increase the seed count.
+
 ## Follow a metric across milestones
 
 [`milestone`](../../src/milestone/mod.rs) defines series identity.

@@ -1,0 +1,377 @@
+use super::plan::{Limits, Metric, Schedule, Source};
+use super::report::Outcome;
+use super::*;
+use crate::compare::MetricUnit;
+use crate::scorecard::RatioPair;
+
+fn run(plan: &Plan, control: bool) -> Report<'_> {
+    plan.validate().unwrap();
+    Report::collect(
+        plan,
+        Build {
+            revision: if control { "a" } else { "b" }.repeat(40),
+            sha256: if control { "c" } else { "d" }.repeat(64),
+            control,
+        },
+    )
+    .unwrap()
+}
+
+fn edit<'a>(mut doc: &'a mut Json, path: &str) -> &'a mut Json {
+    for key in path.split('.') {
+        doc = match doc {
+            Json::Object(map) => map.get_mut(key).unwrap(),
+            Json::Array(items) => &mut items[key.parse::<usize>().unwrap()],
+            _ => panic!("bad test path: {path}"),
+        };
+    }
+    doc
+}
+
+fn change(report: &Json, i: usize) -> &std::collections::BTreeMap<String, Json> {
+    report.as_object().unwrap()["rows"].as_array().unwrap()[i]
+        .as_object()
+        .unwrap()["change"]
+        .as_object()
+        .unwrap()
+}
+
+#[test]
+fn rejects_unregistered_inputs_changed_units_partial_replays_and_forged_totals() {
+    let plan = Case::SyntheticV1.plan(Suite::PrSmoke).unwrap();
+    let text = run(&plan, true).canonical().unwrap();
+    let doc = Json::parse(&text).unwrap();
+    assert_eq!(
+        Report::parse(&plan, &text).unwrap().canonical().unwrap(),
+        text
+    );
+    let reject = |value: &Json| {
+        Report::parse(&plan, &value.to_canonical_pretty().unwrap())
+            .err()
+            .expect("invalid evidence")
+            .to_string()
+    };
+    for (path, bad) in [
+        ("schema_version", Json::uint(2)),
+        ("report_kind", Json::string("scorecard_milestone")),
+        ("build.revision", Json::string("f".repeat(40))),
+        ("provenance.context.family", Json::string("other")),
+        (
+            "provenance.context.input_sha256.fixture",
+            Json::string("a".repeat(64)),
+        ),
+        ("provenance.context.seeds.1", Json::uint(1000)),
+        (
+            "rows.0.measure.profile_sha256",
+            Json::string("b".repeat(64)),
+        ),
+        ("rows.0.measure.definition_id", Json::string("other.v1")),
+        ("rows.0.measure.unit", Json::string("ratio")),
+        ("rows.0.measure.qualification", Json::string("unsupported")),
+        ("rows.0.observations.4.sample.raw.1", Json::uint(19)),
+        ("rows.0.observations.4.sample.raw.0", Json::float(14.0)),
+        ("rows.0.observations.4.sample.completed", Json::uint(21)),
+        (
+            "rows.0.observations.4.replay_sha256",
+            Json::string("0".repeat(64)),
+        ),
+        ("rows.0.result.summary.worst", Json::float(1.0)),
+        ("rows.0.totals.eligible", Json::uint(99)),
+        (
+            "rows.1.observations.1.sample.raw",
+            Json::uint128(u128::from(u64::MAX) + 1),
+        ),
+        ("rows.1.observations.1.sample.raw", Json::float(564.0)),
+        ("rows.1.totals.numerator", Json::uint(1)),
+        ("rows.2.result.summary.median", Json::float(0.0)),
+    ] {
+        let mut forged = doc.clone();
+        *edit(&mut forged, path) = bad;
+        assert!(forged != doc, "{path}");
+        reject(&forged);
+    }
+    for path in ["rows", "rows.1.observations", "provenance.context.seeds"] {
+        let mut forged = doc.clone();
+        let Json::Array(array) = edit(&mut forged, path) else {
+            panic!()
+        };
+        array.swap(0, 1);
+        reject(&forged);
+        let Json::Array(array) = edit(&mut forged, path) else {
+            panic!()
+        };
+        array[1] = array[0].clone();
+        reject(&forged);
+        let Json::Array(array) = edit(&mut forged, path) else {
+            panic!()
+        };
+        array.remove(0);
+        reject(&forged);
+    }
+    for (field, value) in [
+        ("checked", 19),
+        ("safety.corrupt_accepted_count", 1),
+        ("safety.storage_budget_violations", 1),
+        ("safety.pinned_eviction_count", 1),
+        ("safety.rule_violations", 1),
+    ] {
+        let mut forged = doc.clone();
+        *edit(
+            &mut forged,
+            &format!("rows.3.observations.4.sample.{field}"),
+        ) = Json::uint(value);
+        assert!(reject(&forged).contains("INVARIANT_FAIL"));
+    }
+}
+
+#[test]
+fn failures_and_empty_denominators_never_become_a_shorter_series_or_a_zero() {
+    let mut plan = Case::SyntheticV1.plan(Suite::PrSmoke).unwrap();
+    plan.metrics[0].exclusions = Some("ineligible_items");
+    plan.observe = |metric, seed, control| {
+        let mut sample = synthetic::observe(metric, seed, control)?;
+        if !control {
+            match (metric.source, metric.unit, seed) {
+                (Source::Simulated("direct"), MetricUnit::Rate, 1004) => {
+                    *edit(&mut sample, "eligible") = Json::uint(0);
+                    *edit(&mut sample, "completed") = Json::uint(0);
+                    *edit(&mut sample, "raw") = Json::Array(vec![Json::uint(0), Json::uint(0)]);
+                }
+                (Source::Simulated("tor"), MetricUnit::Rate, _) => {
+                    *edit(&mut sample, "completed") = Json::uint(0);
+                    *edit(&mut sample, "raw.0") = Json::uint(0);
+                }
+                (Source::Simulated("direct"), MetricUnit::Bytes, 1002) => {
+                    return Ok(object([("failure", Json::string("failed"))]));
+                }
+                (Source::Simulated("tor"), MetricUnit::Bytes, 1003) => {
+                    return Ok(object([("failure", Json::string("missing"))]));
+                }
+                _ => {}
+            }
+        }
+        Ok(sample)
+    };
+    let after = run(&plan, false).canonical().unwrap();
+    let candidate = Report::parse(&plan, &after).unwrap();
+    assert!(candidate.check().is_err());
+    assert_eq!(candidate.rows[0].outcome, Outcome::Unmeasurable);
+    assert_eq!(candidate.rows[1].outcome, Outcome::Failed);
+    assert_eq!(
+        candidate.rows[2].summary.as_ref().unwrap().median,
+        RatioPair::new(0, 20)
+    );
+    assert_eq!(candidate.rows[3].outcome, Outcome::Missing);
+    let (text, diff) = analysis::compare(&run(&plan, true), &candidate).unwrap();
+    for i in [0, 1, 3, 4, 5] {
+        assert!(change(&diff, i)["absolute_change"].is_null());
+        assert!(change(&diff, i)["paired_delta"].is_null());
+    }
+    assert_eq!(
+        change(&diff, 2)["classification"].as_str(),
+        Some("INSUFFICIENT_SEEDS")
+    );
+    assert!(text.contains("empty_denominator") && text.contains("measured 0.00%"));
+    assert!(text.contains("unsupported") && text.contains("not_scheduled"));
+}
+
+#[test]
+fn five_exact_pairs_do_not_infer_from_replays_or_subtract_rounded_medians() {
+    let mut plan = Case::SyntheticV1.plan(Suite::PrSmoke).unwrap();
+    plan.observe = |m, seed, control| {
+        let mut sample = synthetic::observe(m, seed, control)?;
+        if m.unit == MetricUnit::Bytes {
+            let series = if control {
+                [0, 10, 20, 30, 40]
+            } else {
+                [40, 11, 30, 34, 0]
+            };
+            *edit(&mut sample, "raw") = Json::uint((1 << 63) + series[(seed - 1000) as usize]);
+        }
+        Ok(sample)
+    };
+    let a = run(&plan, true);
+    let b = run(&plan, false);
+    let (text, diff) = analysis::compare(&a, &b).unwrap();
+    assert_eq!(analysis::compare(&a, &b).unwrap().1, diff);
+    assert!(!text.contains("IMPROVED") && !text.contains("REGRESSED"));
+    let bytes = change(&diff, 1);
+    assert_eq!(bytes["absolute_change"].as_f64(), Some(10.0));
+    let paired = bytes["paired_delta"].as_object().unwrap();
+    assert_eq!(paired["n"].as_u64(), Some(5));
+    assert_eq!(paired["median"].as_f64(), Some(4.0));
+    assert!(paired["ci95_low"].as_f64().unwrap() < 0.0);
+    assert_eq!(
+        Report::parse(&plan, &b.canonical().unwrap())
+            .unwrap()
+            .rows
+            .len(),
+        6
+    );
+}
+
+#[test]
+fn nightly_requires_predeclared_effect_and_agreement_per_profile() {
+    let mut plan = Case::SyntheticV1.plan(Suite::Nightly).unwrap();
+    let compare = |p: &Plan| analysis::compare(&run(p, true), &run(p, false)).unwrap().1;
+    let diff = compare(&plan);
+    for (i, class) in [
+        (0, "IMPROVED"),
+        (1, "NO_USEFUL_EFFECT_DECLARED"),
+        (2, "REGRESSED"),
+        (4, "NOISE"),
+    ] {
+        let result = change(&diff, i);
+        assert_eq!(result["classification"].as_str(), Some(class));
+        let paired = result["paired_delta"].as_object().unwrap();
+        assert_eq!(paired["n"].as_u64(), Some(20));
+        if matches!(class, "IMPROVED" | "REGRESSED") {
+            assert!(paired["wilcoxon_p"].as_f64().unwrap() < 0.05);
+            let (low, high) = (
+                paired["ci95_low"].as_f64().unwrap(),
+                paired["ci95_high"].as_f64().unwrap(),
+            );
+            assert!(if i == 0 { low > 0.0 } else { high < 0.0 });
+        }
+    }
+    plan.metrics[0].min_abs = Some(0.11);
+    assert_eq!(
+        change(&compare(&plan), 0)["classification"].as_str(),
+        Some("NOISE")
+    );
+}
+
+#[test]
+fn reviewed_series_changes_have_no_delta_and_unrelated_families_are_rejected() {
+    let a = Case::SyntheticV1.plan(Suite::PrSmoke).unwrap();
+    let mut b = Case::SyntheticV2.plan(Suite::PrSmoke).unwrap();
+    let before = run(&a, true);
+    let (text, diff) = analysis::compare(&before, &run(&b, false)).unwrap();
+    assert!(text.contains("NEW SERIES") && text.contains("no delta"));
+    assert!(change(&diff, 0)["absolute_change"].is_null());
+    assert!(change(&diff, 0)["paired_delta"].is_null());
+    assert!(Report::parse(&b, &before.canonical().unwrap()).is_err());
+    b.family = "unrelated";
+    assert!(analysis::compare(&before, &run(&b, false)).is_err());
+}
+
+#[test]
+fn trial_ids_are_not_seeds_and_incomplete_percentiles_are_censored() {
+    let mut plan = Case::SyntheticV1.plan(Suite::Nightly).unwrap();
+    plan.metrics.retain(|m| !m.source.simulated());
+    for m in &mut plan.metrics {
+        m.trial_ids = &crate::suite::DEFAULT_FULL_ADR_SEEDS;
+        m.schedule = Schedule::Due { checks: 10 };
+        m.unit = MetricUnit::Milliseconds;
+        m.percentile = Some(90);
+    }
+    plan.observe = |m, _, control| {
+        let completed = if matches!(m.source, Source::Physical(_)) {
+            9
+        } else {
+            8
+        };
+        Ok(object([
+            (
+                "raw",
+                Json::uint(if control { 2_000_000 } else { 1_000_000 }),
+            ),
+            ("checked", Json::uint(10)),
+            ("eligible", Json::uint(10)),
+            ("completed", Json::uint(completed)),
+            ("trace_fingerprint", Json::Null),
+            (
+                "safety",
+                object([
+                    ("corrupt_accepted_count", Json::uint(0)),
+                    ("storage_budget_violations", Json::uint(0)),
+                    ("pinned_eviction_count", Json::uint(0)),
+                    ("rule_violations", Json::uint(0)),
+                ]),
+            ),
+        ]))
+    };
+    let after = run(&plan, false);
+    let (_, diff) = analysis::compare(&run(&plan, true), &after).unwrap();
+    assert_eq!(change(&diff, 0)["absolute_change"].as_f64(), Some(-1.0));
+    assert!(change(&diff, 0)["paired_delta"].is_null());
+    assert_eq!(after.rows[1].outcome, Outcome::Censored);
+    assert!(change(&diff, 1)["absolute_change"].is_null());
+}
+
+#[test]
+fn staged_qualification_and_rollback_require_the_matching_plan_and_report() {
+    let mut trial = Case::SyntheticV1.plan(Suite::PrSmoke).unwrap();
+    let advisory = run(&trial, false).canonical().unwrap();
+    trial.metrics[0].baseline_ref = Some("synthetic-reference");
+    assert!(run(&trial, false).rows[0].verdict().is_none());
+    trial.metrics[0].limits = Some(Limits {
+        reference: "synthetic-trial",
+        floor: RatioPair::new(16, 20),
+        target: RatioPair::new(19, 20),
+        worst: Some(RatioPair::new(15, 20)),
+        enforced: false,
+    });
+    let baselined = run(&trial, true);
+    assert_eq!(
+        baselined.rows[0].verdict().as_deref(),
+        Some("TRIAL_FLOOR_FAIL")
+    );
+    baselined.check().unwrap();
+    let mut approved = Case::SyntheticV1.plan(Suite::PrSmoke).unwrap();
+    approved.metrics[0] = trial.metrics[0].clone();
+    approved.metrics[0].limits.as_mut().unwrap().enforced = true;
+    let enforced = run(&approved, true);
+    assert!(
+        enforced
+            .check()
+            .unwrap_err()
+            .to_string()
+            .contains("FLOOR_FAIL")
+    );
+    assert_eq!(enforced.rows[2].metric.qualification(), "advisory");
+    assert!(Report::parse(&approved, &advisory).is_err());
+    assert!(Report::parse(&trial, &enforced.canonical().unwrap()).is_err());
+    let (_, diff) = analysis::compare(&baselined, &enforced).unwrap();
+    assert!(change(&diff, 0)["paired_delta"].is_null());
+    assert!(!change(&diff, 2)["paired_delta"].is_null());
+
+    let last_good = run(&approved, false).canonical().unwrap();
+    let mut broken = Case::SyntheticV1.plan(Suite::PrSmoke).unwrap();
+    broken.metrics = approved.metrics.clone();
+    broken.metrics[0].definition_id = "incompatible.v2";
+    assert!(Report::parse(&broken, &last_good).is_err());
+    let restored = Report::parse(&approved, &last_good).unwrap();
+    restored.check().unwrap();
+    assert_eq!(restored.rows[0].metric.qualification(), "enforced");
+    assert!(
+        Report::parse(&approved, &enforced.canonical().unwrap())
+            .unwrap()
+            .check()
+            .is_err()
+    );
+}
+
+#[test]
+fn observer_changes_on_replay_fail_before_scoring() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn unstable(metric: &Metric, seed: u64, control: bool) -> Result<Json, Error> {
+        static SECOND: AtomicBool = AtomicBool::new(false);
+        let mut sample = synthetic::observe(metric, seed, control)?;
+        if SECOND.swap(true, Ordering::Relaxed) {
+            *edit(&mut sample, "completed") = Json::uint(0);
+        }
+        Ok(sample)
+    }
+
+    let mut plan = Case::SyntheticV1.plan(Suite::PrSmoke).unwrap();
+    plan.observe = unstable;
+    let build = Build {
+        revision: "a".repeat(40),
+        sha256: "b".repeat(64),
+        control: false,
+    };
+    let error = Report::collect(&plan, build).err().unwrap();
+    assert!(error.to_string().contains("INVARIANT_FAIL"));
+}
