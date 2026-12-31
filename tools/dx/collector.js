@@ -25,7 +25,7 @@ function context() {
     pr: null, head: null, base: null, source: "local", run, job: null, attempt: 1,
     invocation: "check", retry_of: null, time: new Date().toISOString(), evidence: `${run}.json`,
     recipe: {
-      name: "check", version: 1, collector: 1, profile: "dev-test", members: "default",
+      name: "check", version: 2, collector: 1, profile: "dev-test", members: "default",
       features: "default", instrumentation: "none",
     },
     environment: {

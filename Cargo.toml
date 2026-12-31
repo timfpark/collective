@@ -94,3 +94,8 @@ unused_must_use = "deny"
 disallowed_types = "deny"
 disallowed_methods = "deny"
 disallowed_macros = "deny"
+
+# Tests inherit dev. Optimize the hash loop used by object IDs and simulation
+# traces without optimizing workspace code or turning off debug assertions.
+[profile.dev.package."sha2@0.10"]
+opt-level = 3
