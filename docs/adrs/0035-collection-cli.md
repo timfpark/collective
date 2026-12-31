@@ -44,7 +44,8 @@ amends [ADR 0023](./0023-working-folders-and-local-editions.md);
 amends [ADR 0028](./0028-browsing-joined-collections.md);
 amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md);
 amended 2026-12-30 by [ADR 0038](./0038-link-targets.md);
-amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md)
+amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md);
+amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md)
 
 *ADR 0037 saves the reader's choice for a living link. A follower uses
 the next verified, readable publication without another prompt. A
@@ -57,6 +58,10 @@ snapshot or collection link. Require a flag when the names coincide.*
 *ADR 0039 lets the first standalone `share` terminal, like an explicit
 host, own several confirmed snapshots. Later calls attach to that owner.
 Withdrawing one offer does not end the terminal while others remain.*
+
+*ADR 0041 covers Sam's first use before the walkthrough below.
+`create` offers protected storage setup before asking about the folder.
+`storage init` makes the same offer separately. Neither saves files.*
 
 ## What can someone else read?
 
