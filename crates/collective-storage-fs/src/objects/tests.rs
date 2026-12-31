@@ -75,7 +75,7 @@ fn closing_an_owner_releases_the_lock_even_with_an_inherited_descriptor() {
     with_account(|account, _| {
         let keys = provider();
         let owner = ObjectStore::create_confirmed(account, &keys, LIMITS).unwrap();
-        let inherited = owner.0.as_ref().unwrap()._owner.0.try_clone().unwrap();
+        let inherited = owner.0.as_ref().unwrap().owner.file.try_clone().unwrap();
         assert_eq!(
             ObjectStore::open(account, &keys).err(),
             Some(LocalStoreError::Busy)
@@ -88,6 +88,27 @@ fn closing_an_owner_releases_the_lock_even_with_an_inherited_descriptor() {
             Some(LocalStoreError::Busy)
         );
         drop(next);
+    });
+}
+
+#[test]
+fn cancelling_an_owner_fences_its_handle_and_preserves_the_previous_store() {
+    with_account(|account, _| {
+        let keys = provider();
+        let owner = lock(account).unwrap();
+        let cancel = owner.cancel.clone();
+        let mut store = ObjectStore::create_locked(account, owner, &keys, LIMITS).unwrap();
+        let (cid, bytes) = object(b"one durable row");
+        store.put_object(&cid, bytes.clone()).unwrap();
+        store.flush().unwrap();
+        cancel.cancel();
+        assert_eq!(
+            store.list_object_cids(),
+            Err(ProtectionError::Cancelled.into())
+        );
+        assert_eq!(store.get_object(&cid), Err(ProtectionError::Locked.into()));
+        let mut reopened = ObjectStore::open(account, &keys).unwrap();
+        assert_eq!(reopened.get_object(&cid).unwrap(), bytes);
     });
 }
 

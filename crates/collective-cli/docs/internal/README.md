@@ -139,8 +139,9 @@ Other platforms have no control channel or network fallback.
   requires an empty slot. Empty lock directories can remain; they contain
   no session records.
 - `collective stop --recover-stale` is the only cleanup opt-in. Like plain
-  `stop`, hold the account gate across host, reader and share, even after
-  a failed slot. Stop leased owners normally. Never retry a failed live
+  `stop`, hold the account gate across host, reader, share and standalone
+  storage slots, even after a failure. Stop leased owners normally.
+  Never retry a failed live
   request as stale cleanup. For an unleased socket, keep the owner lease
   from inspection through a bounded `ConnectionRefused` and unlink.
   Recheck both locked directories and the same account-owned, single-link
@@ -173,6 +174,31 @@ Other platforms have no control channel or network fallback.
   Monitor disconnects during the longer, bounded multi-object read.
   Accept at most one draft file (256 MiB), a checked receipt and EOF.
   Never pass a partial control reply to stdout or retry it standalone.
+
+## Protected storage
+
+- [Options](../../src/session/storage/args.rs) validate sizes before
+  discovery. [First-use review](../../src/session/storage/mod.rs) belongs
+  to the caller. Discover without creating, keep the selected connection
+  or recheck standalone ownership under the gate **after** consent.
+  Never hold that gate across review, key service calls or storage I/O.
+- [Storage control](../../src/control/storage.rs) extends the private
+  exchange for review and one vault question. Only the bounded operation,
+  reviewed settings, confirmation and a closed result cross the socket.
+  Reject lost replies without trying another owner. Map failures to
+  [safe guidance](../../src/session/storage/failure.rs) before sending.
+- The [owner](../../src/session/storage/owner.rs) moves the handle and
+  gate into a blocking task. Disconnect or shutdown cancels work. Drain
+  the task and drop key access before releasing the endpoint.
+  [Disk access](../../src/session/storage/disk.rs) takes the stable lock
+  before opening a provider. Recheck [Linux settings](../../src/session/storage/enrollment.rs)
+  and the clean authenticated inventory on reuse. Do not bind the store
+  to the preview engine.
+- [Tests](../../src/session/storage/tests.rs) use a scripted provider,
+  protected memory, real directory locks and Unix sockets. Keep disposable
+  disk tests in [parity](../../../collective-parity/docs/external/storage-parity.md).
+  Signed and enrolled fresh-process checks remain a
+  [separate gate](../../../../docs/adrs/0041-protected-storage-setup.md#verification-and-handoff).
 
 ## Session lifetime
 

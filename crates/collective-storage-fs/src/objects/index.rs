@@ -16,7 +16,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::capacity::{Limits, full};
 use super::database::{read, sql_error};
-use super::{check_cid, corrupt, take, verify_object};
+use super::{AccountLock, check_cid, corrupt, take, verify_object};
 use crate::Result;
 use crate::protection::PROOF_LEN;
 use crate::record::{FRAME_OVERHEAD, kind, purpose};
@@ -260,6 +260,7 @@ impl Index {
         conn: &Connection,
         lease: &dyn StoreProtection,
         mut root: &[u8],
+        owner: &AccountLock,
     ) -> Result<Self> {
         #[cfg(feature = "parity-harness")]
         let mut reads = super::cuts::InventoryReads::start();
@@ -284,6 +285,7 @@ impl Index {
         let mut index = Self::empty(limits);
         index.revision = revision;
         while !entries.is_empty() {
+            owner.check()?;
             let token = LookupToken(take(&mut entries)?);
             let purpose = purpose(take::<1>(&mut entries)?[0])?;
             let sealed_at = u64::from_be_bytes(take(&mut entries)?);
@@ -329,10 +331,16 @@ impl Index {
 
     /// Check all bindings for inventory-wide decisions, without opening
     /// unchanged plaintext again. The owner checks the root separately.
-    pub(super) fn verify_rows(&self, conn: &Connection, lease: &dyn StoreProtection) -> Result<()> {
+    pub(super) fn verify_rows(
+        &self,
+        conn: &Connection,
+        lease: &dyn StoreProtection,
+        owner: &AccountLock,
+    ) -> Result<()> {
         #[cfg(feature = "parity-harness")]
         let mut reads = super::cuts::InventoryReads::start();
         for (&token, page) in &self.pages {
+            owner.check()?;
             let sealed = read(conn, &token.0)?.ok_or_else(corrupt)?;
             #[cfg(feature = "parity-harness")]
             reads.record(page.key.purpose(), sealed.len());

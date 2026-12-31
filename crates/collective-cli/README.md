@@ -8,6 +8,7 @@
   [`collective-http`](../collective-http/README.md),
   [`collective-runtime`](../collective-runtime/README.md),
   [`collective-storage`](../collective-storage/README.md),
+  [`collective-storage-fs`](../collective-storage-fs/README.md),
   [`collective-tokio`](../collective-tokio/README.md),
   [`collective-transport`](../collective-transport/README.md) and
   [`collective-working-folder`](../collective-working-folder/README.md)
@@ -23,6 +24,11 @@ both roles. `leave` closes only the named reader and `unserve` withdraws
 only the share. Private local control coordinates sessions per
 [ADR 0019](../../docs/adrs/0019-cli-sessions-and-hosting-consent.md) and
 [ADR 0028](../../docs/adrs/0028-browsing-joined-collections.md).
+
+[Protected storage](./docs/external/storage.md) is separate. `storage init`
+asks before preparing an empty account store. `storage status` checks
+access. Neither command uses the peer network. The foreground host opens
+storage only on demand ([ADR 0041](../../docs/adrs/0041-protected-storage-setup.md)).
 
 The [working-folder review](./docs/internal/README.md#working-folders)
 uses the shared directory checks, compares a whole folder with a verified

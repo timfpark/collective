@@ -9,6 +9,7 @@ mod readers;
 mod registry;
 mod share;
 mod status;
+pub(crate) mod storage;
 #[cfg(test)]
 mod tests;
 
@@ -53,6 +54,7 @@ pub(super) enum Role {
 pub(super) enum Owner {
     Host,
     Standalone(Role),
+    Storage,
 }
 
 impl Owner {
@@ -60,6 +62,7 @@ impl Owner {
         match self {
             Self::Host => 0,
             Self::Standalone(role) => role as u8,
+            Self::Storage => 3,
         }
     }
 }
@@ -71,6 +74,7 @@ pub(super) enum Operation<'a> {
     Reader(Action),
     Serve(PathBuf),
     Unserve,
+    Storage(Box<storage::Command>),
     Status,
     Stop { recover_stale: bool },
 }
@@ -108,6 +112,7 @@ pub(super) enum Error {
     Output,
     ReaderPrompt,
     ShareConflict,
+    Storage(storage::Failure),
     Rejected(Rejection),
     Read {
         reason: Rejection,
@@ -125,6 +130,12 @@ impl From<io::Error> for Error {
 impl From<Rejection> for Error {
     fn from(reason: Rejection) -> Self {
         Self::Rejected(reason)
+    }
+}
+
+impl From<storage::Failure> for Error {
+    fn from(failure: storage::Failure) -> Self {
+        Self::Storage(failure)
     }
 }
 
@@ -161,6 +172,7 @@ impl Error {
                 1,
                 "Sharing conflict. Only one share per account. Check 'collective status' and withdraw it with 'collective unserve' first.",
             ),
+            Self::Storage(failure) => (1, failure.message()),
             Self::Rejected(reason) | Self::Read { reason, .. } => reader::diagnostic(*reason),
         }
     }
@@ -180,6 +192,7 @@ impl Error {
             writeln!(err, "{message}")?;
         }
         match self {
+            Self::Storage(failure) => failure.details(&mut err)?,
             Self::Read { root, network, .. } => {
                 writeln!(err, "Edition: {root}\n{}", status::source(*network))?;
                 if verbose {
@@ -207,6 +220,9 @@ pub(super) fn tor_only() -> bool {
 }
 
 pub(super) fn run(operation: Operation<'_>, verbose: bool) -> Result<(), Error> {
+    if let Operation::Storage(command) = &operation {
+        command.require_terminal()?;
+    }
     // Cargo builds the walkthrough's real binary without cfg(test). Pass the
     // override unchanged through the registry checks; never retry the default.
     #[cfg(debug_assertions)]
@@ -252,6 +268,9 @@ fn run_in(
         .build()?
         .block_on(async {
             let mut interrupt = Interrupt::install()?;
+            if let Operation::Storage(command) = operation {
+                return storage::run(root, *command, &mut interrupt).await;
+            }
             let selection = tokio::select! {
                 biased;
                 () = interrupt.received() => return Err(Error::Interrupted),
@@ -290,7 +309,7 @@ fn run_in(
                 biased;
                 () = interrupt.received() => Ok(End::Interrupted),
                 result = sessions.start(root, &operation, &input) => result,
-                result = server.serve(async |request| sessions.handle(request).await) => {
+                result = server.serve(async |request| sessions.handle(root, request).await) => {
                     result.map(End::Requested).map_err(Error::from)
                 }
             };
@@ -318,6 +337,7 @@ impl End {
     ) -> Result<(), Error> {
         let ended = match owner {
             Owner::Host => "Foreground host ended. Its readers and shares are closed.",
+            Owner::Storage => "Standalone storage closed.",
             Owner::Standalone(Role::Reader) => "Standalone reader ended.",
             Owner::Standalone(Role::Share) if count == 0 => {
                 "Standalone serve ended. Nothing shared."
@@ -473,6 +493,7 @@ struct Sessions<F> {
     foreground: Option<Host>,
     readers: Readers,
     share: Slot,
+    storage: storage::Account,
     withdraw: Notify,
     handlers: F,
 }
@@ -505,6 +526,7 @@ impl<F: Handlers> Sessions<F> {
             foreground,
             readers: Readers::new(STORE_BYTES),
             share: Slot::default(),
+            storage: storage::Account::default(),
             withdraw: Notify::new(),
             handlers,
         })
@@ -530,7 +552,7 @@ impl<F: Handlers> Sessions<F> {
         std::future::pending().await
     }
 
-    async fn handle(&self, request: Request<'_>) -> io::Result<Response> {
+    async fn handle(&self, root: &Path, request: Request<'_>) -> io::Result<Response> {
         let reply = match request {
             Request::Command(STATUS, []) => self.status().await,
             Request::Command(STOP, [owner]) if *owner == self.owner.tag() => {
@@ -543,6 +565,9 @@ impl<F: Handlers> Sessions<F> {
                 Some(action) => return self.dispatch(&action).await,
             },
             Request::Open(input) => return self.open(input).await,
+            Request::Storage(confirm) if self.owner == Owner::Host => {
+                self.storage.handle(root, confirm).await?
+            }
             Request::Stage(op, input, confirm) if self.owner == Owner::Host => {
                 let role = match op {
                     1 => Role::Reader,
@@ -619,6 +644,7 @@ impl<F: Handlers> Sessions<F> {
     }
 
     async fn shutdown(self) -> usize {
+        self.storage.shutdown().await;
         let share = self.share.into_inner();
         let count = self.readers.shutdown().await + usize::from(share.is_some());
         for host in share

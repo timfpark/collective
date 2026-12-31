@@ -11,6 +11,7 @@
 mod endpoint;
 mod file;
 mod offer;
+mod storage;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -30,6 +31,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 pub(super) use endpoint::{Endpoint, Lease, Server, directory, occupied, probe};
 pub(super) use file::FileRead;
+pub(super) use storage::StorageClient;
 
 const VERSION: u8 = 1;
 const STAGED: u8 = 2;
@@ -104,6 +106,7 @@ pub(super) enum Request<'a> {
     Command(u8, &'a [u8]),
     Stage(u8, &'a [u8], Confirmation<'a>),
     Offer(Confirmation<'a>),
+    Storage(Confirmation<'a>),
     Open(&'a [u8]),
 }
 
@@ -321,6 +324,13 @@ async fn connected<T>(stream: &mut UnixStream, work: impl Future<Output = T>) ->
 }
 
 impl Confirmation<'_> {
+    pub(crate) async fn while_connected<T>(
+        &mut self,
+        work: impl Future<Output = T>,
+    ) -> io::Result<T> {
+        connected(self.0, work).await
+    }
+
     /// Drop the provisional resources on disconnect, premature data, a
     /// malformed commit or cancellation. Never mutate shared state in `work`.
     pub(super) async fn run<T>(self, work: impl Future<Output = T>) -> io::Result<T> {
@@ -404,6 +414,8 @@ async fn exchange(
     }
     if frame == offer::HEADER {
         deadline += offer::WINDOW;
+    } else if frame == storage::HEADER {
+        deadline += storage::WINDOW;
     }
     timeout_at(deadline, ordinary_exchange(stream, frame, handle)).await?
 }
@@ -415,6 +427,8 @@ async fn ordinary_exchange(
 ) -> io::Result<Option<StopReply>> {
     let response = if frame == offer::HEADER {
         handle(Request::Offer(Confirmation(&mut stream))).await?
+    } else if frame == storage::HEADER {
+        handle(Request::Storage(Confirmation(&mut stream))).await?
     } else if let [STAGED, op, hi, lo] = frame.as_slice() {
         let length = usize::from(u16::from_be_bytes([*hi, *lo]));
         if length > MAX_BODY {

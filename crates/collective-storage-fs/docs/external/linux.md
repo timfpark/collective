@@ -4,8 +4,9 @@
 store generation. It uses a pure Rust client for the FreeDesktop Secret
 Service protocol used by `libsecret`, not the C library. This lets the
 adapter check the service owner and require encrypted transfer without a
-plaintext fallback. The [CLI preview](../../../collective-cli/README.md)
-still runs in memory. It does not enroll a vault or save a store.
+plaintext fallback. [CLI storage setup](../../../collective-cli/docs/external/storage.md)
+records the four non-secret settings outside the account store after
+confirmation. The public preview still runs in memory.
 
 ## Enroll one local vault
 

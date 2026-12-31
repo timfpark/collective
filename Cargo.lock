@@ -487,6 +487,7 @@ dependencies = [
  "collective-object",
  "collective-runtime",
  "collective-storage",
+ "collective-storage-fs",
  "collective-tokio",
  "collective-transport",
  "collective-working-folder",

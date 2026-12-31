@@ -1,4 +1,4 @@
-//! Entrypoint for the same-machine `collective` preview.
+//! Entrypoint for the same-machine preview and separate account storage.
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod control;
@@ -30,6 +30,8 @@ Read or share a frozen public snapshot on Linux or macOS:
   open <public-link> <path> Read once without joining
   serve <directory>         Review and confirm a share for anyone on this machine
   host                      Keep readers and a share in this foreground host
+  storage init              Review protected local storage in a terminal
+  storage status            Verify local storage without setting it up
   status                    See what's running and who owns it
   leave <alias>             Close one reader, not a share
   unserve                   Withdraw the share, not readers or the host
@@ -41,7 +43,7 @@ Read or share a frozen public snapshot on Linux or macOS:
 Up to eight readers, one share per account. Ctrl-C ends what this terminal owns.
 Keep join or serve open unless a host owns it. Only your account controls it.
 Reading shares nothing and donates 0 B. Edit originals, not snapshots.
-Memory only. No commits, publishing, durable backup, private access or Tor.
+Snapshots stay in memory. No commits, publishing, durable backup, private access or Tor.
 No background service starts automatically.
 Add --verbose for details on stderr, e.g. collective status --verbose
 ";
@@ -63,6 +65,16 @@ in place and reports UNKNOWN. Plain stop never recovers stale sockets.
 Linux looks in /run/user/<euid>/collective, using /tmp/collective-<euid>
 only if the runtime directory is absent. macOS uses the collective folder
 under the directory reported by '/usr/bin/getconf DARWIN_USER_TEMP_DIR'.
+
+Storage is separate from the preview. To override the account directory,
+repeat --store-dir <absolute-directory> on each storage command.
+Check with storage status --non-interactive to
+forbid prompts. Setup always needs a terminal. Optional init limits:
+--logical-limit <bytes|MiB|GiB> and --disk-limit <bytes|MiB|GiB> (1 and 6 GiB).
+macOS requires the signed app and Data Protection Keychain. Linux requires
+KeePassXC: --keepassxc-bin, --secret-collection-path, --secret-collection-label,
+--session-bus. Repeat any --enrollment-file <absolute-file> on reopen.
+Never supply a password, key or vault filename.
 ";
 
 enum Command {
@@ -143,12 +155,22 @@ fn parse_command(args: impl Iterator<Item = OsString>) -> Result<(Command, bool)
             recover_stale: args.next_if(|arg| arg == "--recover-stale").is_some(),
         }),
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        Some("host" | "serve" | "unserve" | "status" | "stop") => return Err(UNAVAILABLE),
+        Some("host" | "serve" | "unserve" | "status" | "stop" | "storage") => {
+            return Err(UNAVAILABLE);
+        }
         Some("--tor-only") => return Err(TOR_ONLY),
         Some(action @ ("join" | "open" | "ls" | "leave")) => {
             return Ok((parse_reader(action, args)?, verbose));
         }
-        Some("storage" | "pin" | "donation") => {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Some("storage") => {
+            let command = session::storage::Command::parse(args).map_err(CommandError::Usage)?;
+            return Ok((
+                Command::Local(Operation::Storage(Box::new(command))),
+                verbose,
+            ));
+        }
+        Some("pin" | "donation") => {
             return Err(UNAVAILABLE);
         }
         _ => return Err(CommandError::Usage("Unknown command or option.")),

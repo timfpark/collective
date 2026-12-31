@@ -3,8 +3,9 @@
 [MacKeychain](../../crates/collective-storage-fs/src/keychain/mod.rs)
 keeps each local store generation's key in the owning user's login session,
 on this Mac only. It never uses the older file keychain. The
-[CLI preview](../../crates/collective-cli/docs/external/README.md) still
-runs in memory. Signing it does **not** enable disk storage.
+[storage commands](../../crates/collective-cli/docs/external/storage.md)
+require the signed app. Signing alone does not initialize a store.
+The public preview still runs in memory.
 
 ## Prepare a signing identity
 

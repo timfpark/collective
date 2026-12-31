@@ -1,6 +1,9 @@
 //! Capability-relative access, including for staging and backup locations.
 //! Never repair a suspect location or create an absent parent on reopen.
 
+mod location;
+pub use location::{PrivateLocation, account_home};
+
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
@@ -49,6 +52,19 @@ impl PrivateDirectory {
         self.reopen().map(drop)
     }
 
+    /// A nonempty directory cannot be proposed as unused. This observation
+    /// never authorizes creation: check again under the account lock.
+    pub fn is_empty(&self) -> io::Result<bool> {
+        let parent = self.reopen()?;
+        for entry in fs::Dir::read_from(&parent)? {
+            if !matches!(entry?.file_name().to_bytes(), b"." | b"..") {
+                return Ok(false);
+            }
+        }
+        self.recheck()?;
+        Ok(true)
+    }
+
     /// An independent open file description, including for an owner's lock.
     pub(crate) fn reopen(&self) -> io::Result<File> {
         let current = match &self.0.location {
@@ -63,17 +79,18 @@ impl PrivateDirectory {
         Ok(current)
     }
 
+    fn original(&self) -> PathBuf {
+        match &self.0.location {
+            Location::Anchor(path) => path.clone(),
+            Location::Child(parent, name) => parent.original().join(name),
+        }
+    }
+
     /// SQLite's native VFS needs a pathname. Use only the original checked
     /// chain, with NOFOLLOW and a retained descriptor checked across the open.
     pub(crate) fn sqlite_path(&self, name: &str, file: &File) -> io::Result<PathBuf> {
-        fn original(dir: &PrivateDirectory) -> PathBuf {
-            match &dir.0.location {
-                Location::Anchor(path) => path.clone(),
-                Location::Child(parent, name) => original(parent).join(name),
-            }
-        }
         self.recheck_file(name, file)?;
-        Ok(original(self).join(name))
+        Ok(self.original().join(name))
     }
 
     /// Create exactly one new `0700` directory. Existing entries are errors.
@@ -107,6 +124,16 @@ impl PrivateDirectory {
         check_name(name)?;
         self.recheck()?;
         self.check_entry(name, &validate(file, FileType::RegularFile)?)
+    }
+
+    /// Make a new private file and its directory entry durable before use.
+    pub fn sync_file(&self, name: &str, file: &File) -> crate::Result<()> {
+        use crate::objects::{io_error, sync};
+
+        self.recheck_file(name, file).map_err(io_error)?;
+        sync(file)?;
+        sync(&self.reopen().map_err(io_error)?)?;
+        self.recheck_file(name, file).map_err(io_error)
     }
 
     fn child(&self, name: &str, kind: FileType, create: bool) -> io::Result<File> {

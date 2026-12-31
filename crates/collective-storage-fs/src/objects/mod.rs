@@ -31,6 +31,7 @@ use std::io::{self, ErrorKind};
 use std::sync::Arc;
 
 use collective_object::{Cid, FormatPolicy, ObjectBounds, verify_and_decode_envelope};
+use collective_runtime::CancellationToken;
 use collective_storage::{
     LocalStoreError, MetadataNamespace, ProtectionError, RecordKey, SealedInventory, StorageUsage,
     StoreKeyProvider, StoreProtection, VerifiedGeneration, validate_delete_allowed,
@@ -39,7 +40,7 @@ use rustix::fs::{AtFlags, unlinkat};
 use zeroize::Zeroize;
 
 use crate::{PrivateDirectory, Result};
-pub use adapter::FsLocalStore;
+pub use adapter::{FsLocalStore, LockedAccount};
 pub use capacity::Limits;
 use capacity::PendingPages;
 use database::{Database, read};
@@ -62,14 +63,14 @@ fn corrupt() -> LocalStoreError {
     LocalStoreError::CorruptLocalData("invalid account inventory".into())
 }
 
-fn io_error(error: io::Error) -> LocalStoreError {
+pub(crate) fn io_error(error: io::Error) -> LocalStoreError {
     match error.kind() {
         ErrorKind::StorageFull | ErrorKind::QuotaExceeded => capacity::full(1),
         _ => LocalStoreError::Io("cannot access private account storage".into()),
     }
 }
 
-fn sync(file: &File) -> Result<()> {
+pub(crate) fn sync(file: &File) -> Result<()> {
     #[cfg(target_os = "macos")]
     let result = rustix::fs::fcntl_fullfsync(file);
     #[cfg(target_os = "linux")]
@@ -121,13 +122,25 @@ fn check_cid(cid: &Cid) -> Result<()> {
         .map_err(|_| LocalStoreError::CorruptLocalData("unsupported durable CID".into()))
 }
 
-struct AccountLock(File);
+struct AccountLock {
+    file: File,
+    cancel: CancellationToken,
+}
+
+impl AccountLock {
+    fn check(&self) -> Result<()> {
+        if self.cancel.is_cancelled() {
+            return Err(ProtectionError::Cancelled.into());
+        }
+        Ok(())
+    }
+}
 
 impl Drop for AccountLock {
     fn drop(&mut self) {
         // A concurrent fork may still hold a duplicate until exec. Close
         // alone would leave an already closed account spuriously busy.
-        if let Err(error) = self.0.unlock() {
+        if let Err(error) = self.file.unlock() {
             eprintln!("Cannot unlock local account directory ({})", error.kind());
         }
     }
@@ -139,10 +152,13 @@ fn lock(account: &PrivateDirectory) -> Result<AccountLock> {
         TryLockError::WouldBlock => LocalStoreError::Busy,
         TryLockError::Error(e) => io_error(e),
     })?;
-    let owner = AccountLock(file);
+    let owner = AccountLock {
+        file,
+        cancel: CancellationToken::new(),
+    };
     account.recheck().map_err(io_error)?;
     // Refuse a volume without a working directory barrier before provisioning.
-    sync(&owner.0)?;
+    sync(&owner.file)?;
     Ok(owner)
 }
 
@@ -165,7 +181,7 @@ struct Session {
     staged: SealedInventory,
     reserved: PendingPages,
     // Release ownership after the connection and provider lease.
-    _owner: AccountLock,
+    owner: AccountLock,
 }
 
 impl ObjectStore {
@@ -175,23 +191,32 @@ impl ObjectStore {
         provider: &impl Custody,
         limits: Limits,
     ) -> Result<Self> {
-        let owner = lock(account)?;
-        match account.open_dir(STORE) {
-            Ok(_) => return Err(ProtectionError::IncompleteCreation.into()),
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(io_error(e)),
+        Self::create_locked(account, lock(account)?, provider, limits)
+    }
+
+    fn create_locked(
+        account: &PrivateDirectory,
+        owner: AccountLock,
+        provider: &impl Custody,
+        limits: Limits,
+    ) -> Result<Self> {
+        owner.check()?;
+        if !account.is_empty().map_err(io_error)? {
+            return Err(ProtectionError::IncompleteCreation.into());
         }
         provider.verify_uninitialized()?;
         // Schema, incremental-vacuum pointer map and the empty kv tree.
         capacity::reserve(account, limits.disk, 3, true)?;
+        owner.check()?;
         let lease = provider.provision(None)?;
+        owner.check()?;
         let identity = lease.identity();
         let root = Index::empty(limits).seal(lease.as_ref())?;
         cut!(BeforeCreateDirectory);
         let dir = account.create_dir(STORE).map_err(io_error)?;
         cut!(AfterCreateDirectory);
         sync_dir(&dir)?;
-        sync(&owner.0)?;
+        sync(&owner.file)?;
         let db = Database::create(dir.clone(), &root)?;
         let pages = database::page_count(&db.conn)?;
         db.barrier(pages)?;
@@ -200,23 +225,33 @@ impl ObjectStore {
 
         // Reacquire the persisted key and reopen the actual empty generation
         // before publishing its selector.
+        owner.check()?;
         let lease = provider.unlock(identity)?;
         let db = Database::open(database::Files::existing(dir)?)?;
         if read(&db.conn, &[])?.as_ref() != Some(&root) || lease.identity() != identity {
             return Err(ProtectionError::CannotVerifyStore.into());
         }
-        let index = Index::open(&db.conn, lease.as_ref(), &root)?;
+        let index = Index::open(&db.conn, lease.as_ref(), &root, &owner)?;
         let decision = Decision::initial(limits.disk, &root, pages);
         db.check()?;
+        owner.check()?;
         let head = Head::install(&db.files.dir, lease.as_ref(), None, decision)?;
         Self::start(owner, db, head, lease, root, index)
     }
 
     pub(crate) fn open(account: &PrivateDirectory, provider: &impl Custody) -> Result<Self> {
-        let owner = lock(account)?;
+        Self::open_locked(account, lock(account)?, provider)
+    }
+
+    fn open_locked(
+        account: &PrivateDirectory,
+        owner: AccountLock,
+        provider: &impl Custody,
+    ) -> Result<Self> {
+        owner.check()?;
         let dir = account.open_dir(STORE).map_err(io_error)?;
         let (head, lease) = Head::open(&dir, provider)?;
-        let (db, head, root, index) = recovery::recover(dir, head, lease.as_ref())?;
+        let (db, head, root, index) = recovery::recover(dir, head, lease.as_ref(), &owner)?;
         Self::start(owner, db, head, lease, root, index)
     }
 
@@ -242,7 +277,7 @@ impl ObjectStore {
             flushed: index,
             generation: VerifiedGeneration::fresh(),
             root,
-            _owner: owner,
+            owner,
         };
         session.check()?;
         Ok(Self(Some(session)))
@@ -421,6 +456,7 @@ impl ObjectStore {
 
 impl Session {
     fn check(&self) -> Result<()> {
+        self.owner.check()?;
         self.lease.recheck()?;
         self.db.check()?;
         self.head.check(&self.db.files.dir)?;

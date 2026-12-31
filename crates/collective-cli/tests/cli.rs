@@ -80,6 +80,8 @@ fn clean_install_runs_without_setup_and_removes_completely() {
         "serve <directory>",
         "anyone on this machine",
         "stop --recover-stale",
+        "storage init",
+        "storage status",
         "without prompting",
         "frozen public snapshot",
         "nothing and donates 0 B",
@@ -120,7 +122,7 @@ fn clean_install_runs_without_setup_and_removes_completely() {
 
     let supported = [
         "help", "version", "host", "join", "ls", "open", "leave", "serve", "unserve", "status",
-        "stop",
+        "stop", "storage",
     ];
     for entry in help.lines().filter_map(|line| line.strip_prefix("  ")) {
         let verb = entry.split([' ', ',']).next().unwrap();
@@ -195,16 +197,60 @@ fn non_unicode_arguments_are_usage_errors_not_panics() {
 #[test]
 fn unavailable_commands_never_report_a_session_or_print_a_link() {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    for command in ["host", "ls", "status", "stop", "serve", "unserve"] {
+    for command in [
+        "host", "ls", "status", "stop", "serve", "unserve", "storage",
+    ] {
         assert_rejected(&[command], "Not available in draft preview");
     }
-    for command in ["storage", "pin", "donation"] {
+    for command in ["pin", "donation"] {
         assert_rejected(&[command], "Not available in draft preview");
     }
     assert_rejected(
         &["join", "collective://envelope/not-for-display?net=tor"],
         "No connection attempted",
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn setup_rejects_invalid_options_and_requires_a_terminal_before_discovery() {
+    for args in [
+        &["storage"][..],
+        &["storage", "init", "--yes"],
+        &["storage", "init", "--password", "not-for-display"],
+        &["storage", "status", "--logical-limit", "1GiB"],
+        &["storage", "status", "--store-dir", "not-for-display"],
+        &["storage", "status", "--store-dir", "/a/../not-for-display"],
+        &[
+            "storage",
+            "init",
+            "--disk-limit",
+            "1GiB",
+            "--disk-limit",
+            "2GiB",
+        ],
+    ] {
+        assert_rejected(args, "storage init");
+    }
+    for size in ["0", "-1", "1.5GiB", "8MB", "18446744073709551615GiB"] {
+        assert_rejected(&["storage", "init", "--logical-limit", size], "whole bytes");
+    }
+    for flags in [&[][..], &["--non-interactive"], &["--verbose"]] {
+        let output = run_command(
+            profile::command(BIN)
+                .args(["storage", "init", "--store-dir", "/not-for-display"])
+                .args(flags)
+                .env("COLLECTIVE_CONTROL_DIR", BIN)
+                .stdin(std::process::Stdio::null()),
+        )
+        .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            output.stderr,
+            b"Run collective storage init in a terminal first.\n"
+        );
+    }
 }
 
 #[cfg(all(debug_assertions, any(target_os = "linux", target_os = "macos")))]

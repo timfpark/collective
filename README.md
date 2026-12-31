@@ -126,8 +126,10 @@ together. After an interruption it checks a protected copy before
 recovering the account. It enforces both a logical byte budget and a
 disk limit. The [working-folder catalog](./crates/collective-working-folder/README.md)
 uses protected account records to recognize a folder after restart and
-keep each local edition number tied to its original commit. The CLI
-does not yet save editions or open this store.
+keep each local edition number tied to its original commit. The separate
+[storage commands](./crates/collective-cli/docs/external/storage.md)
+can prepare and verify a protected account store. The CLI does not yet
+register folders or save editions. The preview needs no storage setup.
 The [storage parity check](./crates/collective-parity/docs/external/storage-parity.md)
 compares the same public test objects in memory, in simulation and on
 disk. It interrupts real SQLite writes using disposable keys, not a
@@ -140,7 +142,7 @@ and [public collection records](./spec/README.md#check-public-collection-v1).
 It can verify signed releases offline. The host library also checks
 [public release evidence](./crates/collective-host/docs/external/peer.md#public-release-reads)
 over supplied, verified sessions in memory. The preview still uses drafts.
-Non-loopback TCP, Tor, production disk storage, durable filesystem
+Non-loopback TCP, Tor, production-qualified disk storage, durable filesystem
 editions and filesystem mounts are not yet available in `collective`. The
 [architecture decision records](./docs/adrs/README.md) track the choices we
 make, the alternatives we consider, and the trade-offs we accept along the way.

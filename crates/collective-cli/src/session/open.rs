@@ -35,6 +35,7 @@ pub(super) async fn run(
     let mode = match owner {
         Owner::Host => "Attached to host",
         Owner::Standalone(_) => "Standalone reader",
+        Owner::Storage => return Err(Error::Unknown),
     };
     match operation {
         Operation::OneShot(link, path) => {

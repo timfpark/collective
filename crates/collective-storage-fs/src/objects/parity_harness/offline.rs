@@ -55,7 +55,7 @@ impl DisposableProvider {
         account: &PrivateDirectory,
         work: impl FnOnce(Database, &dyn StoreProtection) -> Result<T>,
     ) -> Result<T> {
-        let _owner = lock(account)?;
+        let owner = lock(account)?;
         let dir = account.open_dir(STORE).map_err(io_error)?;
         let (head, lease) = Head::open(&dir, self)?;
         let files = Files::existing(dir)?;
@@ -64,7 +64,7 @@ impl DisposableProvider {
         }
         let db = Database::open(files)?;
         let root = read(&db.conn, &[])?.ok_or_else(corrupt)?;
-        let index = Index::open(&db.conn, lease.as_ref(), &root)?;
+        let index = Index::open(&db.conn, lease.as_ref(), &root, &owner)?;
         head.decision
             .select(index.revision, &root, page_count(&db.conn)?)?;
         work(db, lease.as_ref())
