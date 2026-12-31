@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use collective_object::{Cid, CollectionId, FormatPolicy, ShardId};
+use collective_object::{Cid, CollectionId, FormatPolicy, HeadHash, ShardId};
 use collective_runtime::{OwnedSemaphorePermit, Semaphore};
 use collective_transport::{
     BoxChunkStream, Bytes, ChunkStream, ClientRole, ContactScope, DEFAULT_MAX_REQUEST_BYTES,
@@ -14,7 +14,10 @@ use collective_transport::{
     SessionValidity, TransportError, VerifiedSession,
 };
 
-use super::{CollectionRequest, CollectionScope, InboundScope, is_collection_control_operation};
+use super::{
+    CollectionRequest, CollectionScope, InboundScope, OP_GET_PUBLIC_RELEASE, PublicRelease,
+    PublicReleasePage, is_collection_control_operation,
+};
 use crate::recovery::{OP_GET_RECOVERY_FRAGMENT, OP_GET_RECOVERY_RECORD};
 use crate::{
     Host, OP_ANNOUNCE_ROOT, OP_ANNOUNCE_SHARD, OP_GET_MANIFEST_PAGE, OP_GET_OBJECT,
@@ -32,6 +35,13 @@ use crate::{
 #[derive(PartialEq, Eq)]
 pub enum ShareResource {
     Collection(CollectionId),
+    /// Exactly one control page under the confirmed signed body hash.
+    /// This grants neither a commit nor any other object.
+    PublicRelease {
+        collection: CollectionId,
+        head: HeadHash,
+        page: PublicReleasePage,
+    },
     Object(Cid),
     Shard(ShardId),
     ShardObjects(ShardId, Vec<Cid>),
@@ -86,9 +96,34 @@ impl Host {
     /// reuse. Return `None` to deny before lookup. Withdrawal, grant expiry,
     /// revocation and host shutdown interrupt pending reads.
     pub fn with_public_object_share(
+        self,
+        listener: SessionAcceptor,
+        limits: ShareLimits,
+        permit: impl Fn(ShareRequest<'_>) -> Option<Permission> + Send + Sync + 'static,
+    ) -> Result<Self, TransportError> {
+        self.with_public_share(listener, limits, None, permit)
+    }
+
+    /// Opt into anonymous public-direct reads of one verified release proof.
+    /// Grant each [`ShareResource::PublicRelease`] page separately, including
+    /// historical steps. Permit [`ShareResource::Object`] only for exact,
+    /// separately approved CIDs. No inventory, listener startup or automatic
+    /// inclusion of future releases, ancestors, archives or file trees.
+    pub fn with_public_release_share(
+        self,
+        listener: SessionAcceptor,
+        limits: ShareLimits,
+        release: PublicRelease,
+        permit: impl Fn(ShareRequest<'_>) -> Option<Permission> + Send + Sync + 'static,
+    ) -> Result<Self, TransportError> {
+        self.with_public_share(listener, limits, Some(Arc::new(release)), permit)
+    }
+
+    fn with_public_share(
         mut self,
         listener: SessionAcceptor,
         limits: ShareLimits,
+        release: Option<Arc<PublicRelease>>,
         permit: impl Fn(ShareRequest<'_>) -> Option<Permission> + Send + Sync + 'static,
     ) -> Result<Self, TransportError> {
         let server = listener.server();
@@ -100,9 +135,10 @@ impl Host {
         {
             return Err(TransportError::Rejected);
         }
-        let scope = InboundScope::PublicObjects {
+        let scope = InboundScope::Public {
             share: Share::new(listener, limits, permit),
             cancel: self.cancellation_token(),
+            release,
         };
         Arc::make_mut(&mut self.peer_handler).scope = Some(scope);
         Ok(self)
@@ -231,22 +267,29 @@ impl InboundScope {
         stream: bool,
         policy: FormatPolicy,
     ) -> Result<CallPermit, TransportError> {
-        let (share, cancel, collection) = match self {
+        let (share, cancel, collection, release) = match self {
             Self::Collection(service) => (
                 service.share.as_ref().ok_or(TransportError::Rejected)?,
                 &service.access.cancel,
                 Some(&service.access.id),
+                None,
             ),
-            Self::PublicObjects { share, cancel } => {
-                if stream || op != &OP_GET_OBJECT {
+            Self::Public {
+                share,
+                cancel,
+                release,
+            } => {
+                if stream
+                    || policy != FormatPolicy::DurableOnly
+                    || (op != &OP_GET_OBJECT && op != &OP_GET_PUBLIC_RELEASE)
+                {
                     return Err(TransportError::Rejected);
                 }
-                (share, cancel, None)
+                (share, cancel, None, release.as_ref())
             }
         };
         let session = ctx.admitted_by(&share.listener)?;
         let validity = session.for_call()?;
-        check_operation(session, op)?;
         if stream != (op == &OP_GET_SHARD_OBJECTS)
             || (stream && share.limits.max_stream_bytes == 0)
             || (!stream && share.limits.max_response_bytes == 0)
@@ -258,7 +301,20 @@ impl InboundScope {
         {
             return Err(TransportError::Rejected);
         }
-        let resource = resource(op, payload, policy)?;
+        let resource = if op == &OP_GET_PUBLIC_RELEASE {
+            let release = release.ok_or(TransportError::Rejected)?;
+            if session.client_role() != ClientRole::Reader || session.caller().is_some() {
+                return Err(TransportError::Rejected);
+            }
+            ShareResource::PublicRelease {
+                collection: release.collection_id().clone(),
+                head: release.head_hash().clone(),
+                page: release.selection(payload)?,
+            }
+        } else {
+            check_operation(session, op)?;
+            resource(op, payload, policy)?
+        };
         if matches!(&resource, ShareResource::Collection(id) if Some(id) != collection) {
             return Err(TransportError::Rejected);
         }

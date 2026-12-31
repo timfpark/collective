@@ -9,10 +9,12 @@ definitions or serialization library defaults
 
 ## Peer protocol
 
-[Public object read v1](./public-object-read-v1.md) assigns peer wire
-version `0x01` to `v1.object.get` only. Its [registry](./public-object-read-v1.md#operation-and-peer-wire-registry)
-is separate from every stored-format registry below. The preview still
-uses draft `0x81`.
+[Public object read v1](./public-object-read-v1.md) (`v1.object.get`)
+and [public collection read v1](./public-collection-read-v1.md)
+(`v1.collection.release.get`) use peer wire version `0x01` with
+separate grants. The [registry](./public-object-read-v1.md#operation-and-peer-wire-registry)
+is independent of every stored format below. The preview still uses
+draft `0x81`.
 
 ## Specifications
 

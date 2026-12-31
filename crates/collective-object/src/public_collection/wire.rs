@@ -389,7 +389,9 @@ impl Policy {
         Ok((cid, policy))
     }
 
-    pub(super) fn check_schedule(&self) -> Result<()> {
+    /// Check the entire successor pin before requesting another policy page.
+    /// An unsupported schedule does not invalidate this policy's own heads.
+    pub fn check_schedule(&self) -> Result<()> {
         if self.next_format != PUBLIC_FORMAT {
             return Err(Error::UnsupportedFormat);
         }

@@ -11,6 +11,7 @@ crates and independent decoders verify against these vectors
 | Suite | Specification | Coverage |
 | --- | --- | --- |
 | [`public-object-read-v1/`](./public-object-read-v1/README.md) | [`public-object-read-v1.md`](../formats/public-object-read-v1.md) | Peer request framing, exact replies from the frozen object suite, profile isolation and fault attribution |
+| [`public-collection-read-v1/`](./public-collection-read-v1/README.md) | [`public-collection-read-v1.md`](../formats/public-collection-read-v1.md) | Approved policy and head pages, exact commit calls, catch-up, gaps, replay, stale heads, conflicts and denials |
 | [`public-object-v1/`](./public-object-v1/README.md) | [`public-object-v1.md`](../formats/public-object-v1.md) | Frozen public bytes, blind relay, mixed schemas, limits, retired identifiers and ordered failures |
 | [`public-history-v1/`](./public-history-v1/README.md) | [`public-history-v1.md`](../formats/public-history-v1.md) | Frozen public commits and archive pages, shared directory bytes, history gaps, bounds, wrong roles and namespaces |
 | [`public-collection-v1/`](./public-collection-v1/README.md) | [`public-collection-v1.md`](../formats/public-collection-v1.md) | Frozen policies, endorsements, heads, Ed25519 inputs, public succession, rotation, gaps, rollback, freshness, conflicts and retired bindings |

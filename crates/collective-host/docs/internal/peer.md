@@ -1,7 +1,9 @@
 # Wire framing and peer dispatch
 
-- [`wire.rs`](../../src/wire.rs) selects the [public frame](../../../../spec/formats/public-object-read-v1.md)
-  only for `GetObject` under `DurableOnly`. Keep the shared draft frame
+- [`wire.rs`](../../src/wire.rs) checks the public version for
+  [object](../../../../spec/formats/public-object-read-v1.md) and
+  [release](../../../../spec/formats/public-collection-read-v1.md)
+  reads only under `DurableOnly`. Keep the shared draft frame
   helpers draft-only, including recovery and shard pulls. Keep
   `is_control_operation` and `is_payload_operation` aligned
   across whole-DAG, collection and [`shard_wire`](../../src/shard_wire/mod.rs) operations
@@ -31,8 +33,24 @@
   [contract tests](../../tests/host_orchestration/public_object_read.rs)
   use the published binaries and session doubles.
 
+## Public release dispatch
+
+- [`public/`](../../src/collection/wire/public/mod.rs) builds a fixed
+  page map from the checked proof, not the draft store. Only the
+  [dedicated grant](../../src/collection/wire/share.rs) admits anonymous
+  control calls. Keep the ordinary anonymous operation check unchanged.
+- The [page codec](../../src/collection/wire/public/codec.rs) checks the
+  request selector, cursor, lengths and exact reply extent. `more` is
+  only a paging hint. Check pin support before requesting each successor.
+- The [client](../../src/collection/wire/public/client.rs) uses one
+  verified channel and the [frozen verifier](../../../collective-object/src/public_collection/verify.rs).
+  Authenticate the live body first. On a gap, follow signed hashes back
+  and prove missing steps forward. Only `MissingTarget` justifies an
+  object call. Keep the floor and evidence even when verification stops.
+
 ## Living collection dispatch
 
+- These operations and the local collection state are draft-only.
 - [`scope.rs`](../../src/collection/wire/scope.rs) gates all outbound paths
   below the typed protocols. Select an established session by pool,
   collection, destination and outbound role. Never dispatch on a fallback

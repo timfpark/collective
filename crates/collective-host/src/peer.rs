@@ -16,7 +16,9 @@ use collective_transport::{
     PeerHandler, PeerId, PeerTransport, RequestReply, TransportError,
 };
 
-use crate::collection::wire::{CollectionAccess, InboundScope, is_collection_control_operation};
+use crate::collection::wire::{
+    CollectionAccess, InboundScope, OP_GET_PUBLIC_RELEASE, is_collection_control_operation,
+};
 use crate::replication::{CompletenessCheckError, HostControlState, evaluate_has_object_durable};
 use crate::shard::state::ShardHostState;
 use crate::shard_replication::ShardControlState;
@@ -352,8 +354,9 @@ fn check_cid_verifiable(cid: &Cid, policy: FormatPolicy) -> Result<(), PeerClien
 ///   and [`PeerClientError::InvalidEnvelope`] without penalizing the serving
 ///   peer.
 ///
-/// Living-collection control calls require [`Self::with_collection_scope`]
-/// or a client from [`crate::Host::new_for_collection`].
+/// Draft collection calls require [`Self::with_collection_scope`] or a
+/// client from [`crate::Host::new_for_collection`]. [`Self::get_public_release`]
+/// requires a public-direct reader session for the expected collection.
 ///
 /// # Outbound session boundary
 ///
@@ -427,7 +430,7 @@ impl<T: PeerTransport> PeerClient<T> {
     }
 
     /// Select the CID and wire profile. [`FormatPolicy::DurableOnly`] enables
-    /// only `GetObject` and never falls back to a draft operation.
+    /// only exact object and public release reads, with no draft fallback.
     #[must_use]
     pub const fn with_policy(mut self, policy: FormatPolicy) -> Self {
         self.policy = policy;
@@ -852,10 +855,10 @@ impl<T: PeerTransport> PeerClient<T> {
     }
 }
 
-/// Inbound [`PeerHandler`] serving `GetObject` and draft-only control-plane
-/// operations strictly without permitting remote mutation or deletion of
-/// [`LocalStore`] (ADR 0006, ADR 0008). Durable service requires
-/// [`crate::Host::with_public_object_share`]; selecting a format is not consent.
+/// Inbound [`PeerHandler`] serving objects and control-plane operations
+/// without permitting remote mutation or deletion of [`LocalStore`] (ADR 0006,
+/// ADR 0008). Durable service requires [`crate::Host::with_public_object_share`]
+/// or [`crate::Host::with_public_release_share`]; selecting a format is not consent.
 ///
 /// Security invariants:
 /// - Never mutates, deletes, pins, unpins, or flushes [`LocalStore`] on behalf
@@ -1020,6 +1023,16 @@ impl<S: LocalStore + 'static> HostPeerHandler<S> {
                 return Err(TransportError::Cancelled);
             }
 
+            if op == OP_GET_PUBLIC_RELEASE {
+                let Some(InboundScope::Public {
+                    release: Some(release),
+                    ..
+                }) = &self.scope
+                else {
+                    return Err(TransportError::Rejected);
+                };
+                return release.response(&payload);
+            }
             if let Some(InboundScope::Collection(service)) = &self.scope
                 && is_collection_control_operation(&op)
             {

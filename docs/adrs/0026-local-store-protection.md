@@ -37,9 +37,9 @@ user's ordinary files, make public data private on the wire or change the
 [disposable, in-memory preview](./0019-cli-sessions-and-hosting-consent.md).
 
 Status: Accepted; amends [ADR 0012](./0012-threat-model-and-privacy-goals.md);
-amended 2026-12-31 by [ADR 0040](./0040-protected-storage-setup.md)
+amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md)
 
-*ADR 0040 requires an interactive terminal for first use on both
+*ADR 0041 requires an interactive terminal for first use on both
 platforms. Keep Linux enrollment settings outside the store. Unattended
 access can reopen an existing store, never provision one.*
 
