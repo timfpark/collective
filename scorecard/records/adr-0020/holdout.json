@@ -1,0 +1,799 @@
+{
+  "analysis": {
+    "bootstrap_resamples": 10000,
+    "bootstrap_seed": 20261223,
+    "delta": "bounded_exchange_minus_hints_only",
+    "eligible": "first_cold_visit_of_every_case",
+    "min_gain": 0.05,
+    "primary": "verified_page_rate",
+    "require_improvement": "each_profile_in_each_batch",
+    "wilcoxon_alpha": 0.05
+  },
+  "default_scorecard": {
+    "full_adr": {
+      "active_stage": 2,
+      "baseline_sha256": "615250b3734a31fb1b299d9dc57f2777e19ab24f412119dd9c97b98e06dfd4d0",
+      "comparison_sha256": "13c2a39dd3e909beddc184365d7b59a3628ca8fe6aa313c839dc49f9cc0c0e98",
+      "link_profile_sha256": "48ba37db695dc80695f10bc8336f9498f418e7c15b94bcd2981b14c0a11021be",
+      "metric_rows": 219,
+      "output_sha256": "f5dbd35254c7d04e93a8f02f6eff9c873ea1960b7e4b97a6f9a9f05c26952b23",
+      "passed": true,
+      "profile_checks": 18,
+      "scenario_manifest_sha256": "2dd99a192ab0b8a428ad3249c426b12f441a85e870678212f212839752e68da3",
+      "seed_set_id": "full-adr-v1",
+      "seeds": [
+        10000,
+        10001,
+        10002,
+        10003,
+        10004,
+        10005,
+        10006,
+        10007,
+        10008,
+        10009,
+        10010,
+        10011,
+        10012,
+        10013,
+        10014,
+        10015,
+        10016,
+        10017,
+        10018,
+        10019
+      ],
+      "significant_changes": [],
+      "warning_rows": 130
+    },
+    "holdout": {
+      "active_stage": 2,
+      "baseline_sha256": "4fb9822ddc63b422fedf34f0c378a8f58876244185aa020d54e40a133b698a7d",
+      "comparison_sha256": "165cbe3ba0b528faad0cecaa54f199f6d4a68c4a54e096f3501662a29576ee30",
+      "link_profile_sha256": "48ba37db695dc80695f10bc8336f9498f418e7c15b94bcd2981b14c0a11021be",
+      "metric_rows": 132,
+      "output_sha256": "0fc0a59880607847efbba64790d5314fa01c0e64d8abb292831456848a1c90e7",
+      "passed": true,
+      "profile_checks": 15,
+      "scenario_manifest_sha256": "1d593c351d5e491b78e30c031736f24c7e44791e2a2bc07b9bb4c58c33a9ceb0",
+      "seed_set_id": "holdout-v1",
+      "seeds": [
+        90000,
+        90001,
+        90002,
+        90003,
+        90004,
+        90005,
+        90006,
+        90007,
+        90008,
+        90009,
+        90010,
+        90011,
+        90012,
+        90013,
+        90014,
+        90015,
+        90016,
+        90017,
+        90018,
+        90019
+      ],
+      "significant_changes": [
+        {
+          "baseline": 2.132495833867453,
+          "candidate": 1.8490236664255966,
+          "classification": "IMPROVED",
+          "floor": 2.27,
+          "metric": "read_bandwidth_amplification",
+          "profile": "direct",
+          "scenario": "holdout-retirement-collect-unreferenced",
+          "unit": "ratio"
+        },
+        {
+          "baseline": 471.758411,
+          "candidate": 389.223031,
+          "classification": "IMPROVED",
+          "floor": 505.0,
+          "metric": "ttfp_p95_ms",
+          "profile": "direct",
+          "scenario": "holdout-retirement-collect-unreferenced",
+          "unit": "ms"
+        },
+        {
+          "baseline": 7.258132933772211,
+          "candidate": 7.533348058646678,
+          "classification": "REGRESSED",
+          "floor": 7.7,
+          "metric": "storage_gb_per_useful_gb",
+          "profile": "direct",
+          "scenario": "holdout-retirement-collect-unreferenced",
+          "unit": "GB/GB"
+        },
+        {
+          "baseline": 36.229911655759444,
+          "candidate": 34.37957972272094,
+          "classification": "IMPROVED",
+          "floor": 38.5,
+          "metric": "traffic_gb_per_useful_gb",
+          "profile": "direct",
+          "scenario": "holdout-retirement-collect-unreferenced",
+          "unit": "GB/GB"
+        },
+        {
+          "baseline": 2.1334060738316056,
+          "candidate": 1.8561662045653082,
+          "classification": "IMPROVED",
+          "floor": 2.27,
+          "metric": "read_bandwidth_amplification",
+          "profile": "dual",
+          "scenario": "holdout-retirement-collect-unreferenced",
+          "unit": "ratio"
+        },
+        {
+          "baseline": 9.963054077856585,
+          "candidate": 10.213182894832201,
+          "classification": "REGRESSED",
+          "floor": 10.6,
+          "metric": "storage_gb_per_useful_gb",
+          "profile": "dual",
+          "scenario": "holdout-retirement-collect-unreferenced",
+          "unit": "GB/GB"
+        },
+        {
+          "baseline": 22.24197565127544,
+          "candidate": 21.35778898317175,
+          "classification": "IMPROVED",
+          "floor": 24.0,
+          "metric": "traffic_gb_per_useful_gb",
+          "profile": "dual",
+          "scenario": "holdout-retirement-collect-unreferenced",
+          "unit": "GB/GB"
+        }
+      ],
+      "warning_rows": 84
+    },
+    "pr_smoke": {
+      "active_stage": 2,
+      "baseline_sha256": "c0c096d2d2f72b3235de026e250db1865f6f298d11b65adf03ef924a0fbce113",
+      "comparison_sha256": "aa12cab1dd406241e1e9027a8c2b160135c406916c90629a402643df7f27e32f",
+      "link_profile_sha256": "9bb44d6c21e35641ef78cf5ea1d3dd0864263153a333a67c74b0e4e8b1736432",
+      "metric_rows": 38,
+      "output_sha256": "38bf8f71ca8251cded3137668dba8134497a664ebd030b6b03d186159d53f21a",
+      "passed": true,
+      "profile_checks": 4,
+      "scenario_manifest_sha256": "c5b0d3f6b4ef3b83acaff12c51d4a48d906cd1bc7fb48a2a26d1d67761b7b1b8",
+      "seed_set_id": "pr-smoke-v1",
+      "seeds": [1000, 1001, 1002, 1003, 1004],
+      "significant_changes": [],
+      "warning_rows": 9
+    },
+    "thresholds_sha256": "4b9d92b1dab541404a3b0b77e80c8fa2d313d460d261eab0058e639b60069da7"
+  },
+  "frozen_full_sha256": "37eaf1b8cd2704fd56b0c30d0b4db4810ad12be010e4fd9bd79d519cafd00385",
+  "git_commit": "887e0d8239cfc970e248383b83f6253da9133dd4",
+  "holdout": {
+    "profiles": {
+      "direct": {
+        "cohort": "broadband",
+        "cold_start": {
+          "bounded_exchange": {
+            "control_bytes": 20680,
+            "control_messages": 1500,
+            "dials": 900,
+            "eligible_attempts": 220,
+            "eligible_peer_rate": 0.7272727272727273,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 200,
+            "failures": {
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 40
+            },
+            "latency_unmeasurable": false,
+            "p50_censored": true,
+            "p50_ns": 219900406,
+            "p95_censored": true,
+            "p95_ns": 222623406,
+            "peers_tried": 440,
+            "search_retries": 260,
+            "sources": {
+              "accepted_contacts": 440,
+              "distinct_sources": 1,
+              "largest_source_contacts": 440,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.09090909090909091,
+            "verified_pages": 20,
+            "verified_pages_by_case": {
+              "surviving_anchor": 20
+            },
+            "verified_root_rate": 0.36363636363636365,
+            "verified_roots": 80,
+            "wire_bytes": 65040
+          },
+          "hints_only": {
+            "control_bytes": 14480,
+            "control_messages": 880,
+            "dials": 800,
+            "eligible_attempts": 220,
+            "eligible_peer_rate": 0.7272727272727273,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 220,
+            "failures": {
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 60
+            },
+            "latency_unmeasurable": true,
+            "p50_censored": true,
+            "p50_ns": null,
+            "p95_censored": true,
+            "p95_ns": null,
+            "peers_tried": 400,
+            "search_retries": 240,
+            "sources": {
+              "accepted_contacts": 400,
+              "distinct_sources": 1,
+              "largest_source_contacts": 400,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.0,
+            "verified_pages": 0,
+            "verified_pages_by_case": {},
+            "verified_root_rate": 0.2727272727272727,
+            "verified_roots": 60,
+            "wire_bytes": 49180
+          },
+          "paired_verified_page_rate": {
+            "ci95_high_pp": 9.090909090909092,
+            "ci95_low_pp": 9.090909090909092,
+            "classification": "IMPROVED",
+            "clears_practical_effect": true,
+            "median_pp": 9.090909090909092,
+            "seed_count": 20,
+            "w_minus": 0.0,
+            "w_plus": 210.0,
+            "wilcoxon_p_two_sided": 0.0000019073486328125,
+            "zero_pairs": 0
+          }
+        },
+        "link_profile_sha256": "f2574ac3d27e3ba23e05257770993d44f41cd4f70b9cec1fb7cc8cfa66a16c46",
+        "private": false
+      },
+      "dual": {
+        "cohort": "tor",
+        "cold_start": {
+          "bounded_exchange": {
+            "control_bytes": 20840,
+            "control_messages": 1520,
+            "dials": 960,
+            "eligible_attempts": 240,
+            "eligible_peer_rate": 0.6666666666666666,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 220,
+            "failures": {
+              "admission_denied": 20,
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 40
+            },
+            "latency_unmeasurable": false,
+            "p50_censored": true,
+            "p50_ns": 3494301406,
+            "p95_censored": true,
+            "p95_ns": 3527901406,
+            "peers_tried": 480,
+            "search_retries": 280,
+            "sources": {
+              "accepted_contacts": 480,
+              "distinct_sources": 1,
+              "largest_source_contacts": 480,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.08333333333333333,
+            "verified_pages": 20,
+            "verified_pages_by_case": {
+              "surviving_anchor": 20
+            },
+            "verified_root_rate": 0.3333333333333333,
+            "verified_roots": 80,
+            "wire_bytes": 65200
+          },
+          "hints_only": {
+            "control_bytes": 14640,
+            "control_messages": 900,
+            "dials": 860,
+            "eligible_attempts": 240,
+            "eligible_peer_rate": 0.6666666666666666,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 240,
+            "failures": {
+              "admission_denied": 20,
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 60
+            },
+            "latency_unmeasurable": true,
+            "p50_censored": true,
+            "p50_ns": null,
+            "p95_censored": true,
+            "p95_ns": null,
+            "peers_tried": 440,
+            "search_retries": 260,
+            "sources": {
+              "accepted_contacts": 440,
+              "distinct_sources": 1,
+              "largest_source_contacts": 440,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.0,
+            "verified_pages": 0,
+            "verified_pages_by_case": {},
+            "verified_root_rate": 0.25,
+            "verified_roots": 60,
+            "wire_bytes": 49340
+          },
+          "paired_verified_page_rate": {
+            "ci95_high_pp": 8.333333333333334,
+            "ci95_low_pp": 8.333333333333334,
+            "classification": "IMPROVED",
+            "clears_practical_effect": true,
+            "median_pp": 8.333333333333334,
+            "seed_count": 20,
+            "w_minus": 0.0,
+            "w_plus": 210.0,
+            "wilcoxon_p_two_sided": 0.0000019073486328125,
+            "zero_pairs": 0
+          }
+        },
+        "link_profile_sha256": "9887674926d7de4ec0f670f7658ae1fcc3e4aee5c55141d8287cf1f6e3c39c34",
+        "private": true
+      },
+      "tor": {
+        "cohort": "broadband",
+        "cold_start": {
+          "bounded_exchange": {
+            "control_bytes": 20680,
+            "control_messages": 1500,
+            "dials": 900,
+            "eligible_attempts": 220,
+            "eligible_peer_rate": 0.7272727272727273,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 200,
+            "failures": {
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 40
+            },
+            "latency_unmeasurable": false,
+            "p50_censored": true,
+            "p50_ns": 3494301406,
+            "p95_censored": true,
+            "p95_ns": 3527901406,
+            "peers_tried": 440,
+            "search_retries": 260,
+            "sources": {
+              "accepted_contacts": 440,
+              "distinct_sources": 1,
+              "largest_source_contacts": 440,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.09090909090909091,
+            "verified_pages": 20,
+            "verified_pages_by_case": {
+              "surviving_anchor": 20
+            },
+            "verified_root_rate": 0.36363636363636365,
+            "verified_roots": 80,
+            "wire_bytes": 65040
+          },
+          "hints_only": {
+            "control_bytes": 14480,
+            "control_messages": 880,
+            "dials": 800,
+            "eligible_attempts": 220,
+            "eligible_peer_rate": 0.7272727272727273,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 220,
+            "failures": {
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 60
+            },
+            "latency_unmeasurable": true,
+            "p50_censored": true,
+            "p50_ns": null,
+            "p95_censored": true,
+            "p95_ns": null,
+            "peers_tried": 400,
+            "search_retries": 240,
+            "sources": {
+              "accepted_contacts": 400,
+              "distinct_sources": 1,
+              "largest_source_contacts": 400,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.0,
+            "verified_pages": 0,
+            "verified_pages_by_case": {},
+            "verified_root_rate": 0.2727272727272727,
+            "verified_roots": 60,
+            "wire_bytes": 49180
+          },
+          "paired_verified_page_rate": {
+            "ci95_high_pp": 9.090909090909092,
+            "ci95_low_pp": 9.090909090909092,
+            "classification": "IMPROVED",
+            "clears_practical_effect": true,
+            "median_pp": 9.090909090909092,
+            "seed_count": 20,
+            "w_minus": 0.0,
+            "w_plus": 210.0,
+            "wilcoxon_p_two_sided": 0.0000019073486328125,
+            "zero_pairs": 0
+          }
+        },
+        "link_profile_sha256": "b8a3115014ba11d38ec817964fbb34531ec72bb222aaa9b026783ff2c831b63b",
+        "private": false
+      }
+    },
+    "seed_set_id": "holdout-v1",
+    "seeds": [
+      90000,
+      90001,
+      90002,
+      90003,
+      90004,
+      90005,
+      90006,
+      90007,
+      90008,
+      90009,
+      90010,
+      90011,
+      90012,
+      90013,
+      90014,
+      90015,
+      90016,
+      90017,
+      90018,
+      90019
+    ],
+    "source_sha256": "5c062d4893bf727c7185b4e62ee0daaec984fd9e74ced5920e40fbc5391a3b9c"
+  },
+  "holdout_unseen": {
+    "profiles": {
+      "direct": {
+        "cohort": "broadband",
+        "cold_start": {
+          "bounded_exchange": {
+            "control_bytes": 20680,
+            "control_messages": 1500,
+            "dials": 900,
+            "eligible_attempts": 220,
+            "eligible_peer_rate": 0.7272727272727273,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 200,
+            "failures": {
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 40
+            },
+            "latency_unmeasurable": false,
+            "p50_censored": true,
+            "p50_ns": 219756406,
+            "p95_censored": true,
+            "p95_ns": 223242406,
+            "peers_tried": 440,
+            "search_retries": 260,
+            "sources": {
+              "accepted_contacts": 440,
+              "distinct_sources": 1,
+              "largest_source_contacts": 440,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.09090909090909091,
+            "verified_pages": 20,
+            "verified_pages_by_case": {
+              "surviving_anchor": 20
+            },
+            "verified_root_rate": 0.36363636363636365,
+            "verified_roots": 80,
+            "wire_bytes": 65040
+          },
+          "hints_only": {
+            "control_bytes": 14480,
+            "control_messages": 880,
+            "dials": 800,
+            "eligible_attempts": 220,
+            "eligible_peer_rate": 0.7272727272727273,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 220,
+            "failures": {
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 60
+            },
+            "latency_unmeasurable": true,
+            "p50_censored": true,
+            "p50_ns": null,
+            "p95_censored": true,
+            "p95_ns": null,
+            "peers_tried": 400,
+            "search_retries": 240,
+            "sources": {
+              "accepted_contacts": 400,
+              "distinct_sources": 1,
+              "largest_source_contacts": 400,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.0,
+            "verified_pages": 0,
+            "verified_pages_by_case": {},
+            "verified_root_rate": 0.2727272727272727,
+            "verified_roots": 60,
+            "wire_bytes": 49180
+          },
+          "paired_verified_page_rate": {
+            "ci95_high_pp": 9.090909090909092,
+            "ci95_low_pp": 9.090909090909092,
+            "classification": "IMPROVED",
+            "clears_practical_effect": true,
+            "median_pp": 9.090909090909092,
+            "seed_count": 20,
+            "w_minus": 0.0,
+            "w_plus": 210.0,
+            "wilcoxon_p_two_sided": 0.0000019073486328125,
+            "zero_pairs": 0
+          }
+        },
+        "link_profile_sha256": "f2574ac3d27e3ba23e05257770993d44f41cd4f70b9cec1fb7cc8cfa66a16c46",
+        "private": false
+      },
+      "dual": {
+        "cohort": "tor",
+        "cold_start": {
+          "bounded_exchange": {
+            "control_bytes": 20840,
+            "control_messages": 1520,
+            "dials": 960,
+            "eligible_attempts": 240,
+            "eligible_peer_rate": 0.6666666666666666,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 220,
+            "failures": {
+              "admission_denied": 20,
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 40
+            },
+            "latency_unmeasurable": false,
+            "p50_censored": true,
+            "p50_ns": 3496204406,
+            "p95_censored": true,
+            "p95_ns": 3541034406,
+            "peers_tried": 480,
+            "search_retries": 280,
+            "sources": {
+              "accepted_contacts": 480,
+              "distinct_sources": 1,
+              "largest_source_contacts": 480,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.08333333333333333,
+            "verified_pages": 20,
+            "verified_pages_by_case": {
+              "surviving_anchor": 20
+            },
+            "verified_root_rate": 0.3333333333333333,
+            "verified_roots": 80,
+            "wire_bytes": 65200
+          },
+          "hints_only": {
+            "control_bytes": 14640,
+            "control_messages": 900,
+            "dials": 860,
+            "eligible_attempts": 240,
+            "eligible_peer_rate": 0.6666666666666666,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 240,
+            "failures": {
+              "admission_denied": 20,
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 60
+            },
+            "latency_unmeasurable": true,
+            "p50_censored": true,
+            "p50_ns": null,
+            "p95_censored": true,
+            "p95_ns": null,
+            "peers_tried": 440,
+            "search_retries": 260,
+            "sources": {
+              "accepted_contacts": 440,
+              "distinct_sources": 1,
+              "largest_source_contacts": 440,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.0,
+            "verified_pages": 0,
+            "verified_pages_by_case": {},
+            "verified_root_rate": 0.25,
+            "verified_roots": 60,
+            "wire_bytes": 49340
+          },
+          "paired_verified_page_rate": {
+            "ci95_high_pp": 8.333333333333334,
+            "ci95_low_pp": 8.333333333333334,
+            "classification": "IMPROVED",
+            "clears_practical_effect": true,
+            "median_pp": 8.333333333333334,
+            "seed_count": 20,
+            "w_minus": 0.0,
+            "w_plus": 210.0,
+            "wilcoxon_p_two_sided": 0.0000019073486328125,
+            "zero_pairs": 0
+          }
+        },
+        "link_profile_sha256": "9887674926d7de4ec0f670f7658ae1fcc3e4aee5c55141d8287cf1f6e3c39c34",
+        "private": true
+      },
+      "tor": {
+        "cohort": "broadband",
+        "cold_start": {
+          "bounded_exchange": {
+            "control_bytes": 20680,
+            "control_messages": 1500,
+            "dials": 900,
+            "eligible_attempts": 220,
+            "eligible_peer_rate": 0.7272727272727273,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 200,
+            "failures": {
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 40
+            },
+            "latency_unmeasurable": false,
+            "p50_censored": true,
+            "p50_ns": 3496204406,
+            "p95_censored": true,
+            "p95_ns": 3541034406,
+            "peers_tried": 440,
+            "search_retries": 260,
+            "sources": {
+              "accepted_contacts": 440,
+              "distinct_sources": 1,
+              "largest_source_contacts": 440,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.09090909090909091,
+            "verified_pages": 20,
+            "verified_pages_by_case": {
+              "surviving_anchor": 20
+            },
+            "verified_root_rate": 0.36363636363636365,
+            "verified_roots": 80,
+            "wire_bytes": 65040
+          },
+          "hints_only": {
+            "control_bytes": 14480,
+            "control_messages": 880,
+            "dials": 800,
+            "eligible_attempts": 220,
+            "eligible_peer_rate": 0.7272727272727273,
+            "eligible_peers_reached": 160,
+            "failed_attempts": 220,
+            "failures": {
+              "bad_bytes": 40,
+              "invalid_links": 20,
+              "no_contact": 60,
+              "page_not_listed": 20,
+              "page_unavailable": 20,
+              "root_unavailable": 60
+            },
+            "latency_unmeasurable": true,
+            "p50_censored": true,
+            "p50_ns": null,
+            "p95_censored": true,
+            "p95_ns": null,
+            "peers_tried": 400,
+            "search_retries": 240,
+            "sources": {
+              "accepted_contacts": 400,
+              "distinct_sources": 1,
+              "largest_source_contacts": 400,
+              "largest_source_share": 1.0
+            },
+            "verified_page_rate": 0.0,
+            "verified_pages": 0,
+            "verified_pages_by_case": {},
+            "verified_root_rate": 0.2727272727272727,
+            "verified_roots": 60,
+            "wire_bytes": 49180
+          },
+          "paired_verified_page_rate": {
+            "ci95_high_pp": 9.090909090909092,
+            "ci95_low_pp": 9.090909090909092,
+            "classification": "IMPROVED",
+            "clears_practical_effect": true,
+            "median_pp": 9.090909090909092,
+            "seed_count": 20,
+            "w_minus": 0.0,
+            "w_plus": 210.0,
+            "wilcoxon_p_two_sided": 0.0000019073486328125,
+            "zero_pairs": 0
+          }
+        },
+        "link_profile_sha256": "b8a3115014ba11d38ec817964fbb34531ec72bb222aaa9b026783ff2c831b63b",
+        "private": false
+      }
+    },
+    "seed_set_id": "holdout-unseen",
+    "seeds": [
+      93316,
+      97438,
+      92962,
+      96460,
+      98388,
+      98202,
+      91069,
+      92768,
+      98442,
+      92531,
+      95134,
+      91996,
+      90857,
+      98910,
+      98199,
+      96772,
+      98898,
+      98460,
+      96258,
+      96819
+    ],
+    "source_sha256": "d6a739514ddbe0faf537798e260cfdf4bf46827c7c387ed3213bae31dee821f9"
+  },
+  "kind": "bootstrap_acceptance",
+  "reason": "Verified-page gains confirmed on each profile and all active floors passed. B2 simulation only; no default change.",
+  "safety_and_replay_passed": true,
+  "schema_version": 1,
+  "simulator_version": "0.1.0",
+  "verdict": "accept"
+}

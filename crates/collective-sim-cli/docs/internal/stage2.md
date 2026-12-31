@@ -1,0 +1,103 @@
+# Stage 2 lifecycle and measurement
+
+[`config/stage2`](../../src/config/stage2.rs) validates schedules, including
+quiet edit windows. [`runner/lifecycle`](../../src/runner/lifecycle.rs)
+registers temporary outages, permanent departures, edits, and retirements.
+The [runner](../../src/runner/mod.rs) snapshots before events at `t_warm`
+and drains events **through** each repair deadline before scoring that wave.
+
+## Replay a synthetic calendar
+
+The [calendar generator](../../src/runner/lifecycle/calendar/schedule.rs)
+expands half-open windows on isolated `calendar-v1` streams. At a tie,
+disk loss wins over everything, crash over reboot, and absence over an
+awake window. Restart into the current power state. Merge network cuts
+per link independently of sleep. Register actions in `Action` order, then
+by host slot, before sampling at the same instant.
+
+Only the [driver](../../src/runner/lifecycle/calendar/mod.rs) knows the
+schedule. Rebind the read-only handler after boot. Pass only `Observation`
+to the sampler, never a cause or next return. Snapshot traffic before
+each period boundary. The [evidence writer](../../src/runner/lifecycle/calendar/evidence.rs)
+publishes a pair only after fresh runs agree. See the [reproduction
+steps](../external/calendar-experiment.md) and run the separate process
+test explicitly:
+
+```sh
+cargo test --locked -p collective-sim-cli --test sim_cli_e2e calendar \
+  -- --ignored
+```
+
+For [blog catch-up](../external/catch-up-experiment.md), `during_absence`
+expands one away window through the return instant. Include the wake
+at day 90 without extending the ordinary calendar's scoring period.
+
+## Count storage and surviving data
+
+- [`SamplingLocalStore`](../../src/stage2/observer.rs) wraps `SimLocalStore`
+  and notifies the observer through a weak reference after successful flushes.
+  Flush and lifecycle callbacks update the
+  [durable storage timeline](../../src/stage2/mod.rs) without adding timers
+  that would change the trace.
+- Keep logical corpus bytes (`U_corpus`) separate from stored bytes. A
+  [shared DAG](../../src/config/dag.rs) can have multiple logical positions
+  for one physical content identifier (CID). Unchanged positions count once
+  across retained editions. Retirement can change the corpus after a grace
+  period without reclaiming any physical bytes.
+- [`survival`](../../src/stage2/survival.rs) verifies each occurrence's own
+  root-to-leaf path in the union of flushed, CID-verified objects on surviving
+  honest hosts. Another path to the same leaf cannot replace a lost parent.
+  [`placement`](../../src/stage2/placement.rs) bounds the repair target by
+  surviving capacity and mandatory pins.
+
+## Observe the whole-DAG control
+
+[`storage-experiment`](../external/storage-experiment.md) keeps the
+[last charges per disk](../../src/stage2/observer/storage.rs), not object
+histories. Charge the preceding interval before replacing a snapshot.
+Use the driver's uncompressed leaf lengths and exact edition paths,
+not a payload parser on the blind host. Physical retirement and logical
+grace are separate. Refresh volunteer annotations after the editor
+tracks the new root and after retirement drops tracking, even without
+another flush. The [report](../../src/stage2/observer/storage/report.rs)
+reconciles both windows with [hosting cost](../../src/scorecard/hosting_cost.rs).
+See the [draw, lifecycle and retirement tests](../../src/stage2/observer/storage/tests.rs).
+
+[`replica-experiment`](../external/replica-experiment.md) uses the locked
+smoke DAG, not shard placement. [`Timeline`](../../src/stage2/observer/replicas.rs)
+samples existing storage boundaries plus sleep, wake and retirement.
+Only the last state at one instant earns time. Keep the original verified
+length even at zero copies. A retirement ends the requirement immediately,
+independent of corpus grace or physical reclamation.
+
+Only the scorer knows the disk and site map. The [wire tap](../../src/runner/wire.rs)
+checks replies to the named observer's existing object requests without
+issuing probes. Keep this evidence separate from the actual inventories.
+The [report](../../src/stage2/observer/replicas/report.rs) requires identical
+`SeedRunResult`s with observation off and on. See the [boundary tests](../../src/stage2/observer/replicas/tests.rs)
+and [cross-process audit](../../tests/sim_cli_e2e/stage2_dag.rs).
+
+## Attribute traffic
+
+[`AttemptScopedTransport`](../../src/runner/wire.rs) wraps `SimPeerTransport`
+and uses the counter active while polling a read. Hosting cost counts all
+honest traffic, separating payload transfers (`OP_GET_OBJECT` and
+`OP_GET_SHARD_OBJECTS`, plus the experimental `OP_GET_RECOVERY_FRAGMENT`
+via [`is_control_plane_op`](../../src/stage2/mod.rs))
+from control traffic and counting overlapping repair intervals only once.
+Edit windows use unscoped traffic so normal replication and control bytes
+count, but unrelated reader requests and replies do not.
+
+For [`traffic-experiment`](../external/traffic-experiment.md), carry the
+read sequence, edit or initial announcement only while polling that work.
+The [probe](../../src/traffic/mod.rs) matches background requests to the
+observer's exact publication targets at issue time. Keep a retry with
+its first cause even if the goal closes in flight. Never infer the cause
+from a repair window.
+
+Cut the [request meters](../../../collective-sim/src/network/telemetry.rs)
+at the same events as warmup, departure, propagation and deadline
+snapshots. Freeze before teardown. The [report](../../src/traffic/report.rs)
+checks per-host operations, eligible readers, edit windows, individual
+waves and their union before writing. See the [overlap and failure cases](../../src/traffic/tests.rs)
+and [attempt join test](../../tests/sim_cli_e2e/stage2_dag.rs).

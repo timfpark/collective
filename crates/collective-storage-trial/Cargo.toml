@@ -1,0 +1,45 @@
+[package]
+name = "collective-storage-trial"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Non-shipping synthetic storage trial and paired evidence analyzer."
+publish = false
+
+[package.metadata.collective]
+kind = "binary"
+runtime = "io"
+
+[[bin]]
+name = "collective-storage-trial"
+path = "src/main.rs"
+
+[dependencies]
+collective-runtime = { path = "../collective-runtime" }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+sha2 = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+collective-storage = { path = "../collective-storage" }
+collective-storage-fs = { path = "../collective-storage-fs" }
+alkali.workspace = true
+guarded-memory.workspace = true
+nix = { workspace = true, features = ["fs", "resource"] }
+redb.workspace = true
+rusqlite.workspace = true
+rustix = { workspace = true, features = ["fs", "std", "system"] }
+signal-hook.workspace = true
+tempfile.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+swift-bridge.workspace = true
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+swift-bridge-build.workspace = true
+
+[lints]
+workspace = true

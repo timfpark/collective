@@ -1,0 +1,379 @@
+# Inside `collective-cli`
+
+The [public preview](../external/README.md#commands-and-exit-codes) keeps
+readers and one separately confirmed share in memory on loopback.
+[Protected storage](../external/storage.md) is independent of the preview.
+**Working-folder review is internal only.** No command registers a folder
+or saves an edition.
+
+| Task | Implementation | Tests |
+| --- | --- | --- |
+| [Join a reader](#joining-and-dispatch) | [`Readers::prepare`](../../src/session/readers.rs) stages the [verified root](../../src/session/reader.rs) before `Readers::commit` binds a new alias. | [Standalone and attached joins](../../src/session/tests/join.rs) |
+| [Leave one reader](#session-lifetime) | [`Sessions::dispatch`](../../src/session/readers.rs) calls `Readers::leave` unless the last reader ends the standalone session. | [Cancellation and alias reuse](../../src/session/tests/multi.rs), [share stays active](../../src/session/tests/serve.rs) |
+| [List a directory or open a file](#joining-and-dispatch) | [`Joined::list`](../../src/session/reader.rs) and [`open::read`](../../src/session/open.rs) | [Listings](../../src/session/tests/join.rs), [joined and one-shot reads](../../src/session/tests/open.rs) |
+| [Share a snapshot (`serve`)](#sharing-and-withdrawal) | [`import::capture`](../../src/import.rs) freezes the directory. [`share::review`](../../src/session/share.rs) requires consent before `Ready::listen` starts the [peer listener](../../src/session/share/peer.rs). | [Import limits](../../src/import/tests.rs), [consent and withdrawal](../../src/session/tests/serve.rs) |
+| [Choose or stop the session owner](#account-only-control) | [`registry::select`](../../src/session/registry.rs) and [private control](../../src/control.rs) | [Ownership and shutdown](../../src/session/tests.rs), [socket safety](../../src/control/tests.rs) |
+| [Prepare or check protected storage](#protected-storage) | [`storage::run`](../../src/session/storage/mod.rs) | [Consent, locking and reopening](../../src/session/storage/tests.rs) |
+| [Review a working folder (internal only)](#reviewing-the-whole-folder) | [`Base::read`](../../src/working_folder/review/base.rs), then [`ReviewFolder::review` and `Review::revalidate`](../../src/working_folder/review.rs) | [Offline base, exclusions and changed files](../../src/working_folder/tests/review.rs) |
+| [Check the walkthrough](#walkthrough-evidence) | [Action counter](../../tests/walkthrough/task/mod.rs) and [recorder](../../tests/walkthrough/evidence.rs) | [Synthetic traces](../../tests/walkthrough/task/tests.rs), [installed binary](../../tests/walkthrough.rs) |
+
+## Command dispatch
+
+Follow [`parse_command`](../../src/main.rs) into
+[`session::run`](../../src/session.rs) for local operations. The entrypoint
+handles help and version before any session setup. Keep these paths
+independent of storage, networking, host discovery and the simulator.
+Reject unexpected arguments before writing any result. Never echo
+rejected input, even in diagnostics.
+
+Shell and [prompt](../../src/session/prompt.rs) strip a single `--verbose`
+token before parsing the command. Keep it local to the caller, not in
+the control or peer protocols. A standalone prompt inherits its owner's
+setting. Send extra details to stderr, never into the requested result.
+Keep consent, privacy limits, verification and recovery instructions in
+the [short view](../../../../docs/adrs/0035-collection-cli.md#short-output-safe-decisions).
+
+The [public link codec](../../src/link.rs) shares one checked constructor
+between publishers and readers. Use `PublicLink` for both; never let a
+URL library normalize the input or resolve a hostname. The parser checks
+the draft CID format, not the object's contents. Verify the root bytes
+before binding a local alias. The [codec tests](../../src/link/tests.rs)
+cover aliases and input boundaries. Reject Tor-only policy in either
+process before direct access, including connection reuse.
+
+The [process tests](../../tests/cli.rs) exercise the executable and check
+exit codes and the two output streams separately. They and the walkthrough
+use the [isolated command builder](../../tests/support/profile.rs).
+During [local coverage](../../../../docs/check-timing.md#measure-coverage-separately)
+only the absolute `LLVM_PROFILE_FILE` destination passes through environment
+clearing. Record child IDs in the parent and wait for exits. For deliberate
+crash recovery, both the session tests and walkthrough use `Running::crash`
+to [verify the kill](../../tests/support/crash.rs) and record the harness
+and process ID. Never use `drop` to simulate a crash: cleanup kills still
+make coverage partial. Follow
+[ADR 0019](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
+when adding commands.
+
+## Working folders
+
+The [shared registry](../../../collective-working-folder/src/lib.rs) models
+[ADR 0023](../../../../docs/adrs/0023-working-folders-and-local-editions.md#which-folder-and-which-changes)
+on Linux and macOS. The [review](../../src/working_folder/review.rs)
+borrows this in-memory view, not the session registry. Only a protected
+account owner can reconstruct it from the [catalog](../../../collective-working-folder/docs/external/README.md).
+The preview neither opens an account store nor persists its draft snapshots.
+
+- Capture `Directory::current()` in the caller. Keep a directory handle
+  and recheck the device and inode at the resolved location without following
+  links. Even an empty replacement is a different folder. Reject overlap
+  with other roots or the supplied account-state directory.
+- Only `Ok(None)` means outside. Stop on an ambiguous or inaccessible
+  registry. The caller's subdirectory is relative to the selected root;
+  it never narrows the collection or changes where edition paths start.
+- Set exact exclusions once. Check names from the root, stopping at an
+  excluded component. Don't read ignore files or configuration from the
+  tree. A scope check doesn't authorize a later open: keep using checked
+  names and directory handles. The [fixtures](../../src/working_folder/tests.rs)
+  exercise moves, replacements, link swaps and fixed boundaries.
+
+### Reviewing the whole folder
+
+1. Load the [base](../../src/working_folder/review/base.rs) with
+   `Base::read` and `host.local_reader_with_cancel(token.clone())`.
+   Verify the saved commit and every directory, file and data part locally,
+   even for a proposed deletion. Only use `Base::empty()` when there has
+   never been an edition, not after a failed read.
+2. `ReviewFolder::review` resolves the caller and runs the bounded
+   [importer](#local-directory-import) from the registered root. Check
+   names, collisions and links **before** skipping excluded subtrees.
+   A saved entry at an exclusion boundary means the base and binding
+   disagree: stop rather than silently dropping or including it.
+   Only a complete scan can propose removals. The report lists changes
+   by root-relative path, with short text comparisons, file sizes and a
+   separate list of fixed exclusions.
+3. Drop the review to decline. At confirmation, supply a freshly verified
+   base to `Review::revalidate` under the future owner's save gate. Check
+   the exact commit, folder identities, names and bytes again. Only the
+   original snapshot comes back. A cancellation, failure or change means
+   no batch. Later edits stay in the folder. See the
+   [review tests](../../src/working_folder/tests/review.rs).
+
+### Other local edition reads
+
+These are wiring examples, not preview commands.
+Pass a [local reader](../../../collective-host/docs/external/commit.md#local-only-reads)
+instead of the network-capable host. The [in-memory example](../../tests/local_editions.rs)
+opens namespaced draft commits and their filesystem roots offline.
+
+- `history`: call `local.walk_commit_history` from the folder's tip
+  with explicit commit and depth limits. Report gaps and
+  truncation separately. Never infer edition numbers from walk positions.
+- `open --edition <n>`: resolve the saved number to its exact commit CID.
+  Call `local.read_commit` and pass its `commit.data_root().clone()` to
+  the [filesystem reader](../../../collective-fs/src/draft/reader.rs).
+  For every bare CID return `local.fetch_object_bytes(cid).await?.raw_bytes`.
+  The filesystem checks each reference, codec, schema and required link.
+  A fetch failure is not an absent name or a reason to try a newer edition.
+- `serve --edition <n>`: use the same source to verify **every** reachable
+  directory, file and data part before offering confirmation. Stop on any
+  error without opening a listener. Share only the verified data tree,
+  never the commit, notes, parents or working files.
+
+## Local directory import
+
+On Linux and macOS the [importer](../../src/import.rs) passes relative
+names and exact bytes to the [snapshot builder](../../../collective-fs/src/draft/snapshot.rs).
+Include hidden entries and empty directories. Leave out the source
+directory's own name, timestamps, permissions and other OS metadata.
+The caller uses the verified input names and lengths for the consent
+prompt, never a separate listing of the live tree. `serve <directory>`
+still captures all entries, without working-folder exclusions.
+
+- Use the [shared open helpers](../../../collective-working-folder/src/handles.rs)
+  without following links. Open children
+  by one checked name relative to the parent handle, never by rebuilding
+  an OS path. Reject special files, links and filesystem crossings.
+- Enforce [draft limits](../../../../docs/adrs/0018-read-only-filesystem.md#limits-for-the-first-draft)
+  during traversal. Allow up to 4,096 entries below the root and 16 MiB
+  of file bytes before deduplication. The encoded objects together must
+  also fit the 16 MiB preview store.
+- Use a quiet source tree. A second bounded pass checks names, file
+  identities and bytes. Any read error or detected change fails the
+  entire import. This is not an atomic OS snapshot. The [import tests](../../src/import/tests.rs)
+  compare the frozen batch with an in-memory tree.
+
+## Account-only control
+
+On Linux and macOS, [local control](../../src/control.rs) uses filesystem
+Unix sockets, never TCP or the [HTTP peer protocol](../../../collective-http/README.md).
+Other platforms have no control channel or network fallback.
+
+- The [registry](../../src/session/registry.rs) locks one directory per
+  effective user while choosing an owner. Bind a standalone role only on
+  confirmed host absence. Connect to an existing host under the lock and
+  keep that stream; never look up a replacement or replay a command.
+- [Endpoints](../../src/control/endpoint.rs) require checked ancestors,
+  private `0700` directories, `0600` sockets and matching user IDs on
+  both ends. Use the same [lease guard](../../src/control/endpoint/lease.rs)
+  for the account gate, occupancy probes and owners. It explicitly unlocks
+  even on early returns so a forked child cannot prolong the lock. Owners
+  verify and unlink their socket before releasing the lease. Binding
+  requires an empty slot. Empty lock directories can remain; they contain
+  no session records.
+- `collective stop --recover-stale` is the only cleanup opt-in. Like plain
+  `stop`, hold the account gate across host, reader, share and standalone
+  storage slots, even after a failure. Stop leased owners normally.
+  Never retry a failed live
+  request as stale cleanup. For an unleased socket, keep the owner lease
+  from inspection through a bounded `ConnectionRefused` and unlink.
+  Recheck both locked directories and the same account-owned, single-link
+  `0600` socket immediately before unlinking relative to the owner handle.
+  Report `UNKNOWN` unless all slots are clear. No prompt, peer request,
+  restart or transfer of consent.
+- Choose one registry per effective account, independent of the working
+  directory, `HOME`, `TMPDIR` and `XDG_RUNTIME_DIR`. Check the OS runtime
+  directory itself for account ownership and `0700` before using its
+  `collective` child. On Linux use `/run/user/<euid>/collective`. Only if
+  `/run/user` or the account directory is absent under checked ancestors
+  (for example, in a minimal container), use `/tmp/collective-<euid>`.
+  On macOS query `/usr/bin/getconf DARWIN_USER_TEMP_DIR` with an empty
+  environment and replace the leading `/var/` with `/private/var/` without
+  following links. Any other lookup or trust failure means unknown, not
+  permission to try another location.
+- Only builds with debug assertions accept `COLLECTIVE_CONTROL_DIR`.
+  The [real-process walkthrough](../../tests/walkthrough.rs) sets it separately
+  for each installation's children, including `stop`. Pass the path through
+  the same checks without resolving symlinks or falling back to the real
+  account. Keep the test and binary guards in sync.
+- Ordinary control requests require a complete frame and end of input.
+  Staged requests keep the client connected during preparation. For a
+  join, check the proposed root, alias and suggestion before sending
+  `COMMIT`. Require the same binding in the final reply. Allow 16
+  simultaneous exchanges, with a two-second deadline and a 16 KiB control
+  body limit. A successful listing uses a separate bounded reply for up
+  to 256 names, each with an optional directory marker and a newline.
+- [File exchanges](../../src/control/file.rs) keep the same request cap.
+  Monitor disconnects during the longer, bounded multi-object read.
+  Accept at most one draft file (256 MiB), a checked receipt and EOF.
+  Never pass a partial control reply to stdout or retry it standalone.
+
+## Protected storage
+
+- [Options](../../src/session/storage/args.rs) validate sizes before
+  discovery. [First-use review](../../src/session/storage/mod.rs) belongs
+  to the caller. Discover without creating, keep the selected connection
+  or recheck standalone ownership under the gate **after** consent.
+  Never hold that gate across review, key service calls or storage I/O.
+- [Storage control](../../src/control/storage.rs) extends the private
+  exchange for review and one vault question. Only the bounded operation,
+  reviewed settings, confirmation and a closed result cross the socket.
+  Reject lost replies without trying another owner. Map failures to
+  [safe guidance](../../src/session/storage/failure.rs) before sending.
+- The [owner](../../src/session/storage/owner.rs) moves the handle and
+  gate into a blocking task. Disconnect or shutdown cancels work. Drain
+  the task and drop key access before releasing the endpoint.
+  [Disk access](../../src/session/storage/disk.rs) takes the stable lock
+  before opening a provider. Recheck [Linux settings](../../src/session/storage/enrollment.rs)
+  and the clean authenticated inventory on reuse. Do not bind the store
+  to the preview engine.
+- [Tests](../../src/session/storage/tests.rs) use a scripted provider,
+  protected memory, real directory locks and Unix sockets. Keep disposable
+  disk tests in [parity](../../../collective-parity/docs/external/storage-parity.md).
+  Signed and enrolled fresh-process checks remain a
+  [separate gate](../../../../docs/adrs/0041-protected-storage-setup.md#verification-and-handoff).
+
+## Session lifetime
+
+The [session runner](../../src/session.rs) starts the foreground host
+without transport backends or replication. Log only activity and counts
+in the host terminal. On stop, cancel work and close the control socket
+**before** replying. The client requires both acknowledgement and endpoint
+release.
+
+- The [reader slots](../../src/session/readers.rs) implement
+  [ADR 0028](../../../../docs/adrs/0028-browsing-joined-collections.md).
+  Count reservations and closing readers toward eight. Serialize new
+  joins through confirmation. An active root keeps its alias and route,
+  even at capacity. Allow two reads total through delivery to the
+  client, with a task group and peer route per binding. Never hold
+  the slot table across an await.
+- The [cache](../../src/session/cache.rs) manages one 16 MiB memory store.
+  Disable automatic host cache writes. Stage a verified root outside
+  the cache until commit. Plan least-recently-used evictions before
+  deleting anything, skipping objects in an active walk. A read can
+  bypass admission; a new root must fit. Count each resident CID once
+  globally and once for each reader that used it.
+- The [status reply](../../src/session/status.rs) reports counts, active
+  aliases, roots and live cache usage separately from the share. Never
+  expose reader endpoints. Treat inconsistent details as unknown. Use
+  the same summary for the shell and prompt; only `--verbose` prints
+  the slot and cache accounting.
+- `leave` shuts down the exact binding, waits for its read guards to
+  drain and releases its cache claims before slot reuse. Only the last
+  standalone leave ends the owner. Check endpoint release under the
+  account lock in that case. One-shot reads and sharing stay independent.
+- Report remaining roles from fresh local status, not the view before a
+  leave or withdrawal. A remotely stopped owner must acknowledge shutdown
+  without waiting for the account gate the caller holds. On a local
+  prompt exit or interruption, close first, then check independent roles.
+
+## Sharing and withdrawal
+
+- [Sharing](../../src/session/share.rs) reserves one role before review.
+  Only the caller reads the filesystem or asks for consent. The
+  [interactive offer](../../src/control/offer.rs) keeps the selected
+  private stream while the user reviews (five minutes), then transfers
+  bounded relative names and bytes (30 seconds). Rebuild the public
+  snapshot and match its root before accepting the final commit.
+- The [peer listener](../../src/session/share/peer.rs) starts only after
+  confirmation. Allow `GetObject` only against the isolated snapshot
+  store. One task owns the listener and all in-flight HTTP connections.
+  `unserve` drains that role before replying; only standalone `serve`
+  also releases its control endpoint.
+- [Process tests](../../src/session/tests/serve.rs) fetch objects with an
+  independent protocol client and check consent, cache isolation and teardown.
+
+## Joining and dispatch
+
+- The [reader](../../src/session/reader.rs) checks the link again in the
+  owner. Only reads get a direct, outbound-only loopback HTTP client,
+  with one peer, no retries and a one-second deadline per request.
+  Both `join` and `ls` fetch locally first by bare CID. Join checks only
+  the [root directory](../../../collective-fs/src/draft/directory.rs) to
+  suggest the first declared file. The [filesystem reader](../../../collective-fs/src/draft/reader.rs)
+  checks the requested directories, not their children. Only a verified
+  parent can establish an absent name.
+- Commit the binding only after verification and, when attached, client
+  confirmation. Check the receipt against the requested root and alias
+  before printing it on stderr in the calling terminal. Use the host's
+  share state from the receipt or the standalone reader's account check
+  at reporting time. Distinguish a pending request from a confirmed share
+  without copying the share's link, name or root into the join notice.
+  Failed ownership checks mean unknown, not absent.
+- The [standalone prompt](../../src/session/prompt.rs) owns all its
+  joins. Reject a second shell `join`. Keep the original shortcuts
+  until the first additional join, then require qualified paths even
+  after a leave. Qualify once before `Action::parse` validation and
+  dispatch. Never retry a failed path as a different one. Shell and
+  IPC actions still require an alias, as does `leave` at the prompt.
+  A bounded input channel keeps blocking stdin off the runtime so `stop`
+  and signals work at an idle prompt.
+- Check the complete listing before printing names on stdout and the
+  cache or loopback notice on stderr.
+- [File reads](../../src/session/open.rs) use `collective-fs`'s path
+  validation and `Reader::read_file` with `Host::fetch_object_bytes`.
+  Joined reads reuse the reader cache. One-shot reads get a separate
+  engine, never a slot or listener. Only the calling terminal receives
+  the edition, network or cache notice and complete verified bytes.
+- [Process fixtures](../../src/session/tests.rs) inject private control
+  directories and test handlers for pending commands. The
+  [join and listing](../../src/session/tests/join.rs) and
+  [open](../../src/session/tests/open.rs) tests record real HTTP requests
+  at an independent loopback publisher. The [multi-reader tests](../../src/session/tests/multi.rs)
+  hold confirmations and peer replies to check slot reuse and cache pressure.
+
+## Walkthrough evidence
+
+The [offline counter](../../examples/count_walkthrough.rs) checks the
+[versioned task and synthetic trace](../../../../scenarios/walkthrough/README.md).
+The [schema](../../tests/walkthrough/task/schema.rs) separates planned steps
+from observed actions. The [validator](../../tests/walkthrough/task/mod.rs)
+builds the expected root from the same two files as the process test,
+checks action order and receipts, then counts each role separately.
+Run only the [offline cases](../../tests/walkthrough/task/tests.rs) with
+`cargo test --locked -p collective-cli --test walkthrough task::`.
+
+The [installed visit](../../../../scenarios/walkthrough/README.md#run-the-installed-preview)
+passes real terminal observations to the same counter. Only the offline
+example takes a trace file, and it accepts synthetic traces only.
+The [recorder](../../tests/walkthrough/evidence.rs) observes installs,
+transfers, process arguments and prompt input. Close the action window
+at the task's endpoint. Later cleanup still has to pass. Keep terminal
+text, local paths and addresses out of the collector's private handoff.
+On assertion failure keep the attempted actions, not a shorter success.
+
+Run the same preview task at `0e98bd6b7b23` (measurement only, unchanged
+CLI) and at this change. From each checkout:
+
+```sh
+cargo test --locked -p collective-cli --test walkthrough \
+  visitor_opens_the_suggested_page_in_four_actions -- --exact --nocapture
+```
+
+The installed-binary test counts the same
+**four visitor actions** in both runs: install, transfer one link, join,
+open. With synthetic files provided, the publisher separately installs,
+runs `serve` and confirms. Help and status come after the first verified
+page. Count stdout for reports, stderr for notices and reader help,
+including the next `reader>` prompt. Check the five file bytes separately.
+
+| Default output on macOS | Before (lines / bytes) | After (lines / bytes) |
+| --- | --- | --- |
+| Join | 7 / 374 | 6 / 305 |
+| Open | 3 / 201 | 3 / 201 |
+| Reader help | 10 / 559 | 7 / 423 |
+| Shell help | 50 / 2882 | 24 / 1466 |
+| Status: reading | 7 / 479 | 6 / 421 |
+| Status: sharing | 9 / 565 | 7 / 441 |
+| Status: stopped | 7 / 331 | 2 / 140 |
+
+These are isolated account directories, not a clean-machine qualification
+or a human trial. The port length can affect the sharing byte count.
+This does not compare single-reader and multi-reader behavior.
+
+The [four-step visit](../../tests/walkthrough.rs) uses the installed
+publisher's link unchanged. The one-shot, browsing and foreground-host
+visits keep its root but route the reader through a
+[loopback observer](../../tests/walkthrough/peer.rs).
+It checks each `GetObject` and the end of each connection, forwards reads
+without caching, and stays up after the publisher exits to catch unexpected
+dials. A separate same-account test joins a different snapshot under the
+same name and checks that only the confirmed share remains fetchable.
+Other checks inject corrupt bytes, exceed the reader's cache
+limit and ask for a cached object back over an outbound connection.
+
+Inspect live sockets using `/proc` on Linux or `/usr/sbin/lsof` on macOS,
+with the confirmed share as a positive control. Check child process groups,
+private socket removal and lock release before deleting the executable.
+Only empty lock directories and the unchanged source tree may remain in
+the isolated homes. Check this before the test fixture removes them.

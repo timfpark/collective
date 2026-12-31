@@ -1,0 +1,398 @@
+use std::env;
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::process::{self, Command, Output};
+use std::sync::{PoisonError, RwLock};
+
+#[path = "support/profile.rs"]
+mod profile;
+
+const BIN: &str = env!("CARGO_BIN_EXE_collective");
+
+// Hold the write lock while copying a freshly created executable or closing a
+// test pipe's read end, and the read lock around every child spawn, so
+// concurrent spawns cannot inherit a transient descriptor (triggering Linux
+// `ETXTBSY` or keeping a broken-pipe test's read end alive before `CLOEXEC`).
+static SPAWN_LOCK: RwLock<()> = RwLock::new(());
+
+fn copy_executable(source: impl AsRef<Path>, destination: impl AsRef<Path>) -> io::Result<u64> {
+    let _guard = SPAWN_LOCK.write().unwrap_or_else(PoisonError::into_inner);
+    fs::copy(source, destination)
+}
+
+fn closed_pipe_writer() -> io::Result<io::PipeWriter> {
+    let _guard = SPAWN_LOCK.write().unwrap_or_else(PoisonError::into_inner);
+    let (reader, writer) = io::pipe()?;
+    drop(reader);
+    Ok(writer)
+}
+
+fn run_command(command: &mut Command) -> io::Result<Output> {
+    let _guard = SPAWN_LOCK.read().unwrap_or_else(PoisonError::into_inner);
+    let child = command.spawn()?;
+    profile::expect_profile(child.id());
+    child.wait_with_output()
+}
+
+#[test]
+fn clean_install_runs_without_setup_and_removes_completely() {
+    let home = env::temp_dir().join(format!("collective-cli-{}", process::id()));
+    fs::create_dir(&home).expect("create empty home");
+    let prefix = home.join("collective-preview");
+    fs::create_dir(&prefix).unwrap();
+    let executable = prefix.join(format!("collective{}", env::consts::EXE_SUFFIX));
+    copy_executable(BIN, &executable).expect("install standalone executable");
+
+    let run = |arg: &str| {
+        let output = run_command(
+            profile::command(&executable)
+                .arg(arg)
+                .env("HOME", &home)
+                .env("USERPROFILE", &home)
+                // Make session lookup and direct peer access unavailable.
+                .env("COLLECTIVE_CONTROL_DIR", &executable)
+                .env("COLLECTIVE_TOR_ONLY", "1")
+                .current_dir(&home),
+        )
+        .expect("run installed collective");
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let help = run("--help");
+    assert_eq!(run("help"), help);
+    assert_eq!(run("-h"), help);
+
+    let text = help.replace('\n', " ");
+    for expected in [
+        "Usage: collective",
+        "DRAFT PUBLIC",
+        "Direct (loopback only; not anonymous)",
+        "Only your account controls",
+        "foreground host",
+        "At reader>, type 'help'",
+        "--verbose",
+        "ls <alias[/path]>",
+        "open <public-link> <path>",
+        "open <alias>/<path>",
+        "leave <alias>",
+        "serve <directory>",
+        "anyone on this machine",
+        "stop --recover-stale",
+        "storage init",
+        "storage status",
+        "without prompting",
+        "frozen public snapshot",
+        "nothing and donates 0 B",
+        "Edit originals, not snapshots",
+        "No commits, publishing, durable backup",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in {help}");
+    }
+    assert!(!text.contains("DARWIN_USER_TEMP_DIR"));
+    let detailed = run_command(
+        profile::command(&executable)
+            .args(["--help", "--verbose"])
+            .env("COLLECTIVE_CONTROL_DIR", &executable)
+            .env("COLLECTIVE_TOR_ONLY", "1")
+            .current_dir(&home),
+    )
+    .unwrap();
+    assert!(detailed.status.success());
+    assert_eq!(detailed.stdout, help.as_bytes());
+    let details = String::from_utf8(detailed.stderr)
+        .unwrap()
+        .replace('\n', " ");
+    for expected in [
+        "collective stop --recover-stale",
+        "/run/user/<euid>/collective",
+        "/tmp/collective-<euid>",
+        "DARWIN_USER_TEMP_DIR",
+        "'collective unserve', then 'collective serve ./town'",
+        "send the new link",
+        "Old links do not follow changes",
+        "not a commit and saves no past versions",
+    ] {
+        assert!(
+            details.contains(expected),
+            "missing {expected:?} in {details}"
+        );
+    }
+
+    let supported = [
+        "help", "version", "host", "join", "ls", "open", "leave", "serve", "unserve", "status",
+        "stop", "storage",
+    ];
+    for entry in help.lines().filter_map(|line| line.strip_prefix("  ")) {
+        let verb = entry.split([' ', ',']).next().unwrap();
+        assert!(supported.contains(&verb), "unexpected command: {entry}");
+    }
+    for arg in ["--version", "-V", "version"] {
+        assert_eq!(
+            run(arg),
+            format!("collective {}\n", env!("CARGO_PKG_VERSION"))
+        );
+    }
+
+    fs::remove_file(executable).unwrap();
+    fs::remove_dir(prefix).expect("no other installation files");
+    fs::remove_dir(home).expect("no local state created");
+}
+
+fn assert_rejected(args: &[&str], reason: &str) {
+    let output = run_command(profile::command(BIN).args(args)).unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains(reason), "{error}");
+    assert!(error.contains("collective --help"));
+    assert!(!error.contains("not-for-display"));
+}
+
+#[test]
+fn invalid_input_cannot_trigger_success_or_leak_into_diagnostics() {
+    assert_rejected(&[], "Missing command");
+    assert_rejected(&["--not-for-display"], "Unknown");
+    assert_rejected(&["not-for-display", "--help"], "Unknown");
+    assert_rejected(&["--help", "not-for-display"], "additional arguments");
+    assert_rejected(
+        &["--help", "--verbose", "not-for-display"],
+        "additional arguments",
+    );
+    assert_rejected(&["--verbose", "help", "--verbose"], "only once");
+    assert_rejected(&["--version", "--tor-only"], "additional arguments");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    for command in ["host", "status", "stop", "unserve"] {
+        assert_rejected(&[command, "not-for-display"], "additional arguments");
+        assert_rejected(&[command, "--tor-only"], "additional arguments");
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    for args in [
+        &["leave"][..],
+        &["leave", "not-for-display/page"],
+        &["leave", "not-for-display", "another"],
+    ] {
+        assert_rejected(args, "leave <alias>");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn non_unicode_arguments_are_usage_errors_not_panics() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let output =
+        run_command(profile::command(BIN).arg(OsStr::from_bytes(b"not-for-display\xff"))).unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(
+        !String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("not-for-display")
+    );
+}
+
+#[test]
+fn unavailable_commands_never_report_a_session_or_print_a_link() {
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    for command in [
+        "host", "ls", "status", "stop", "serve", "unserve", "storage",
+    ] {
+        assert_rejected(&[command], "Not available in draft preview");
+    }
+    for command in ["pin", "donation"] {
+        assert_rejected(&[command], "Not available in draft preview");
+    }
+    assert_rejected(
+        &["join", "collective://envelope/not-for-display?net=tor"],
+        "No connection attempted",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn setup_rejects_invalid_options_and_requires_a_terminal_before_discovery() {
+    for args in [
+        &["storage"][..],
+        &["storage", "init", "--yes"],
+        &["storage", "init", "--password", "not-for-display"],
+        &["storage", "status", "--logical-limit", "1GiB"],
+        &["storage", "status", "--store-dir", "not-for-display"],
+        &["storage", "status", "--store-dir", "/a/../not-for-display"],
+        &[
+            "storage",
+            "init",
+            "--disk-limit",
+            "1GiB",
+            "--disk-limit",
+            "2GiB",
+        ],
+    ] {
+        assert_rejected(args, "storage init");
+    }
+    for size in ["0", "-1", "1.5GiB", "8MB", "18446744073709551615GiB"] {
+        assert_rejected(&["storage", "init", "--logical-limit", size], "whole bytes");
+    }
+    for flags in [&[][..], &["--non-interactive"], &["--verbose"]] {
+        let output = run_command(
+            profile::command(BIN)
+                .args(["storage", "init", "--store-dir", "/not-for-display"])
+                .args(flags)
+                .env("COLLECTIVE_CONTROL_DIR", BIN)
+                .stdin(std::process::Stdio::null()),
+        )
+        .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            output.stderr,
+            b"Run collective storage init in a terminal first.\n"
+        );
+    }
+}
+
+#[cfg(all(debug_assertions, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn unsafe_control_overrides_fail_instead_of_reporting_account_status() {
+    for invalid in ["", "relative", BIN] {
+        for args in [&["status"][..], &["status", "--verbose"]] {
+            let output = run_command(
+                profile::command(BIN)
+                    .env("COLLECTIVE_CONTROL_DIR", invalid)
+                    .args(args),
+            )
+            .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty());
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(error.starts_with("UNKNOWN: check the owning terminal"));
+            assert!(!error.contains("Stopped") && !error.contains("Sharing nothing"));
+            assert_eq!(error.contains("No automatic retry"), args.len() == 2);
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn ls_requires_one_safe_target_before_session_lookup() {
+    assert_rejected(&["ls"], "ls <alias[/path]>");
+    assert_rejected(&["ls", "town", "not-for-display"], "ls <alias[/path]>");
+    for path in [
+        "/town",
+        "town/",
+        "town/./a",
+        "town/CON.txt",
+        "town/a\\b",
+        "town/\x1bnot-for-display",
+        "collective://public/not-for-display",
+    ] {
+        assert_rejected(&["ls", path], "unsafe path");
+    }
+    assert_rejected(&["ls", "town", "--tor-only"], "Tor-only input unsupported");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn serve_requires_one_directory_and_rejects_tor_only_before_session_setup() {
+    for args in [
+        &["serve"][..],
+        &["serve", "--not-for-display"],
+        &["serve", "not-for-display", "another"],
+    ] {
+        assert_rejected(args, "serve <directory>");
+    }
+    assert_rejected(&["serve", "--tor-only", "not-for-display"], "Tor-only");
+    assert_rejected(&["serve", "not-for-display", "--tor-only"], "Tor-only");
+}
+
+#[test]
+fn reader_commands_reject_unsafe_links_without_echoing_input() {
+    let root = collective_object::Cid::from_draft_sha256(b"town");
+    let public = format!("collective://public/{root}?draft=1&name=town&peer=127.0.0.1:49152");
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    assert_rejected(&["join", &public], "Not available in draft preview");
+    assert_rejected(&["join"], "No connection attempted");
+    assert_rejected(&["open", &public, "--verbose"], "No connection attempted");
+    assert_rejected(&["open", "--verbose", &public, "--verbose"], "only once");
+    assert_rejected(
+        &["join", &public, "not-for-display"],
+        "No connection attempted",
+    );
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    assert_rejected(&["open", &public, "page"], "Not available in draft preview");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    for path in [
+        "",
+        "/page",
+        "a//b",
+        "a/../b",
+        "a/%2E",
+        "C:page",
+        "not-for-display/",
+    ] {
+        assert_rejected(&["open", &public, path], "No connection attempted");
+        assert_rejected(
+            &["open", &format!("town/{path}")],
+            "No connection attempted",
+        );
+    }
+    assert_rejected(
+        &["open", &public, "page", "extra"],
+        "No connection attempted",
+    );
+    for invalid in [
+        format!("{public}&key=not-for-display"),
+        format!("{public}&net=tor"),
+        format!("collective://collection/{root}?name=not-for-display"),
+        format!("collective://public/{root}:not-for-display"),
+    ] {
+        assert_rejected(&["join", &invalid], "Invalid link");
+        assert_rejected(&["join", "--verbose", &invalid], "Invalid link");
+        assert_rejected(&["open", &invalid, "page"], "Invalid link");
+    }
+    assert_rejected(
+        &["--tor-only", "join", &public],
+        "Tor-only input unsupported",
+    );
+    assert_rejected(
+        &["join", &public, "--tor-only"],
+        "Tor-only input unsupported",
+    );
+    assert_rejected(
+        &["open", "--tor-only", &public, "page"],
+        "Tor-only input unsupported",
+    );
+    assert_rejected(
+        &["open", &public, "--tor-only"],
+        "Tor-only input unsupported",
+    );
+}
+
+#[test]
+fn an_unknown_hash_is_unverifiable_not_a_malformed_link() {
+    let output = run_command(profile::command(BIN).args([
+        "join",
+        "collective://public/81820100?draft=1&name=not-for-display&peer=127.0.0.1:1",
+    ]))
+    .unwrap();
+    assert_eq!(output.status.code(), Some(5));
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("Unsupported CID format"));
+    assert!(error.contains("No connection attempted"));
+    assert!(!error.contains("not-for-display"));
+}
+
+#[test]
+fn failed_output_reports_the_destination_error() {
+    let writer = closed_pipe_writer().unwrap();
+    let output = run_command(profile::command(BIN).arg("--version").stdout(writer)).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("destination")
+    );
+}

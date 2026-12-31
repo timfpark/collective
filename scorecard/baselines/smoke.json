@@ -1,0 +1,1808 @@
+{
+  "non_simulated_refs": [],
+  "provenance": {
+    "link_profile_sha256": "9bb44d6c21e35641ef78cf5ea1d3dd0864263153a333a67c74b0e4e8b1736432",
+    "link_profiles_sha256": {
+      "direct": "f2574ac3d27e3ba23e05257770993d44f41cd4f70b9cec1fb7cc8cfa66a16c46",
+      "tor": "b8a3115014ba11d38ec817964fbb34531ec72bb222aaa9b026783ff2c831b63b"
+    },
+    "scenario_manifest_sha256": "c5b0d3f6b4ef3b83acaff12c51d4a48d906cd1bc7fb48a2a26d1d67761b7b1b8",
+    "scenario_manifests_sha256": {
+      "stage1-opening-speed": "711388739b64c05dc2356af178131c997de233d50ec94166784368e79995f919",
+      "stage2-edits-and-departures": "06c47a84c31f92252521986f8c947275ab37c28bdd8ce1516cd83cfdae61b730"
+    },
+    "seed_set_id": "pr-smoke-v1",
+    "seeds": [1000, 1001, 1002, 1003, 1004],
+    "simulator_version": "0.1.0",
+    "suite": "pr_smoke"
+  },
+  "scenarios": {
+    "stage1-opening-speed": {
+      "direct": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "status": "not_yet_active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "status": "not_yet_active"
+          },
+          "opening_speed": {
+            "diagnostics": {
+              "corrupt_rejections_per_seed": [0, 0, 0, 0, 0],
+              "excluded_tail_attempts_per_seed": [5, 5, 5, 5, 5],
+              "excluded_warmup_attempts_per_seed": [1, 1, 1, 1, 1],
+              "local_hit_rate": {
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "per_seed_counts": [
+                  [0, 89],
+                  [0, 87],
+                  [0, 87],
+                  [0, 85],
+                  [0, 89]
+                ],
+                "unmeasurable": false,
+                "worst": 0.0
+              },
+              "total_honest_rx_bytes_per_seed": [508464, 485150, 496440, 482205, 512731],
+              "total_honest_tx_bytes_per_seed": [509123, 485366, 500710, 484239, 512947],
+              "trace_events_per_seed": [8938, 8811, 8414, 8523, 8275],
+              "ttfp_p99_ms": {
+                "censored": true,
+                "median": 1019.449486,
+                "median_ns": 1019449486,
+                "p25": 968.722401,
+                "p25_ns": 968722401,
+                "p75": 1022.989315,
+                "p75_ns": 1022989315,
+                "per_seed_censored": [false, true, true, true, false],
+                "per_seed_ns": [931985486, 1019449486, 1022989315, 968722401, 1071536315],
+                "unmeasurable": false,
+                "worst": 1071.536315,
+                "worst_ns": 1071536315
+              }
+            },
+            "metrics": {
+              "read_bandwidth_amplification": {
+                "median": 1.3337151478676166,
+                "p25": 1.3311192885969998,
+                "p75": 1.3387159619874778,
+                "per_seed_bytes": [
+                  [480883, 360559],
+                  [452484, 336427],
+                  [463738, 348382],
+                  [450083, 336205],
+                  [480645, 364544]
+                ],
+                "unmeasurable": false,
+                "worst": 1.344969339559548
+              },
+              "read_success_rate": {
+                "median": 0.9775280898876404,
+                "p25": 0.9775280898876404,
+                "p75": 1.0,
+                "per_seed_counts": [
+                  [89, 89],
+                  [87, 89],
+                  [87, 89],
+                  [85, 89],
+                  [89, 89]
+                ],
+                "unmeasurable": false,
+                "worst": 0.9550561797752809
+              },
+              "ttfp_p50_ms": {
+                "censored": false,
+                "median": 269.62824,
+                "median_ns": 269628240,
+                "p25": 262.58256,
+                "p25_ns": 262582560,
+                "p75": 270.13552,
+                "p75_ns": 270135520,
+                "per_seed_censored": [false, false, false, false, false],
+                "per_seed_ns": [270135520, 273132560, 252871360, 262582560, 269628240],
+                "unmeasurable": false,
+                "worst": 273.13256,
+                "worst_ns": 273132560
+              },
+              "ttfp_p95_ms": {
+                "censored": false,
+                "median": 766.875486,
+                "median_ns": 766875486,
+                "p25": 712.148315,
+                "p25_ns": 712148315,
+                "p75": 806.294486,
+                "p75_ns": 806294486,
+                "per_seed_censored": [false, false, false, false, false],
+                "per_seed_ns": [766875486, 604389315, 813493486, 712148315, 806294486],
+                "unmeasurable": false,
+                "worst": 813.493486,
+                "worst_ns": 813493486
+              }
+            },
+            "status": "active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "safety_invariants": {
+          "all_passed": true,
+          "corrupt_accepted_count": {
+            "max": 0,
+            "per_seed": [0, 0, 0, 0, 0],
+            "total": 0
+          },
+          "duplicate_seed_trace_check": {
+            "all_passed": true,
+            "per_seed": {
+              "1000": true,
+              "1001": true,
+              "1002": true,
+              "1003": true,
+              "1004": true
+            }
+          },
+          "max_honest_durable_bytes_per_seed": [130817, 130817, 130817, 130817, 130817],
+          "pinned_eviction_count": {
+            "max": 0,
+            "per_seed": [0, 0, 0, 0, 0],
+            "total": 0
+          },
+          "storage_budget_violations": {
+            "max": 0,
+            "per_seed": [0, 0, 0, 0, 0],
+            "total": 0
+          }
+        },
+        "trace_fingerprints": {
+          "1000": "563dc433f4d7e515659f44529ac2e52506ec68174165075d01894d987eea0b3f",
+          "1001": "53437e8b2eedab448a8f4e2fed35c0f8bc665e60b0c1b81bd344cce8cb89448c",
+          "1002": "585b981872f5dc68f46e7b8191b1a3d27c73695d43f220f00338394642eb4261",
+          "1003": "1cce2d67e67e3c692bce0d0da004f4ee332b64cee1d4ea5edff7e0bab7ac92c5",
+          "1004": "66ab7ea57546f46c7f38a8b74235aedf4b8629df84ab24db88429e149807a3f6"
+        }
+      },
+      "tor": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "status": "not_yet_active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "status": "not_yet_active"
+          },
+          "opening_speed": {
+            "diagnostics": {
+              "corrupt_rejections_per_seed": [0, 0, 0, 0, 0],
+              "excluded_tail_attempts_per_seed": [5, 5, 5, 5, 5],
+              "excluded_warmup_attempts_per_seed": [1, 1, 1, 1, 1],
+              "local_hit_rate": {
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "per_seed_counts": [
+                  [0, 87],
+                  [0, 88],
+                  [0, 89],
+                  [0, 88],
+                  [0, 86]
+                ],
+                "unmeasurable": false,
+                "worst": 0.0
+              },
+              "total_honest_rx_bytes_per_seed": [543686, 527760, 541635, 536552, 537494],
+              "total_honest_tx_bytes_per_seed": [549047, 528120, 542427, 536984, 546286],
+              "trace_events_per_seed": [17226, 16811, 16097, 16663, 16214],
+              "ttfp_p99_ms": {
+                "censored": true,
+                "median": 20969.8949,
+                "median_ns": 20969894900,
+                "p25": 20394.5415,
+                "p25_ns": 20394541500,
+                "p75": 21378.0555,
+                "p75_ns": 21378055500,
+                "per_seed_censored": [true, true, false, true, true],
+                "per_seed_ns": [21378055500, 19956346600, 20394541500, 20969894900, 21382712300],
+                "unmeasurable": false,
+                "worst": 21382.7123,
+                "worst_ns": 21382712300
+              }
+            },
+            "metrics": {
+              "read_bandwidth_amplification": {
+                "median": 1.4418826203108814,
+                "p25": 1.4304823764534884,
+                "p75": 1.445379391373199,
+                "per_seed_bytes": [
+                  [509304, 352367],
+                  [492790, 340523],
+                  [506665, 356574],
+                  [502486, 348493],
+                  [503896, 352256]
+                ],
+                "unmeasurable": false,
+                "worst": 1.4471562860658458
+              },
+              "read_success_rate": {
+                "median": 0.9887640449438202,
+                "p25": 0.9775280898876404,
+                "p75": 0.9887640449438202,
+                "per_seed_counts": [
+                  [87, 89],
+                  [88, 89],
+                  [89, 89],
+                  [88, 89],
+                  [86, 89]
+                ],
+                "unmeasurable": false,
+                "worst": 0.9662921348314607
+              },
+              "ttfp_p50_ms": {
+                "censored": false,
+                "median": 9907.5581,
+                "median_ns": 9907558100,
+                "p25": 9898.5313,
+                "p25_ns": 9898531300,
+                "p75": 9913.1775,
+                "p75_ns": 9913177500,
+                "per_seed_censored": [false, false, false, false, false],
+                "per_seed_ns": [10169289845, 9913177500, 9907558100, 9898531300, 9126936500],
+                "unmeasurable": false,
+                "worst": 10169.289845,
+                "worst_ns": 10169289845
+              },
+              "ttfp_p95_ms": {
+                "censored": false,
+                "median": 18667.5411,
+                "median_ns": 18667541100,
+                "p25": 17821.7347,
+                "p25_ns": 17821734700,
+                "p75": 18740.6263,
+                "p75_ns": 18740626300,
+                "per_seed_censored": [false, false, false, false, false],
+                "per_seed_ns": [17345010100, 17821734700, 18740626300, 19362683900, 18667541100],
+                "unmeasurable": false,
+                "worst": 19362.6839,
+                "worst_ns": 19362683900
+              }
+            },
+            "status": "active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "safety_invariants": {
+          "all_passed": true,
+          "corrupt_accepted_count": {
+            "max": 0,
+            "per_seed": [0, 0, 0, 0, 0],
+            "total": 0
+          },
+          "duplicate_seed_trace_check": {
+            "all_passed": true,
+            "per_seed": {
+              "1000": true,
+              "1001": true,
+              "1002": true,
+              "1003": true,
+              "1004": true
+            }
+          },
+          "max_honest_durable_bytes_per_seed": [130817, 130817, 130817, 130817, 130817],
+          "pinned_eviction_count": {
+            "max": 0,
+            "per_seed": [0, 0, 0, 0, 0],
+            "total": 0
+          },
+          "storage_budget_violations": {
+            "max": 0,
+            "per_seed": [0, 0, 0, 0, 0],
+            "total": 0
+          }
+        },
+        "trace_fingerprints": {
+          "1000": "439980928c145caf84a867a02c6b50ccee6342e26e1106381207b8562c362049",
+          "1001": "2dbdbfbf4ce322406fe0b8ac61c3533441290fa5b60a46ecee1c63be75c0aeaa",
+          "1002": "fd642b732f52d94a27d5ebe240186bb55e89851869b3fba15fc4ac65f9999534",
+          "1003": "91afc0e44811468c8505b03e77304696cf05b63539478efdb5d8bca66e0e46eb",
+          "1004": "930bdcd2f265c8ce1289a6ac209a0ec78bacce18c59afce707d17bf9365f19c5"
+        }
+      }
+    },
+    "stage2-edits-and-departures": {
+      "direct": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "diagnostics": {
+              "configured_k_target_per_seed": [3, 3, 3, 3, 3],
+              "departed_host_count_per_seed": [6, 6, 6, 6, 6],
+              "departed_original_publisher_per_seed": [true, true, true, true, true],
+              "departure_waves_per_seed": [1, 1, 1, 1, 1],
+              "effective_k_target_per_seed": [3, 3, 3, 3, 3],
+              "permanently_lost_objects_per_seed": [0, 0, 0, 0, 0],
+              "pre_depart_bytes_per_seed": [24640, 24640, 24640, 24640, 24640],
+              "recoverable_objects_per_seed": [23, 23, 23, 23, 23],
+              "unrestored_object_fraction": {
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "per_seed_counts": [
+                  [0, 23],
+                  [0, 23],
+                  [0, 23],
+                  [0, 23],
+                  [0, 23]
+                ],
+                "unmeasurable": false,
+                "worst": 0.0
+              },
+              "unrestored_objects_per_seed": [0, 0, 0, 0, 0],
+              "verifiable_surviving_bytes_per_seed": [24640, 24640, 24640, 24640, 24640]
+            },
+            "metrics": {
+              "data_loss_fraction": {
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "per_seed_bytes": [
+                  [0, 24640],
+                  [0, 24640],
+                  [0, 24640],
+                  [0, 24640],
+                  [0, 24640]
+                ],
+                "unmeasurable": false,
+                "worst": 0.0
+              },
+              "recovery_time_s": {
+                "median": 9.111296137,
+                "median_ns": 9111296137,
+                "p25": 5.872885312,
+                "p25_ns": 5872885312,
+                "p75": 31.155703439,
+                "p75_ns": 31155703439,
+                "per_seed_ns": [5872885312, 32192609948, 31155703439, 996004484, 9111296137],
+                "per_seed_recovery_completed": [true, true, true, true, true],
+                "per_seed_recovery_scope": ["full", "full", "full", "full", "full"],
+                "recovery_completed": true,
+                "recovery_scope": "full",
+                "unmeasurable": false,
+                "worst": 32.192609948,
+                "worst_ns": 32192609948
+              },
+              "time_below_k2_s": {
+                "median": 0.0,
+                "median_ns": 0,
+                "p25": 0.0,
+                "p25_ns": 0,
+                "p75": 0.0,
+                "p75_ns": 0,
+                "per_seed_ns": [0, 4633752865, 0, 0, 0],
+                "per_seed_recovery_scope": ["full", "full", "full", "full", "full"],
+                "recovery_scope": "full",
+                "unmeasurable": false,
+                "worst": 4.633752865,
+                "worst_ns": 4633752865
+              }
+            },
+            "recovery_completed": true,
+            "recovery_scope": "full",
+            "status": "active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "diagnostics": {
+              "committed_edits_per_seed": [2, 2, 2, 2, 2],
+              "converged_edits_per_seed": [2, 2, 2, 2, 2],
+              "per_seed_edits": [
+                [
+                  {
+                    "bytes_sent_per_edit": 18484,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 0,
+                    "k_target": 3,
+                    "new_object_bytes": 1623,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 12486,
+                    "observed_payload_tx_bytes": 5998,
+                    "observed_tx_bytes": 18484,
+                    "propagation_duration_ns": 1218995962,
+                    "scheduled_at_ns": 195000000000
+                  },
+                  {
+                    "bytes_sent_per_edit": 20613,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 1,
+                    "k_target": 3,
+                    "new_object_bytes": 1687,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 14487,
+                    "observed_payload_tx_bytes": 6126,
+                    "observed_tx_bytes": 20613,
+                    "propagation_duration_ns": 1113159305,
+                    "scheduled_at_ns": 280000000000
+                  }
+                ],
+                [
+                  {
+                    "bytes_sent_per_edit": 19086,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 0,
+                    "k_target": 3,
+                    "new_object_bytes": 1623,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 13760,
+                    "observed_payload_tx_bytes": 5326,
+                    "observed_tx_bytes": 19086,
+                    "propagation_duration_ns": 1115731325,
+                    "scheduled_at_ns": 195000000000
+                  },
+                  {
+                    "bytes_sent_per_edit": 22247,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 1,
+                    "k_target": 3,
+                    "new_object_bytes": 1687,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 16121,
+                    "observed_payload_tx_bytes": 6126,
+                    "observed_tx_bytes": 22247,
+                    "propagation_duration_ns": 1228950719,
+                    "scheduled_at_ns": 280000000000
+                  }
+                ],
+                [
+                  {
+                    "bytes_sent_per_edit": 18377,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 0,
+                    "k_target": 3,
+                    "new_object_bytes": 1623,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 12603,
+                    "observed_payload_tx_bytes": 5774,
+                    "observed_tx_bytes": 18377,
+                    "propagation_duration_ns": 1253469335,
+                    "scheduled_at_ns": 195000000000
+                  },
+                  {
+                    "bytes_sent_per_edit": 26376,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 1,
+                    "k_target": 3,
+                    "new_object_bytes": 1687,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 17484,
+                    "observed_payload_tx_bytes": 8892,
+                    "observed_tx_bytes": 26376,
+                    "propagation_duration_ns": 1325695846,
+                    "scheduled_at_ns": 280000000000
+                  }
+                ],
+                [
+                  {
+                    "bytes_sent_per_edit": 16237,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 0,
+                    "k_target": 3,
+                    "new_object_bytes": 1623,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 11583,
+                    "observed_payload_tx_bytes": 4654,
+                    "observed_tx_bytes": 16237,
+                    "propagation_duration_ns": 1025619677,
+                    "scheduled_at_ns": 195000000000
+                  },
+                  {
+                    "bytes_sent_per_edit": 24335,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 1,
+                    "k_target": 3,
+                    "new_object_bytes": 1687,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 17761,
+                    "observed_payload_tx_bytes": 6574,
+                    "observed_tx_bytes": 24335,
+                    "propagation_duration_ns": 1281914848,
+                    "scheduled_at_ns": 280000000000
+                  }
+                ],
+                [
+                  {
+                    "bytes_sent_per_edit": 17204,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 0,
+                    "k_target": 3,
+                    "new_object_bytes": 1623,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 11878,
+                    "observed_payload_tx_bytes": 5326,
+                    "observed_tx_bytes": 17204,
+                    "propagation_duration_ns": 1138724848,
+                    "scheduled_at_ns": 195000000000
+                  },
+                  {
+                    "bytes_sent_per_edit": 21184,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 1,
+                    "k_target": 3,
+                    "new_object_bytes": 1687,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 14834,
+                    "observed_payload_tx_bytes": 6350,
+                    "observed_tx_bytes": 21184,
+                    "propagation_duration_ns": 1296669508,
+                    "scheduled_at_ns": 280000000000
+                  }
+                ]
+              ],
+              "scheduled_edits_per_seed": [2, 2, 2, 2, 2]
+            },
+            "edit_converged": true,
+            "metrics": {
+              "bytes_sent_per_edit_p50": {
+                "median": 18377,
+                "p25": 17204,
+                "p75": 18484,
+                "per_seed_bytes": [18484, 19086, 18377, 16237, 17204],
+                "unit": "bytes",
+                "unmeasurable": false,
+                "worst": 19086
+              },
+              "bytes_sent_per_edit_p95": {
+                "median": 22247,
+                "p25": 21184,
+                "p75": 24335,
+                "per_seed_bytes": [20613, 22247, 26376, 24335, 21184],
+                "unit": "bytes",
+                "unmeasurable": false,
+                "worst": 26376
+              },
+              "edit_propagation_time_p50_s": {
+                "edit_converged": true,
+                "median": 1.115731325,
+                "median_ns": 1115731325,
+                "p25": 1.113159305,
+                "p25_ns": 1113159305,
+                "p75": 1.138724848,
+                "p75_ns": 1138724848,
+                "per_seed_edit_converged": [true, true, true, true, true],
+                "per_seed_ns": [1113159305, 1115731325, 1253469335, 1025619677, 1138724848],
+                "unit": "s",
+                "unmeasurable": false,
+                "worst": 1.253469335,
+                "worst_ns": 1253469335
+              },
+              "edit_propagation_time_p95_s": {
+                "edit_converged": true,
+                "median": 1.281914848,
+                "median_ns": 1281914848,
+                "p25": 1.228950719,
+                "p25_ns": 1228950719,
+                "p75": 1.296669508,
+                "p75_ns": 1296669508,
+                "per_seed_edit_converged": [true, true, true, true, true],
+                "per_seed_ns": [1218995962, 1228950719, 1325695846, 1281914848, 1296669508],
+                "unit": "s",
+                "unmeasurable": false,
+                "worst": 1.325695846,
+                "worst_ns": 1325695846
+              },
+              "shards_changed_per_edit_p50": {
+                "median": 4,
+                "p25": 4,
+                "p75": 4,
+                "per_seed_counts": [4, 4, 4, 4, 4],
+                "unit": "objects_pre_sharding",
+                "unmeasurable": false,
+                "worst": 4
+              },
+              "shards_changed_per_edit_p95": {
+                "median": 4,
+                "p25": 4,
+                "p75": 4,
+                "per_seed_counts": [4, 4, 4, 4, 4],
+                "unit": "objects_pre_sharding",
+                "unmeasurable": false,
+                "worst": 4
+              }
+            },
+            "per_seed_edit_converged": [true, true, true, true, true],
+            "status": "active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "diagnostics": {
+              "control_traffic_fraction": {
+                "median": 0.4752448007905493,
+                "p25": 0.4303559077473855,
+                "p75": 0.4975104075168026,
+                "per_seed_bytes": [
+                  [169286, 356208],
+                  [146831, 355942],
+                  [208035, 391349],
+                  [199936, 401873],
+                  [166129, 386027]
+                ],
+                "unmeasurable": false,
+                "worst": 0.5315843403202768
+              },
+              "durable_storage_samples_per_seed": [34, 39, 31, 40, 42],
+              "index_entries_per_host": {
+                "median": 20.928571428571427,
+                "p25": 20.714285714285715,
+                "p75": 20.928571428571427,
+                "per_seed_counts": [
+                  [293, 14],
+                  [287, 14],
+                  [296, 14],
+                  [293, 14],
+                  [290, 14]
+                ],
+                "per_seed_max": [22, 22, 22, 22, 22],
+                "per_seed_p50": [22, 19, 22, 22, 22],
+                "unmeasurable": false,
+                "worst": 21.142857142857142
+              },
+              "mean_durable_gb_per_seed": [0.00008200025027082746, 0.0000696967077963671, 0.00008113322365205399, 0.00007144679501460414, 0.00007690068825693023],
+              "repair_window_traffic": {
+                "egress": {
+                  "median": 5.305350135828554,
+                  "p25": 4.765808934500453,
+                  "p75": 5.575224494415937,
+                  "per_seed_byte_ns": [
+                    [20210080000000000, 4240640000000000],
+                    [20055200000000000, 4240640000000000],
+                    [27913160000000000, 4240640000000000],
+                    [23642520000000000, 4240640000000000],
+                    [22498080000000000, 4240640000000000]
+                  ],
+                  "per_seed_bytes": [45932, 45580, 63439, 53733, 51132],
+                  "unmeasurable": false,
+                  "worst": 6.582298898279505
+                },
+                "ingress": {
+                  "median": 5.2974645336552975,
+                  "p25": 4.765808934500453,
+                  "p75": 5.574705704799276,
+                  "per_seed_byte_ns": [
+                    [20210080000000000, 4240640000000000],
+                    [19971600000000000, 4240640000000000],
+                    [27619240000000000, 4240640000000000],
+                    [23640320000000000, 4240640000000000],
+                    [22464640000000000, 4240640000000000]
+                  ],
+                  "per_seed_bytes": [45932, 45390, 62771, 53728, 51056],
+                  "unmeasurable": false,
+                  "worst": 6.51298860549351
+                },
+                "median": 10.602814669483852,
+                "p25": 9.531617869000906,
+                "p75": 11.149930199215213,
+                "per_seed_byte_ns": [
+                  [40420160000000000, 4240640000000000],
+                  [40026800000000000, 4240640000000000],
+                  [55532400000000000, 4240640000000000],
+                  [47282840000000000, 4240640000000000],
+                  [44962720000000000, 4240640000000000]
+                ],
+                "per_seed_control_bytes": [61736, 36250, 99806, 75803, 45040],
+                "per_seed_payload_bytes": [30128, 54720, 26404, 31658, 57148],
+                "per_seed_waves": [
+                  [
+                    {
+                      "control_rx_bytes": 30868,
+                      "control_tx_bytes": 30868,
+                      "egress_bytes": 45932,
+                      "ingress_bytes": 45932,
+                      "payload_rx_bytes": 15064,
+                      "payload_tx_bytes": 15064,
+                      "total_wire_bytes": 91864
+                    }
+                  ],
+                  [
+                    {
+                      "control_rx_bytes": 18124,
+                      "control_tx_bytes": 18126,
+                      "egress_bytes": 45580,
+                      "ingress_bytes": 45390,
+                      "payload_rx_bytes": 27266,
+                      "payload_tx_bytes": 27454,
+                      "total_wire_bytes": 90970
+                    }
+                  ],
+                  [
+                    {
+                      "control_rx_bytes": 49757,
+                      "control_tx_bytes": 50049,
+                      "egress_bytes": 63439,
+                      "ingress_bytes": 62771,
+                      "payload_rx_bytes": 13014,
+                      "payload_tx_bytes": 13390,
+                      "total_wire_bytes": 126210
+                    }
+                  ],
+                  [
+                    {
+                      "control_rx_bytes": 37899,
+                      "control_tx_bytes": 37904,
+                      "egress_bytes": 53733,
+                      "ingress_bytes": 53728,
+                      "payload_rx_bytes": 15829,
+                      "payload_tx_bytes": 15829,
+                      "total_wire_bytes": 107461
+                    }
+                  ],
+                  [
+                    {
+                      "control_rx_bytes": 22482,
+                      "control_tx_bytes": 22558,
+                      "egress_bytes": 51132,
+                      "ingress_bytes": 51056,
+                      "payload_rx_bytes": 28574,
+                      "payload_tx_bytes": 28574,
+                      "total_wire_bytes": 102188
+                    }
+                  ]
+                ],
+                "per_seed_wire_bytes": [91864, 90970, 126210, 107461, 102188],
+                "unmeasurable": false,
+                "worst": 13.095287503773015
+              },
+              "state_bytes_per_host": {
+                "median": 236.85714285714286,
+                "p25": 227.42857142857142,
+                "p75": 236.85714285714286,
+                "per_seed_counts": [
+                  [3316, 14],
+                  [3052, 14],
+                  [3448, 14],
+                  [3316, 14],
+                  [3184, 14]
+                ],
+                "per_seed_max": [284, 284, 284, 284, 284],
+                "per_seed_p50": [284, 152, 284, 284, 284],
+                "unmeasurable": false,
+                "worst": 246.28571428571428
+              },
+              "steady_state_daily_rate_applicable": false,
+              "steady_state_traffic": {
+                "egress": {
+                  "median": 13.810802143072744,
+                  "p25": 13.76867642619982,
+                  "p75": 14.744415937217024,
+                  "per_seed_byte_ns": [
+                    [58163600000000000, 4240640000000000],
+                    [58566640000000000, 4240640000000000],
+                    [58388000000000000, 4240640000000000],
+                    [65051360000000000, 4240640000000000],
+                    [62525760000000000, 4240640000000000]
+                  ],
+                  "per_seed_bytes": [132190, 133106, 132700, 147844, 142104],
+                  "unmeasurable": false,
+                  "worst": 15.339986417144582
+                },
+                "ingress": {
+                  "median": 13.741595608210082,
+                  "p25": 13.712024600060369,
+                  "p75": 14.706129263507394,
+                  "per_seed_byte_ns": [
+                    [58147760000000000, 4240640000000000],
+                    [58021040000000000, 4240640000000000],
+                    [58273160000000000, 4240640000000000],
+                    [64489920000000000, 4240640000000000],
+                    [62363400000000000, 4240640000000000]
+                  ],
+                  "per_seed_bytes": [132154, 131866, 132439, 146568, 141735],
+                  "unmeasurable": false,
+                  "worst": 15.207591306972532
+                },
+                "median": 27.5102720344099,
+                "p25": 27.4929444612134,
+                "p75": 29.45054520072442,
+                "per_seed_byte_ns": [
+                  [116311360000000000, 4240640000000000],
+                  [116587680000000000, 4240640000000000],
+                  [116661160000000000, 4240640000000000],
+                  [129541280000000000, 4240640000000000],
+                  [124889160000000000, 4240640000000000]
+                ],
+                "per_seed_control_bytes": [107550, 110581, 108229, 124133, 121089],
+                "per_seed_payload_bytes": [156794, 154391, 156910, 170279, 162750],
+                "per_seed_wire_bytes": [264344, 264972, 265139, 294412, 283839],
+                "unmeasurable": false,
+                "worst": 30.547577724117115
+              },
+              "u_corpus_at_end_bytes_per_seed": [10304, 10304, 10304, 10304, 10304],
+              "u_corpus_at_warm_bytes_per_seed": [8192, 8192, 8192, 8192, 8192],
+              "u_corpus_mean_gb_per_seed": [0.000009637818181818182, 0.000009637818181818182, 0.000009637818181818182, 0.000009637818181818182, 0.000009637818181818182],
+              "window_control_bytes_per_seed": [169286, 146831, 208035, 199936, 166129],
+              "window_days": 0.005092592592592593,
+              "window_duration_ns": 440000000000,
+              "window_egress_bytes_per_seed": [178122, 178686, 196139, 201577, 193236],
+              "window_egress_gb_per_seed": [0.000178122, 0.000178686, 0.000196139, 0.000201577, 0.000193236],
+              "window_ingress_bytes_per_seed": [178086, 177256, 195210, 200296, 192791],
+              "window_ingress_gb_per_seed": [0.000178086, 0.000177256, 0.00019521, 0.000200296, 0.000192791],
+              "window_payload_bytes_per_seed": [186922, 209111, 183314, 201937, 219898]
+            },
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "median": 7.979055716365762,
+                "p25": 7.413171079465794,
+                "p75": 8.418214799394372,
+                "per_seed_byte_ns": [
+                  [36080110119164076, 4240640000000000],
+                  [30666551430401515, 4240640000000000],
+                  [35698618406903750, 4240640000000000],
+                  [31436589806425824, 4240640000000000],
+                  [33836302833049304, 4240640000000000]
+                ],
+                "unmeasurable": false,
+                "worst": 8.508175680832158
+              },
+              "traffic_gb_per_useful_gb": {
+                "egress": {
+                  "median": 20.04976607304558,
+                  "p25": 18.540088288560217,
+                  "p75": 20.350975324479325,
+                  "per_seed_byte_ns": [
+                    [78373680000000000, 4240640000000000],
+                    [78621840000000000, 4240640000000000],
+                    [86301160000000000, 4240640000000000],
+                    [88693880000000000, 4240640000000000],
+                    [85023840000000000, 4240640000000000]
+                  ],
+                  "per_seed_bytes": [178122, 178686, 196139, 201577, 193236],
+                  "unmeasurable": false,
+                  "worst": 20.915210911560518
+                },
+                "ingress": {
+                  "median": 20.003593797162694,
+                  "p25": 18.477833534560823,
+                  "p75": 20.25458421370359,
+                  "per_seed_byte_ns": [
+                    [78357840000000000, 4240640000000000],
+                    [77992640000000000, 4240640000000000],
+                    [85892400000000000, 4240640000000000],
+                    [88130240000000000, 4240640000000000],
+                    [84828040000000000, 4240640000000000]
+                  ],
+                  "per_seed_bytes": [178086, 177256, 195210, 200296, 192791],
+                  "unmeasurable": false,
+                  "worst": 20.782297011771806
+                },
+                "median": 40.05335987020827,
+                "p25": 36.95940235436161,
+                "p75": 40.605559538182916,
+                "per_seed_byte_ns": [
+                  [156731520000000000, 4240640000000000],
+                  [156614480000000000, 4240640000000000],
+                  [172193560000000000, 4240640000000000],
+                  [176824120000000000, 4240640000000000],
+                  [169851880000000000, 4240640000000000]
+                ],
+                "per_seed_wire_bytes": [356208, 355942, 391349, 401873, 386027],
+                "unmeasurable": false,
+                "worst": 41.697507923332324
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "diagnostics": {
+              "corrupt_rejections_per_seed": [0, 0, 0, 0, 0],
+              "excluded_tail_attempts_per_seed": [0, 0, 0, 0, 0],
+              "excluded_warmup_attempts_per_seed": [0, 0, 0, 0, 0],
+              "local_hit_rate": {
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "per_seed_counts": [
+                  [0, 35],
+                  [0, 35],
+                  [0, 35],
+                  [0, 35],
+                  [0, 35]
+                ],
+                "unmeasurable": false,
+                "worst": 0.0
+              },
+              "total_honest_rx_bytes_per_seed": [294369, 289090, 310234, 311337, 305055],
+              "total_honest_tx_bytes_per_seed": [294405, 290520, 311199, 312656, 305501],
+              "trace_events_per_seed": [25986, 25098, 29926, 30188, 26719],
+              "ttfp_p99_ms": {
+                "censored": false,
+                "median": 407.280859,
+                "median_ns": 407280859,
+                "p25": 374.883601,
+                "p25_ns": 374883601,
+                "p75": 414.296601,
+                "p75_ns": 414296601,
+                "per_seed_censored": [false, false, false, false, false],
+                "per_seed_ns": [414296601, 374883601, 370895868, 427977306, 407280859],
+                "unmeasurable": false,
+                "worst": 427.977306,
+                "worst_ns": 427977306
+              }
+            },
+            "metrics": {
+              "read_bandwidth_amplification": {
+                "median": 1.7637555803571427,
+                "p25": 1.7617466517857143,
+                "p75": 1.7667689732142857,
+                "per_seed_bytes": [
+                  [63141, 35840],
+                  [63213, 35840],
+                  [62817, 35840],
+                  [63321, 35840],
+                  [63537, 35840]
+                ],
+                "unmeasurable": false,
+                "worst": 1.7727957589285714
+              },
+              "read_success_rate": {
+                "median": 1.0,
+                "p25": 1.0,
+                "p75": 1.0,
+                "per_seed_counts": [
+                  [35, 35],
+                  [35, 35],
+                  [35, 35],
+                  [35, 35],
+                  [35, 35]
+                ],
+                "unmeasurable": false,
+                "worst": 1.0
+              },
+              "ttfp_p50_ms": {
+                "censored": false,
+                "median": 127.000721,
+                "median_ns": 127000721,
+                "p25": 108.772374,
+                "p25_ns": 108772374,
+                "p75": 143.639547,
+                "p75_ns": 143639547,
+                "per_seed_censored": [false, false, false, false, false],
+                "per_seed_ns": [127000721, 143639547, 108772374, 107542601, 153073001],
+                "unmeasurable": false,
+                "worst": 153.073001,
+                "worst_ns": 153073001
+              },
+              "ttfp_p95_ms": {
+                "censored": false,
+                "median": 317.430106,
+                "median_ns": 317430106,
+                "p25": 308.309601,
+                "p25_ns": 308309601,
+                "p75": 334.886306,
+                "p75_ns": 334886306,
+                "per_seed_censored": [false, false, false, false, false],
+                "per_seed_ns": [308309601, 371055401, 299474306, 317430106, 334886306],
+                "unmeasurable": false,
+                "worst": 371.055401,
+                "worst_ns": 371055401
+              }
+            },
+            "status": "active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "safety_invariants": {
+          "all_passed": true,
+          "corrupt_accepted_count": {
+            "max": 0,
+            "per_seed": [0, 0, 0, 0, 0],
+            "total": 0
+          },
+          "duplicate_seed_trace_check": {
+            "all_passed": true,
+            "per_seed": {
+              "1000": true,
+              "1001": true,
+              "1002": true,
+              "1003": true,
+              "1004": true
+            }
+          },
+          "max_honest_durable_bytes_per_seed": [13203, 13203, 13203, 13203, 13203],
+          "pinned_eviction_count": {
+            "max": 0,
+            "per_seed": [0, 0, 0, 0, 0],
+            "total": 0
+          },
+          "storage_budget_violations": {
+            "max": 0,
+            "per_seed": [0, 0, 0, 0, 0],
+            "total": 0
+          }
+        },
+        "trace_fingerprints": {
+          "1000": "5b023eb5a702aad421db0ca06335d44811bd0426914f0a2d6e0eb4ac34a3fa73",
+          "1001": "57ec2b986781a61ffb9b78b74cdbedcff60a657f7a3d1bfa3adaa17456d89382",
+          "1002": "73f332504c9e90d2103fb55433607bb00c3f5e92c10fb16d1fdd4492c7f27312",
+          "1003": "13b5c0b3895585a1af8180a46f064c847152b3910d02ceddde6e7c5ec6a83808",
+          "1004": "493440acb0e79c7af6d9316074c5ba73b2dcdf316c9d47661f03d5d41a88b7fe"
+        }
+      },
+      "tor": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "diagnostics": {
+              "configured_k_target_per_seed": [3, 3, 3, 3, 3],
+              "departed_host_count_per_seed": [6, 6, 6, 6, 6],
+              "departed_original_publisher_per_seed": [true, true, true, true, true],
+              "departure_waves_per_seed": [1, 1, 1, 1, 1],
+              "effective_k_target_per_seed": [3, 3, 3, 3, 3],
+              "permanently_lost_objects_per_seed": [0, 0, 0, 0, 0],
+              "pre_depart_bytes_per_seed": [24640, 24640, 24640, 24640, 24640],
+              "recoverable_objects_per_seed": [23, 23, 23, 23, 23],
+              "unrestored_object_fraction": {
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "per_seed_counts": [
+                  [0, 23],
+                  [0, 23],
+                  [0, 23],
+                  [0, 23],
+                  [0, 23]
+                ],
+                "unmeasurable": false,
+                "worst": 0.0
+              },
+              "unrestored_objects_per_seed": [0, 0, 0, 0, 0],
+              "verifiable_surviving_bytes_per_seed": [24640, 24640, 24640, 24640, 24640]
+            },
+            "metrics": {
+              "data_loss_fraction": {
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "per_seed_bytes": [
+                  [0, 24640],
+                  [0, 24640],
+                  [0, 24640],
+                  [0, 24640],
+                  [0, 24640]
+                ],
+                "unmeasurable": false,
+                "worst": 0.0
+              },
+              "recovery_time_s": {
+                "median": 62.360749788,
+                "median_ns": 62360749788,
+                "p25": 54.544576571,
+                "p25_ns": 54544576571,
+                "p75": 64.581521918,
+                "p75_ns": 64581521918,
+                "per_seed_ns": [54544576571, 69666825293, 64581521918, 0, 62360749788],
+                "per_seed_recovery_completed": [true, true, true, true, true],
+                "per_seed_recovery_scope": ["full", "full", "full", "full", "full"],
+                "recovery_completed": true,
+                "recovery_scope": "full",
+                "unmeasurable": false,
+                "worst": 69.666825293,
+                "worst_ns": 69666825293
+              },
+              "time_below_k2_s": {
+                "median": 0.0,
+                "median_ns": 0,
+                "p25": 0.0,
+                "p25_ns": 0,
+                "p75": 0.0,
+                "p75_ns": 0,
+                "per_seed_ns": [0, 67082288540, 0, 0, 0],
+                "per_seed_recovery_scope": ["full", "full", "full", "full", "full"],
+                "recovery_scope": "full",
+                "unmeasurable": false,
+                "worst": 67.08228854,
+                "worst_ns": 67082288540
+              }
+            },
+            "recovery_completed": true,
+            "recovery_scope": "full",
+            "status": "active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "diagnostics": {
+              "committed_edits_per_seed": [2, 2, 2, 2, 2],
+              "converged_edits_per_seed": [2, 2, 2, 2, 2],
+              "per_seed_edits": [
+                [
+                  {
+                    "bytes_sent_per_edit": 41693,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 0,
+                    "k_target": 3,
+                    "new_object_bytes": 1623,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 33032,
+                    "observed_payload_tx_bytes": 8661,
+                    "observed_tx_bytes": 41693,
+                    "propagation_duration_ns": 24662727350,
+                    "scheduled_at_ns": 195000000000
+                  },
+                  {
+                    "bytes_sent_per_edit": 54696,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 1,
+                    "k_target": 3,
+                    "new_object_bytes": 1687,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 45434,
+                    "observed_payload_tx_bytes": 9262,
+                    "observed_tx_bytes": 54696,
+                    "propagation_duration_ns": 39214611219,
+                    "scheduled_at_ns": 280000000000
+                  }
+                ],
+                [
+                  {
+                    "bytes_sent_per_edit": 37287,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 0,
+                    "k_target": 3,
+                    "new_object_bytes": 1623,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 31065,
+                    "observed_payload_tx_bytes": 6222,
+                    "observed_tx_bytes": 37287,
+                    "propagation_duration_ns": 25613842724,
+                    "scheduled_at_ns": 195000000000
+                  },
+                  {
+                    "bytes_sent_per_edit": 58405,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 1,
+                    "k_target": 3,
+                    "new_object_bytes": 1687,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 49295,
+                    "observed_payload_tx_bytes": 9110,
+                    "observed_tx_bytes": 58405,
+                    "propagation_duration_ns": 41886112043,
+                    "scheduled_at_ns": 280000000000
+                  }
+                ],
+                [
+                  {
+                    "bytes_sent_per_edit": 38555,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 0,
+                    "k_target": 3,
+                    "new_object_bytes": 1623,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 31885,
+                    "observed_payload_tx_bytes": 6670,
+                    "observed_tx_bytes": 38555,
+                    "propagation_duration_ns": 25281542442,
+                    "scheduled_at_ns": 195000000000
+                  },
+                  {
+                    "bytes_sent_per_edit": 54176,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 1,
+                    "k_target": 3,
+                    "new_object_bytes": 1687,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 45138,
+                    "observed_payload_tx_bytes": 9038,
+                    "observed_tx_bytes": 54176,
+                    "propagation_duration_ns": 39449584660,
+                    "scheduled_at_ns": 280000000000
+                  }
+                ],
+                [
+                  {
+                    "bytes_sent_per_edit": 38971,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 0,
+                    "k_target": 3,
+                    "new_object_bytes": 1623,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 31853,
+                    "observed_payload_tx_bytes": 7118,
+                    "observed_tx_bytes": 38971,
+                    "propagation_duration_ns": 25192626477,
+                    "scheduled_at_ns": 195000000000
+                  },
+                  {
+                    "bytes_sent_per_edit": 54015,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 1,
+                    "k_target": 3,
+                    "new_object_bytes": 1687,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 45425,
+                    "observed_payload_tx_bytes": 8590,
+                    "observed_tx_bytes": 54015,
+                    "propagation_duration_ns": 38903920921,
+                    "scheduled_at_ns": 280000000000
+                  }
+                ],
+                [
+                  {
+                    "bytes_sent_per_edit": 40371,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 0,
+                    "k_target": 3,
+                    "new_object_bytes": 1623,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 32805,
+                    "observed_payload_tx_bytes": 7566,
+                    "observed_tx_bytes": 40371,
+                    "propagation_duration_ns": 24170436906,
+                    "scheduled_at_ns": 195000000000
+                  },
+                  {
+                    "bytes_sent_per_edit": 58309,
+                    "committed": true,
+                    "converged": true,
+                    "edit_index": 1,
+                    "k_target": 3,
+                    "new_object_bytes": 1687,
+                    "objects_changed": 4,
+                    "observed_control_tx_bytes": 47888,
+                    "observed_payload_tx_bytes": 10421,
+                    "observed_tx_bytes": 58309,
+                    "propagation_duration_ns": 38945943958,
+                    "scheduled_at_ns": 280000000000
+                  }
+                ]
+              ],
+              "scheduled_edits_per_seed": [2, 2, 2, 2, 2]
+            },
+            "edit_converged": true,
+            "metrics": {
+              "bytes_sent_per_edit_p50": {
+                "median": 38971,
+                "p25": 38555,
+                "p75": 40371,
+                "per_seed_bytes": [41693, 37287, 38555, 38971, 40371],
+                "unit": "bytes",
+                "unmeasurable": false,
+                "worst": 41693
+              },
+              "bytes_sent_per_edit_p95": {
+                "median": 54696,
+                "p25": 54176,
+                "p75": 58309,
+                "per_seed_bytes": [54696, 58405, 54176, 54015, 58309],
+                "unit": "bytes",
+                "unmeasurable": false,
+                "worst": 58405
+              },
+              "edit_propagation_time_p50_s": {
+                "edit_converged": true,
+                "median": 25.192626477,
+                "median_ns": 25192626477,
+                "p25": 24.66272735,
+                "p25_ns": 24662727350,
+                "p75": 25.281542442,
+                "p75_ns": 25281542442,
+                "per_seed_edit_converged": [true, true, true, true, true],
+                "per_seed_ns": [24662727350, 25613842724, 25281542442, 25192626477, 24170436906],
+                "unit": "s",
+                "unmeasurable": false,
+                "worst": 25.613842724,
+                "worst_ns": 25613842724
+              },
+              "edit_propagation_time_p95_s": {
+                "edit_converged": true,
+                "median": 39.214611219,
+                "median_ns": 39214611219,
+                "p25": 38.945943958,
+                "p25_ns": 38945943958,
+                "p75": 39.44958466,
+                "p75_ns": 39449584660,
+                "per_seed_edit_converged": [true, true, true, true, true],
+                "per_seed_ns": [39214611219, 41886112043, 39449584660, 38903920921, 38945943958],
+                "unit": "s",
+                "unmeasurable": false,
+                "worst": 41.886112043,
+                "worst_ns": 41886112043
+              },
+              "shards_changed_per_edit_p50": {
+                "median": 4,
+                "p25": 4,
+                "p75": 4,
+                "per_seed_counts": [4, 4, 4, 4, 4],
+                "unit": "objects_pre_sharding",
+                "unmeasurable": false,
+                "worst": 4
+              },
+              "shards_changed_per_edit_p95": {
+                "median": 4,
+                "p25": 4,
+                "p75": 4,
+                "per_seed_counts": [4, 4, 4, 4, 4],
+                "unit": "objects_pre_sharding",
+                "unmeasurable": false,
+                "worst": 4
+              }
+            },
+            "per_seed_edit_converged": [true, true, true, true, true],
+            "status": "active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "diagnostics": {
+              "control_traffic_fraction": {
+                "median": 0.5861267214086487,
+                "p25": 0.5807947587441555,
+                "p75": 0.5992219512780825,
+                "per_seed_bytes": [
+                  [255114, 435254],
+                  [257033, 445047],
+                  [277139, 455280],
+                  [243964, 420052],
+                  [274485, 458069]
+                ],
+                "unmeasurable": false,
+                "worst": 0.6087221050781937
+              },
+              "durable_storage_samples_per_seed": [41, 45, 42, 38, 47],
+              "index_entries_per_host": {
+                "median": 20.928571428571427,
+                "p25": 20.714285714285715,
+                "p75": 20.928571428571427,
+                "per_seed_counts": [
+                  [293, 14],
+                  [287, 14],
+                  [296, 14],
+                  [293, 14],
+                  [290, 14]
+                ],
+                "per_seed_max": [22, 22, 22, 22, 22],
+                "per_seed_p50": [22, 19, 22, 22, 22],
+                "unmeasurable": false,
+                "worst": 21.142857142857142
+              },
+              "mean_durable_gb_per_seed": [0.00011054089334384669, 0.00010308931287895078, 0.00011347157948576071, 0.00011185847932607155, 0.00010779897707870031],
+              "repair_window_traffic": {
+                "egress": {
+                  "median": 3.0690556142469063,
+                  "p25": 2.7210515393902805,
+                  "p75": 3.334468382130999,
+                  "per_seed_byte_ns": [
+                    [11539000000000000, 4240640000000000],
+                    [13014760000000000, 4240640000000000],
+                    [15050200000000000, 4240640000000000],
+                    [10380040000000000, 4240640000000000],
+                    [14140280000000000, 4240640000000000]
+                  ],
+                  "per_seed_bytes": [26225, 29579, 34205, 23591, 32137],
+                  "unmeasurable": false,
+                  "worst": 3.5490397675822516
+                },
+                "ingress": {
+                  "median": 3.0495491246604285,
+                  "p25": 2.698328554180501,
+                  "p75": 3.3112266073045578,
+                  "per_seed_byte_ns": [
+                    [11442640000000000, 4240640000000000],
+                    [12932040000000000, 4240640000000000],
+                    [14983320000000000, 4240640000000000],
+                    [10281040000000000, 4240640000000000],
+                    [14041720000000000, 4240640000000000]
+                  ],
+                  "per_seed_bytes": [26006, 29391, 34053, 23366, 31913],
+                  "unmeasurable": false,
+                  "worst": 3.533268563235738
+                },
+                "median": 6.118604738907335,
+                "p25": 5.419380093570782,
+                "p75": 6.645694989435557,
+                "per_seed_byte_ns": [
+                  [22981640000000000, 4240640000000000],
+                  [25946800000000000, 4240640000000000],
+                  [30033520000000000, 4240640000000000],
+                  [20661080000000000, 4240640000000000],
+                  [28182000000000000, 4240640000000000]
+                ],
+                "per_seed_control_bytes": [47595, 46100, 65172, 46957, 58276],
+                "per_seed_payload_bytes": [4636, 12870, 3086, 0, 5774],
+                "per_seed_waves": [
+                  [
+                    {
+                      "control_rx_bytes": 23688,
+                      "control_tx_bytes": 23907,
+                      "egress_bytes": 26225,
+                      "ingress_bytes": 26006,
+                      "payload_rx_bytes": 2318,
+                      "payload_tx_bytes": 2318,
+                      "total_wire_bytes": 52231
+                    }
+                  ],
+                  [
+                    {
+                      "control_rx_bytes": 22956,
+                      "control_tx_bytes": 23144,
+                      "egress_bytes": 29579,
+                      "ingress_bytes": 29391,
+                      "payload_rx_bytes": 6435,
+                      "payload_tx_bytes": 6435,
+                      "total_wire_bytes": 58970
+                    }
+                  ],
+                  [
+                    {
+                      "control_rx_bytes": 32510,
+                      "control_tx_bytes": 32662,
+                      "egress_bytes": 34205,
+                      "ingress_bytes": 34053,
+                      "payload_rx_bytes": 1543,
+                      "payload_tx_bytes": 1543,
+                      "total_wire_bytes": 68258
+                    }
+                  ],
+                  [
+                    {
+                      "control_rx_bytes": 23366,
+                      "control_tx_bytes": 23591,
+                      "egress_bytes": 23591,
+                      "ingress_bytes": 23366,
+                      "payload_rx_bytes": 0,
+                      "payload_tx_bytes": 0,
+                      "total_wire_bytes": 46957
+                    }
+                  ],
+                  [
+                    {
+                      "control_rx_bytes": 29026,
+                      "control_tx_bytes": 29250,
+                      "egress_bytes": 32137,
+                      "ingress_bytes": 31913,
+                      "payload_rx_bytes": 2887,
+                      "payload_tx_bytes": 2887,
+                      "total_wire_bytes": 64050
+                    }
+                  ]
+                ],
+                "per_seed_wire_bytes": [52231, 58970, 68258, 46957, 64050],
+                "unmeasurable": false,
+                "worst": 7.08230833081799
+              },
+              "state_bytes_per_host": {
+                "median": 236.85714285714286,
+                "p25": 227.42857142857142,
+                "p75": 236.85714285714286,
+                "per_seed_counts": [
+                  [3316, 14],
+                  [3052, 14],
+                  [3448, 14],
+                  [3316, 14],
+                  [3184, 14]
+                ],
+                "per_seed_max": [284, 284, 284, 284, 284],
+                "per_seed_p50": [284, 152, 284, 284, 284],
+                "unmeasurable": false,
+                "worst": 246.28571428571428
+              },
+              "steady_state_daily_rate_applicable": false,
+              "steady_state_traffic": {
+                "egress": {
+                  "median": 20.038871491095684,
+                  "p25": 19.900354663447025,
+                  "p75": 20.171059085421067,
+                  "per_seed_byte_ns": [
+                    [84390240000000000, 4240640000000000],
+                    [84977640000000000, 4240640000000000],
+                    [85538200000000000, 4240640000000000],
+                    [82199040000000000, 4240640000000000],
+                    [86802760000000000, 4240640000000000]
+                  ],
+                  "per_seed_bytes": [191796, 193131, 194405, 186816, 197279],
+                  "unmeasurable": false,
+                  "worst": 20.469259357078176
+                },
+                "ingress": {
+                  "median": 19.985539918502866,
+                  "p25": 19.841316405070934,
+                  "p75": 20.019676275279203,
+                  "per_seed_byte_ns": [
+                    [84139880000000000, 4240640000000000],
+                    [84896240000000000, 4240640000000000],
+                    [84751480000000000, 4240640000000000],
+                    [81962760000000000, 4240640000000000],
+                    [86565600000000000, 4240640000000000]
+                  ],
+                  "per_seed_bytes": [191227, 192946, 192617, 186279, 196740],
+                  "unmeasurable": false,
+                  "worst": 20.413333836402053
+                },
+                "median": 40.058547766374886,
+                "p25": 39.74167106851796,
+                "p75": 40.15659900392394,
+                "per_seed_byte_ns": [
+                  [168530120000000000, 4240640000000000],
+                  [169873880000000000, 4240640000000000],
+                  [170289680000000000, 4240640000000000],
+                  [164161800000000000, 4240640000000000],
+                  [173368360000000000, 4240640000000000]
+                ],
+                "per_seed_control_bytes": [207519, 210933, 211967, 197007, 216209],
+                "per_seed_payload_bytes": [175504, 175144, 175055, 176088, 177810],
+                "per_seed_wire_bytes": [383023, 386077, 387022, 373095, 394019],
+                "unmeasurable": false,
+                "worst": 40.88259319348023
+              },
+              "u_corpus_at_end_bytes_per_seed": [10304, 10304, 10304, 10304, 10304],
+              "u_corpus_at_warm_bytes_per_seed": [8192, 8192, 8192, 8192, 8192],
+              "u_corpus_mean_gb_per_seed": [0.000009637818181818182, 0.000009637818181818182, 0.000009637818181818182, 0.000009637818181818182, 0.000009637818181818182],
+              "window_control_bytes_per_seed": [255114, 257033, 277139, 243964, 274485],
+              "window_days": 0.005092592592592593,
+              "window_duration_ns": 440000000000,
+              "window_egress_bytes_per_seed": [218021, 222710, 228610, 210407, 229416],
+              "window_egress_gb_per_seed": [0.000218021, 0.00022271, 0.00022861, 0.000210407, 0.000229416],
+              "window_ingress_bytes_per_seed": [217233, 222337, 226670, 209645, 228653],
+              "window_ingress_gb_per_seed": [0.000217233, 0.000222337, 0.00022667, 0.000209645, 0.000228653],
+              "window_payload_bytes_per_seed": [180140, 188014, 178141, 176088, 183584]
+            },
+            "metrics": {
+              "storage_gb_per_useful_gb": {
+                "median": 11.469493536657803,
+                "p25": 11.184997999035083,
+                "p75": 11.606203521985238,
+                "per_seed_byte_ns": [
+                  [48637993071292544, 4240640000000000],
+                  [45359297666738347, 4240640000000000],
+                  [49927494973734715, 4240640000000000],
+                  [49217730903471480, 4240640000000000],
+                  [47431549914628134, 4240640000000000]
+                ],
+                "unmeasurable": false,
+                "worst": 11.773575444681631
+              },
+              "traffic_gb_per_useful_gb": {
+                "egress": {
+                  "median": 23.10792710534259,
+                  "p25": 22.621406202837306,
+                  "p75": 23.72009885300332,
+                  "per_seed_byte_ns": [
+                    [95929240000000000, 4240640000000000],
+                    [97992400000000000, 4240640000000000],
+                    [100588400000000000, 4240640000000000],
+                    [92579080000000000, 4240640000000000],
+                    [100943040000000000, 4240640000000000]
+                  ],
+                  "per_seed_bytes": [218021, 222710, 228610, 210407, 229416],
+                  "unmeasurable": false,
+                  "worst": 23.803727739209176
+                },
+                "ingress": {
+                  "median": 23.069225399939633,
+                  "p25": 22.539644959251433,
+                  "p75": 23.518808481738606,
+                  "per_seed_byte_ns": [
+                    [95582520000000000, 4240640000000000],
+                    [97828280000000000, 4240640000000000],
+                    [99734800000000000, 4240640000000000],
+                    [92243800000000000, 4240640000000000],
+                    [100607320000000000, 4240640000000000]
+                  ],
+                  "per_seed_bytes": [217233, 222337, 226670, 209645, 228653],
+                  "unmeasurable": false,
+                  "worst": 23.72456044370661
+                },
+                "median": 46.17715250528222,
+                "p25": 45.16105116208874,
+                "p75": 47.238907334741924,
+                "per_seed_byte_ns": [
+                  [191511760000000000, 4240640000000000],
+                  [195820680000000000, 4240640000000000],
+                  [200323200000000000, 4240640000000000],
+                  [184822880000000000, 4240640000000000],
+                  [201550360000000000, 4240640000000000]
+                ],
+                "per_seed_wire_bytes": [435254, 445047, 455280, 420052, 458069],
+                "unmeasurable": false,
+                "worst": 47.52828818291579
+              }
+            },
+            "status": "active"
+          },
+          "opening_speed": {
+            "diagnostics": {
+              "corrupt_rejections_per_seed": [0, 0, 0, 0, 0],
+              "excluded_tail_attempts_per_seed": [0, 0, 0, 0, 0],
+              "excluded_warmup_attempts_per_seed": [0, 0, 0, 0, 0],
+              "local_hit_rate": {
+                "median": 0.0,
+                "p25": 0.0,
+                "p75": 0.0,
+                "per_seed_counts": [
+                  [0, 35],
+                  [0, 35],
+                  [0, 35],
+                  [0, 35],
+                  [0, 35]
+                ],
+                "unmeasurable": false,
+                "worst": 0.0
+              },
+              "total_honest_rx_bytes_per_seed": [445847, 451628, 455116, 439207, 459549],
+              "total_honest_tx_bytes_per_seed": [447181, 452725, 457963, 440507, 460889],
+              "trace_events_per_seed": [50845, 51322, 52689, 49424, 53269],
+              "ttfp_p99_ms": {
+                "censored": false,
+                "median": 6154.705034,
+                "median_ns": 6154705034,
+                "p25": 5921.498067,
+                "p25_ns": 5921498067,
+                "p75": 6344.377301,
+                "p75_ns": 6344377301,
+                "per_seed_censored": [false, false, false, false, false],
+                "per_seed_ns": [5921498067, 5090363201, 6344377301, 8077217106, 6154705034],
+                "unmeasurable": false,
+                "worst": 8077.217106,
+                "worst_ns": 8077217106
+              }
+            },
+            "metrics": {
+              "read_bandwidth_amplification": {
+                "median": 1.8481305803571428,
+                "p25": 1.8410993303571428,
+                "p75": 1.8511439732142858,
+                "per_seed_bytes": [
+                  [66237, 35840],
+                  [65265, 35840],
+                  [66381, 35840],
+                  [65985, 35840],
+                  [66345, 35840]
+                ],
+                "unmeasurable": false,
+                "worst": 1.8521484375
+              },
+              "read_success_rate": {
+                "median": 1.0,
+                "p25": 1.0,
+                "p75": 1.0,
+                "per_seed_counts": [
+                  [35, 35],
+                  [35, 35],
+                  [35, 35],
+                  [35, 35],
+                  [35, 35]
+                ],
+                "unmeasurable": false,
+                "worst": 1.0
+              },
+              "ttfp_p50_ms": {
+                "censored": false,
+                "median": 3387.062634,
+                "median_ns": 3387062634,
+                "p25": 3007.691934,
+                "p25_ns": 3007691934,
+                "p75": 3391.015868,
+                "p75_ns": 3391015868,
+                "per_seed_censored": [false, false, false, false, false],
+                "per_seed_ns": [3432120634, 2990460201, 3387062634, 3007691934, 3391015868],
+                "unmeasurable": false,
+                "worst": 3432.120634,
+                "worst_ns": 3432120634
+              },
+              "ttfp_p95_ms": {
+                "censored": false,
+                "median": 5788.228134,
+                "median_ns": 5788228134,
+                "p25": 5657.828934,
+                "p25_ns": 5657828934,
+                "p75": 5892.057201,
+                "p75_ns": 5892057201,
+                "per_seed_censored": [false, false, false, false, false],
+                "per_seed_ns": [5657828934, 4694715667, 5892057201, 5788228134, 6088587301],
+                "unmeasurable": false,
+                "worst": 6088.587301,
+                "worst_ns": 6088587301
+              }
+            },
+            "status": "active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "safety_invariants": {
+          "all_passed": true,
+          "corrupt_accepted_count": {
+            "max": 0,
+            "per_seed": [0, 0, 0, 0, 0],
+            "total": 0
+          },
+          "duplicate_seed_trace_check": {
+            "all_passed": true,
+            "per_seed": {
+              "1000": true,
+              "1001": true,
+              "1002": true,
+              "1003": true,
+              "1004": true
+            }
+          },
+          "max_honest_durable_bytes_per_seed": [13203, 13203, 13203, 13203, 13203],
+          "pinned_eviction_count": {
+            "max": 0,
+            "per_seed": [0, 0, 0, 0, 0],
+            "total": 0
+          },
+          "storage_budget_violations": {
+            "max": 0,
+            "per_seed": [0, 0, 0, 0, 0],
+            "total": 0
+          }
+        },
+        "trace_fingerprints": {
+          "1000": "a09e9c974925f5df7b365d0c5da2f64de0ed1be2bcc7cf63f476f8b1db7b7786",
+          "1001": "dba858b23f65dd4af18fa3290f24d9c77626c45d17dc15c6984e4b2a3e1c3d62",
+          "1002": "1219423b1cbcce02708ef95f18f9f939d8de7061cb00b41158d50d03456f9cc4",
+          "1003": "0758e8d98641582fd37540640680f96ef45640a7a0c04e9b8bb9281154a5c406",
+          "1004": "d6bc614f09413fce15fde006e11fd8e3a1d33cb87e5796d7c43303ccc40e0f55"
+        }
+      }
+    }
+  },
+  "schema_version": 1
+}

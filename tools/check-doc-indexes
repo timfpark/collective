@@ -1,0 +1,212 @@
+#!/usr/bin/env node
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path/posix");
+const { parseArgs } = require("node:util");
+const {
+  decodedRelativeLinkPath,
+  extractMarkdownLinks,
+  findMarkdownFiles,
+  maskIgnoredMarkdown,
+} = require("./check-markdown-links");
+
+const ADR_INDEX = "docs/adrs/README.md";
+const EXPERIMENT_INDEX = "scorecard/records/README.md";
+
+function read(files, file) {
+  if (!files.has(file)) throw new Error(`missing ${file}`);
+  return maskIgnoredMarkdown(fs.readFileSync(files.get(file), "utf8").replaceAll("\r\n", "\n"));
+}
+
+function linkedFile(from, target) {
+  if (target.startsWith("#")) return from;
+  const relative = decodedRelativeLinkPath(target);
+  return relative && path.join(path.dirname(from), relative);
+}
+
+function* tableRows(text, firstColumn) {
+  let inTable = false;
+  for (const [i, line] of text.split("\n").entries()) {
+    if (!line.startsWith("|")) {
+      inTable = false;
+      continue;
+    }
+    const cells = line.split(/(?<!\\)\|/).slice(1).map(cell => cell.trim());
+    if (cells[0] === firstColumn) inTable = true;
+    else if (inTable && !/^:?-/.test(cells[0])) yield { line: i + 1, cells };
+  }
+}
+
+function hasLink(links, from, kind, to) {
+  return links.some(link => link.from === from && link.kind === kind && link.to === to);
+}
+
+function checkPairs(links, forward, backward, errors) {
+  for (const { from, kind, to } of links) {
+    const reverse = kind === forward ? backward : forward;
+    if (!hasLink(links, to, reverse, from)) {
+      errors.push(`${from}: ${kind} points to ${to}; missing ${reverse} link back`);
+    }
+  }
+}
+
+function frontmatterSubsystems(text) {
+  const header = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(text)?.[1];
+  const list = /^subsystems:[ \t]*(\[[^\n]*\]|(?:\n *- +.+)+)/m.exec(header)?.[1];
+  if (!list) return "";
+  const items = list.startsWith("[")
+    ? list.slice(1, -1).split(",")
+    : list.split(/\n *- +/).slice(1);
+  return items.map(item => item.trim().replace(/^(['"])(.*)\1$/, "$2")).join(", ");
+}
+
+function amendments(records, errors) {
+  const links = [];
+  for (const { file, status } of records.values()) {
+    // A single "amends" or "amended ... by" can govern several links.
+    for (const clause of status.split(/;\s*|(?=\bamend(?:s|ed)\s)/)) {
+      const verb = /^(amends|amended(?:\s+\d{4}-\d{2}-\d{2})?\s+by)\b/.exec(clause)?.[1];
+      if (!verb) continue;
+      const kind = verb === "amends" ? "amends" : "amended by";
+      const targets = extractMarkdownLinks(clause).filter(link => link.kind === "inline");
+      if (!targets.length) errors.push(`${file}: Status "${kind}" needs an ADR link`);
+      for (const { label, target } of targets) {
+        const id = /^ADR\s+(\d{4})$/.exec(label)?.[1];
+        const to = records.get(id)?.file;
+        if (!to || to === file || linkedFile(file, target) !== to) {
+          const expected = to && to !== file ? to : "another numbered ADR";
+          errors.push(`${file}: Status "${kind}" must link [${label}] to ${expected}, not ${target}`);
+        } else {
+          links.push({ from: file, kind, to });
+        }
+      }
+    }
+  }
+  checkPairs(links, "amends", "amended by", errors);
+  return links;
+}
+
+function checkAdrs(files, errors) {
+  const records = new Map();
+  for (const file of files.keys()) {
+    const id = /^docs\/adrs\/(\d{4})-[^/]+\.md$/.exec(file)?.[1];
+    if (!id) continue;
+    if (records.has(id)) {
+      errors.push(`${file}: duplicate ADR ${id}, also used by ${records.get(id).file}`);
+      continue;
+    }
+    const text = read(files, file);
+    const subsystems = frontmatterSubsystems(text);
+    if (!subsystems) errors.push(`${file}: missing frontmatter subsystems list`);
+    const summary = text.split(/^## Decision summary[ \t]*$/m)[1]?.split(/^## /m, 1)[0];
+    const status = /^Status:.*(?:\n(?![ \t]*$|#).+)*/m.exec(summary)?.[0];
+    if (!status) errors.push(`${file}: missing Status paragraph in Decision summary`);
+    records.set(id, { file, subsystems, status: status || "" });
+  }
+
+  const links = amendments(records, errors);
+  const indexed = new Set();
+  for (const { line, cells } of tableRows(read(files, ADR_INDEX), "ADR")) {
+    const where = `${ADR_INDEX}:${line}`;
+    const [cell, , subsystems, summary = ""] = cells;
+    const row = extractMarkdownLinks(cell);
+    const id = row[0]?.label;
+    const record = records.get(id);
+    if (row.length !== 1 || !record) {
+      errors.push(`${where}: expected one link to a numbered ADR, found "${cell}"`);
+      continue;
+    }
+    if (indexed.has(id)) errors.push(`${where}: duplicate index row for ${record.file}`);
+    indexed.add(id);
+    if (linkedFile(ADR_INDEX, row[0].target) !== record.file) {
+      errors.push(`${where}: ADR ${id} must link to ${record.file}, not ${row[0].target}`);
+    }
+    if (subsystems?.split(",").map(name => name.trim()).join(", ") !== record.subsystems) {
+      errors.push(`${where}: Subsystems for ${record.file} must match frontmatter: ${record.subsystems}`);
+    }
+    const notes = /(?:\(|; *)(amends|amended by) (\d{4}(?:, *\d{4})*)/g;
+    for (const [, kind, ids] of summary.matchAll(notes)) {
+      for (const other of ids.split(/, */)) {
+        const to = records.get(other)?.file;
+        if (!hasLink(links, record.file, kind, to)) {
+          errors.push(`${where}: "${kind} ${other}" missing from ${record.file} Status`);
+        }
+      }
+    }
+  }
+  for (const [id, { file }] of records) {
+    if (!indexed.has(id)) errors.push(`${ADR_INDEX}: missing index row for ${file}`);
+  }
+}
+
+const RESULT_MARKER = /^\*\*(Follow-up|Earlier result):\*\*/;
+
+function checkExperiments(files, errors) {
+  const reports = new Set([...files.keys()].filter(file => file.startsWith("scorecard/records/")));
+  // Some findings live in the experiment instructions outside scorecard/.
+  for (const { cells } of tableRows(read(files, EXPERIMENT_INDEX), "Question")) {
+    for (const { target } of extractMarkdownLinks(cells[1] ?? "")) {
+      const file = linkedFile(EXPERIMENT_INDEX, target);
+      if (files.has(file)) reports.add(file);
+    }
+  }
+
+  const links = [];
+  for (const file of reports) {
+    const lines = read(files, file).split("\n");
+    let section = "";
+    for (let i = 0; i < lines.length; i++) {
+      const heading = /^#{1,6} +(.+)/.exec(lines[i])?.[1];
+      if (heading) {
+        section = heading.trim().toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, "").replaceAll(" ", "-");
+      }
+      const kind = RESULT_MARKER.exec(lines[i])?.[0];
+      if (!kind) continue;
+      const start = i;
+      while (lines[i + 1]?.trim() && !RESULT_MARKER.test(lines[i + 1]) &&
+             !lines[i + 1].startsWith("#")) {
+        i++;
+      }
+      const paragraph = lines.slice(start, i + 1).join("\n");
+      const target = extractMarkdownLinks(paragraph).find(link => link.kind === "inline")?.target;
+      const to = target && linkedFile(file, target);
+      if (!files.has(to)) {
+        const detail = target ? `, found ${target}` : "";
+        errors.push(`${file}:${start + 1}: ${kind} needs a local report link${detail}`);
+        continue;
+      }
+      // Cross-file links may point at a specific finding. Within a single
+      // report, the two headings themselves distinguish the results.
+      if (file === to) {
+        const fragment = target.split("#")[1];
+        if (!section || !fragment || section === fragment) {
+          errors.push(`${file}:${start + 1}: ${kind} needs a different result section, not ${target}`);
+          continue;
+        }
+        links.push({ from: `${file}#${section}`, kind, to: `${file}#${fragment}` });
+      } else {
+        reports.add(to);
+        links.push({ from: file, kind, to });
+      }
+    }
+  }
+  checkPairs(links, "**Follow-up:**", "**Earlier result:**", errors);
+}
+
+function main() {
+  const { values } = parseArgs({ options: { root: { type: "string", default: "." } } });
+  const files = new Map(findMarkdownFiles(fs.realpathSync(values.root)).map(f => [f.relPath, f.absPath]));
+  const errors = [];
+  checkAdrs(files, errors);
+  checkExperiments(files, errors);
+  for (const error of errors) console.error(`error: ${error}`);
+  if (errors.length) process.exitCode = 1;
+}
+
+try {
+  main();
+} catch (error) {
+  console.error(`error: ${error.message}`);
+  process.exitCode = 1;
+}

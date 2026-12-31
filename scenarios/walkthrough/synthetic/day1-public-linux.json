@@ -1,0 +1,71 @@
+{
+  "ci_scripted_duration_ms": null,
+  "phases": [
+    {
+      "events": [
+        {
+          "action": {"rubric_category": "install", "target": "collective"},
+          "actor": "owner",
+          "id": "owner-install",
+          "observation": "complete"
+        },
+        {
+          "action": {"argv": ["collective", "serve", "./town"], "rubric_category": "cli_command"},
+          "actor": "owner",
+          "id": "serve",
+          "observation": "share_prompt"
+        },
+        {
+          "action": {"answer": "y", "prompt": "share", "rubric_category": "prompt_response"},
+          "actor": "owner",
+          "id": "confirm-share",
+          "observation": {"public_link": {"root": "818120ca67b90775c1027cc5fc15e0d13249920d351ea2d45819a7a56723c71ef2f442"}}
+        },
+        {
+          "action": {"rubric_category": "install", "target": "collective"},
+          "actor": "newcomer",
+          "id": "install",
+          "observation": "complete"
+        },
+        {
+          "action": {"rubric_category": "out_of_band_transfer", "transferred_artifacts": ["public_link"]},
+          "actor": "newcomer",
+          "id": "copy-link",
+          "observation": "complete"
+        },
+        {
+          "action": {"argv": ["collective", "join", "@public_link"], "rubric_category": "cli_command"},
+          "actor": "newcomer",
+          "id": "join",
+          "observation": {
+            "terminal": {
+              "stderr": "Joined town at 818120ca67b90775c1027cc5fc15e0d13249920d351ea2d45819a7a56723c71ef2f442 (root verified).\nTry: open town/page-07.txt\nStandalone reader. To close it: 'leave town'. More: 'help'.\nDRAFT PUBLIC | Network: Direct (loopback only; not anonymous) | Donated: 0 B\nNo listener. Sharing nothing.\nreader> ",
+              "stdout_bytes": []
+            }
+          }
+        },
+        {
+          "action": {"argv": ["open", "town/page-07.txt"], "rubric_category": "open_and_verify"},
+          "actor": "newcomer",
+          "id": "open",
+          "observation": {
+            "terminal": {
+              "stderr": "VERIFIED town/page-07.txt against 818120ca67b90775c1027cc5fc15e0d13249920d351ea2d45819a7a56723c71ef2f442 (5 B)\nDRAFT PUBLIC | Network: Direct (loopback only; not anonymous) | Standalone reader\nreader> ",
+              "stdout_bytes": [49, 56, 57, 48, 10]
+            }
+          }
+        }
+      ],
+      "network": "loopback"
+    }
+  ],
+  "platform": "linux",
+  "preconditions": {
+    "newcomer": "clean_account",
+    "owner": "separate_account",
+    "remote_setup": {"dataset": "town-v1", "target": "owner"}
+  },
+  "schema_version": 1,
+  "source": "synthetic",
+  "walkthrough_manifest_sha256": "1917e24cd7a97777aac24aa846e2d38fcbfb1783c404e3cc3f5b29fdb2a6f6ce"
+}

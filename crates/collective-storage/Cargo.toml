@@ -1,0 +1,19 @@
+[package]
+name = "collective-storage"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Runtime-neutral local storage contract, capacity budgets, link-graph completeness evaluator, and in-memory test double for Collective."
+
+[package.metadata.collective]
+kind = "contract"
+runtime = "deterministic"
+
+[dependencies]
+collective-object = { path = "../collective-object" }
+collective-runtime = { path = "../collective-runtime" }
+
+[lints]
+workspace = true

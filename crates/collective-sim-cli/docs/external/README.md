@@ -1,0 +1,187 @@
+# Using `collective-sim-cli`
+
+Run these commands from the repository root. Use `--help` for the full
+[flag reference](../../src/cli.rs) or `--version` for the binary version.
+
+## Run one scenario
+
+```sh
+cargo run --locked -p collective-sim-cli -- run \
+  --scenario scenarios/smoke/stage1-opening-speed.json \
+  --profile scenarios/profiles/direct.json --seeds 1000..=1004
+```
+
+`run` requires both file paths and an explicit seed list. Both inputs are
+[versioned JSON](../../src/config/mod.rs) (`schema_version: 1`):
+
+- The [scenario](../../../../scenarios/README.md) defines hosts, timing
+  windows, a `collection` or `dag` dataset, and reader or lifecycle events.
+  See [`ScenarioManifest`](../../src/config/scenario.rs).
+- The [link profile](../../../../scenarios/profiles/README.md) supplies
+  network settings for each host group (cohort). See
+  [`LinkProfileConfig`](../../src/config/profile.rs).
+
+## Run a suite
+
+Suites replay every seed on each profile. Use a suite, not `run`, to produce
+a candidate for [`compare`](./reports.md).
+
+The library and synthetic DAG workloads use
+[namespaced draft entities](../../../../spec/formats/draft-entity-v0.md)
+(`0x82`). Compare against the [matching baselines](../../../../scorecard/baselines/README.md).
+
+| Command | Default scenario directory | Profiles | Fallback seeds |
+| --- | --- | --- | --- |
+| `smoke` | `scenarios/smoke` | `direct`, `tor` | `1000..=1004` |
+| `full` | `scenarios/full` | `direct`, `tor`, `dual` | `10000..=10019` |
+| `holdout` | `scenarios/holdout` | `direct`, `tor`, `dual` | `90000..=90019` |
+
+Use `--scenarios-dir` and `--profiles-dir` (default `scenarios/profiles`) to
+change input directories. Repeat `--scenario <name>` to select manifest names,
+not paths. Suites use the selected manifests' common seeds unless overridden.
+Reserve `holdout` for acceptance gates. Its `--extra-seeds` option appends
+unseen CI seeds without changing the manifests.
+
+For `run` and suites, `--seeds` accepts comma-separated unique `u64` values
+and inclusive ranges. `--seed-set-id` labels the set. `--jobs` runs independent
+simulations in parallel (1 to 256 workers, default 1) without changing output.
+Stdout is a human summary; use `--output <path>` for a
+[JSON scorecard](./reports.md). For permanent snapshots and the Markdown
+ledger, see [`record` and `history`](./milestones.md).
+
+To inspect a measure before it has a floor, use the separate
+[`product-evidence` commands](./reports.md#opt-in-product-evidence).
+Choose the synthetic example, [retained access after revocation](./reports.md#retained-access-and-revocation)
+or the installed public CLI walkthrough. None runs a scorecard suite.
+
+## Supplemental runs
+
+These commands produce separate reports, never inputs to `compare`:
+
+- [`library-replay`](#replay-the-library-fixtures) reopens the same book
+  through public and keyed references.
+- [`recipient-experiment`](./recipient-experiment.md) compares post-quantum
+  and hybrid grants for up to 1,000 initial readers. Enable `recipient-trial`.
+  Use `--benchmark` for separate local measurements, not simulation.
+- [`traffic-experiment`](./traffic-experiment.md) separates reads, placement,
+  edits, maintenance, discovery and inventory in the Stage 2 smoke workload.
+  Compare bytes sent with the bandwidth charged to honest hosts.
+- [`storage-experiment`](./storage-experiment.md) shows how much durable
+  storage goes to current content, older editions and overhead on each
+  simulated disk and across the community.
+- [`publication-experiment`](./publication-experiment.md) compares two
+  approved blog releases with and without a separate history of local saves.
+  It checks what readers can see and measures storage, recovery and traffic.
+- [`catch-up-experiment`](./catch-up-experiment.md) reopens a blog after
+  one or 90 days. Compare a fixed citation, following on use and fetching
+  every missed public tree, including when some evidence or files are gone.
+- [`content-encryption-experiment`](./content-encryption-experiment.md)
+  pairs experiment-only CTX and AEGIS-256 with public v1 for synthetic
+  imports, reads and edits. Use `--local` for processor and memory costs
+  instead of simulated traffic. Neither crate has passed the audit gate.
+- [`dpc-experiment`](./dpc-experiment.md) combines compression, CTX and
+  recipient envelopes on the personal web. Enable `dpc-trial` for resumable
+  paired runs through repair and offline recovery. Use `--local --arm <id>`
+  to measure one configuration per process. No private profile qualifies
+  for durable use.
+- [`bootstrap-experiment`](./bootstrap-experiment.md) compares how often
+  readers verify a page after publisher loss. Its separate
+  [acceptance gate](./bootstrap-experiment.md#freeze-and-check-the-candidate)
+  requires a frozen Full result before running Holdout.
+- [`reconnect-experiment`](./reconnect-experiment.md) measures whether a
+  returning laptop verifies the intended service after a move or key change.
+  Add [`--audit`](./reconnect-experiment.md#audit-every-scoped-emission) to
+  check every attempt and test several roles sharing one machine.
+- [`filesystem-read`](./filesystem-read.md) measures listing a directory,
+  opening a file and reading it again from cache.
+- [`filesystem-corpus`](./filesystem-corpus.md) generates public archives,
+  edit histories and expected answers. Use [the history case](./filesystem-corpus.md#testing-history-independence)
+  to check public snapshot identity, [fill](./filesystem-corpus.md#measuring-file-edits)
+  to compare editing and publication costs, [chunks](./filesystem-corpus.md#comparing-content-defined-cuts)
+  to see when an insertion stops changing downstream file parts or
+  [hybrid](./filesystem-corpus.md#incremental-rechunking) to measure how much
+  of a file the publisher actually rescans.
+- [`filesystem-experiment`](./filesystem-experiment.md) measures the same
+  requests from an empty cache, after listing and with all needed objects
+  retained. Use [`--case personal-web`](./filesystem-experiment.md#personal-web)
+  or `personal-web-tiny` for blog edits, photos, music and video on the flat
+  control. Pass [`--case sizes`](./filesystem-sizes.md) here or to
+  `filesystem-corpus` to compare inline cutoffs and chunk targets.
+  Pass [`--case trees`](./filesystem-trees.md) here or to
+  `filesystem-corpus` to compare file indexes over identical data leaves.
+  Use [`--case combined`](./filesystem-experiment.md#combined-public-tree)
+  to check one mixed public tree against the flat control.
+  Use [`--case catalogs`](./filesystem-catalogs.md) here or in
+  `filesystem-corpus` to page only directories above 256 names.
+  Use [`--case manifests`](./filesystem-manifests.md) here or in
+  `filesystem-corpus` to switch between inline bytes, a flat list and
+  an index on the same ordered data leaves.
+  Use [`--case parallel`](./filesystem-parallel.md) in `filesystem-experiment`
+  to overlap independent index requests without changing the layout.
+  Use [`--case batch`](./filesystem-batch.md) to compare those schedules
+  with one bounded request for up to four missing pages.
+  The separate [Full and protected runs](./filesystem-experiment.md#full-and-protected-runs)
+  cover both sweeps, the composition, directories and all five filesystem
+  shard factors.
+  Use [`filesystem-experiment adaptive`](./filesystem-adaptive.md) for
+  FSX-18. Collect resumable observations, then check and render the
+  combined layout and retrieval verdicts without rerunning simulations.
+- [`directory-experiment`](./directory-experiment.md) pairs directory
+  proofs, listing windows and edits on flat and ordered public catalogs.
+  Add `--layout all` to compare a hash-prefix index on the same inputs.
+- [`filesystem-benchmark`](./filesystem-benchmark.md) measures one file or
+  directory layout per process on declared hardware. It uses generated
+  public data and temporary files, not the network or a disk object store.
+  For matched Mac and Raspberry Pi runs, use the
+  [FSX-19 runbook and report template](./filesystem-hardware.md).
+- [`compression-experiment`](./compression-experiment.md) compares leaving
+  content alone with adaptive Zstandard, LZ4 and Brotli on the same personal
+  web. Enable `compression-trial` for this command and its in-memory
+  `filesystem-benchmark` cases.
+- [`filesystem-shard-experiment`](./filesystem-shards.md) varies one file
+  or directory layout choice and measures edit propagation, publisher loss,
+  repair and verified rereads on fixed full-copy placement.
+- [`replica-experiment`](./replica-experiment.md) measures how long the
+  ordinary Stage 2 replication loop keeps too few or extra copies and
+  which copies a contributor can reach.
+- [`calendar-experiment`](./calendar-experiment.md) replays 90 synthetic
+  days of sleep, returns, outages and disk loss. Resume a long run at
+  the first unfinished scenario, profile and seed.
+- [`shard-experiment`](./shard-experiments.md) pairs partition, index and
+  routing trials.
+- [`transfer-experiment`](./transfer-experiment.md) compares individual
+  object requests and one active shard stream as providers leave.
+  Add `--pipeline` to compare two concurrent providers on the same inputs.
+- [`recovery-experiment`](./recovery-experiments.md) compares full-copy
+  and hybrid storage on fixed cuts.
+
+## Replay the library fixtures
+
+```sh
+cargo run --locked -q -p collective-sim-cli -- library-replay \
+  --seeds 1000 --output "$TMPDIR/library.json"
+```
+
+The reader verifies pages 7, 8 and 9 of *Town History* from two
+[fixed citations](../../../../spec/vectors/draft-namespaced-library-v0/README.md).
+`public` and `keyed` use the
+[library namespace](../../../../spec/formats/draft-namespaced-library-v0.md).
+The keys are public test inputs, not protection for real data.
+
+Omit `--seeds` for all five seeds (`1000..=1004`). Each runs twice on
+both direct and simulated Tor broadband links. A content, path or trace
+disagreement fails the command. Stdout shows the root content identifiers
+(CIDs). The optional `library_replay` JSON lists each run's profile,
+profile hash, seed, trace fingerprint and `paths` by case. Each path gives
+the verified catalog, book and three page CIDs in reading order, including
+the repeat.
+
+## Exit codes
+
+The [entrypoint](../../src/main.rs) writes errors to stderr. Check the exit
+code even if a report was written.
+
+- `0`: Success, including help and version.
+- `1`: Input file, execution, or output error; failed safety, replay, or
+  comparison checks; or `history --check` drift.
+- `2`: Command-line parsing error, such as a missing flag or duplicate seed.

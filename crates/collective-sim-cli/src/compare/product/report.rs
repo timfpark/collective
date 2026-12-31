@@ -1,0 +1,591 @@
+//! Both the writer and reader reduce the full ordered population. The reader
+//! accepts only the canonical reconstruction, never a supplied summary, replay
+//! result, qualification, safety verdict or total.
+
+use super::plan::{Metric, Plan, Schedule};
+use super::{Error, Json, access, digest, object, preview};
+use crate::compare::json_helpers::{
+    reject_unknown_keys, require_array, require_bool, require_field, require_object,
+    require_sha256_hex, require_str, require_u64,
+};
+use crate::compare::{MetricDirection, MetricStatus, MetricUnit, RawPerSeedValues};
+use crate::evidence::MAX_RECORD_BYTES;
+use crate::scorecard::{
+    RatioPair, is_percentile_censored, nanos_to_ms, nanos_to_secs, nearest_rank_index,
+};
+
+pub(super) struct Build {
+    pub revision: String,
+    pub sha256: String,
+    pub control: bool,
+}
+
+impl Build {
+    fn parse(value: &Json) -> Result<Self, Error> {
+        let obj = require_object(value, "build")?;
+        let revision = require_str(obj, "revision", "build")?;
+        let git_id = revision.strip_suffix("-dirty").unwrap_or(revision);
+        if !matches!(git_id.len(), 40 | 64)
+            || !git_id
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err("invalid build revision".into());
+        }
+        Ok(Self {
+            revision: revision.into(),
+            sha256: require_sha256_hex(obj, "sha256", "build")?,
+            control: require_bool(obj, "control", "build")?,
+        })
+    }
+
+    pub fn json(&self) -> Json {
+        object([
+            ("revision", Json::string(&self.revision)),
+            ("sha256", Json::string(&self.sha256)),
+            ("control", Json::Bool(self.control)),
+        ])
+    }
+}
+
+// The most severe gap describes the row. Keep every individual reason too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Outcome {
+    Measured,
+    Unmeasurable,
+    Censored,
+    Missing,
+    Failed,
+    NotScheduled(&'static str),
+    Unsupported(&'static str),
+}
+
+impl Outcome {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Measured => "measured",
+            Self::Unmeasurable => "unmeasurable",
+            Self::Censored => "censored",
+            Self::Missing => "missing",
+            Self::Failed => "failed",
+            Self::NotScheduled(_) => "not_scheduled",
+            Self::Unsupported(_) => "unsupported",
+        }
+    }
+
+    pub fn reason(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Measured => return None,
+            Self::Unmeasurable => "empty_denominator",
+            Self::Censored => "insufficient_completions",
+            Self::Missing => "missing_observation",
+            Self::Failed => "producer_failed",
+            Self::NotScheduled(reason) | Self::Unsupported(reason) => reason,
+        })
+    }
+}
+
+/// Internally an integer is a fraction with denominator one. Keep exact ranks
+/// for absolute changes and floor decisions even above 2^53.
+pub(super) struct Summary {
+    pub values: Vec<RatioPair>,
+    pub median: RatioPair,
+    pub p25: RatioPair,
+    pub p75: RatioPair,
+    pub worst: RatioPair,
+}
+
+impl Summary {
+    fn new(metric: &Metric, values: Vec<RatioPair>) -> Self {
+        let mut sorted = values.clone();
+        sorted.sort_by(|a, b| a.cmp_valid(*b));
+        let at = |p| sorted[nearest_rank_index(sorted.len(), p)];
+        Self {
+            median: at(50),
+            p25: at(25),
+            p75: at(75),
+            worst: sorted[if metric.direction == MetricDirection::HigherIsBetter {
+                0
+            } else {
+                sorted.len() - 1
+            }],
+            values,
+        }
+    }
+
+    pub fn json(&self, unit: MetricUnit) -> Json {
+        object([
+            ("median", value(unit, self.median)),
+            ("p25", value(unit, self.p25)),
+            ("p75", value(unit, self.p75)),
+            ("worst", value(unit, self.worst)),
+        ])
+    }
+}
+
+pub(super) fn in_units(unit: MetricUnit, p: RatioPair) -> f64 {
+    match unit {
+        MetricUnit::Milliseconds => nanos_to_ms(p.numerator),
+        MetricUnit::Seconds => nanos_to_secs(p.numerator),
+        _ => p.as_f64().expect("only measured values have display units"),
+    }
+}
+
+fn value(unit: MetricUnit, p: RatioPair) -> Json {
+    match unit {
+        MetricUnit::Bytes | MetricUnit::Count => Json::uint(p.numerator),
+        _ => Json::float(in_units(unit, p)),
+    }
+}
+
+pub(super) fn raw(unit: MetricUnit, pairs: &[RatioPair]) -> RawPerSeedValues {
+    match unit {
+        MetricUnit::Rate | MetricUnit::Ratio => RawPerSeedValues::RatioU64(pairs.to_vec()),
+        _ => RawPerSeedValues::U64(pairs.iter().map(|p| Some(p.numerator)).collect()),
+    }
+}
+
+#[derive(Default)]
+struct Totals {
+    checked: u128,
+    eligible: u128,
+    completed: u128,
+    numerator: u128,
+    denominator: u128,
+}
+
+impl Totals {
+    fn json(&self, unit: MetricUnit) -> Json {
+        object([
+            ("checked", Json::uint128(self.checked)),
+            ("eligible", Json::uint128(self.eligible)),
+            ("completed", Json::uint128(self.completed)),
+            (
+                "failed_attempts",
+                Json::uint128(self.eligible - self.completed),
+            ),
+            ("numerator", Json::uint128(self.numerator)),
+            (
+                "denominator",
+                if matches!(unit, MetricUnit::Rate | MetricUnit::Ratio) {
+                    Json::uint128(self.denominator)
+                } else {
+                    Json::Null
+                },
+            ),
+        ])
+    }
+}
+
+/// Each due ID has either a fixed `failure` code or one observation. `checked`
+/// covers all scheduled events, not just the successful subset. `eligible`
+/// includes failed attempts. A rate must reconcile with those counters; a
+/// general ratio need not be bounded by one. A scalar time is always in ns.
+fn inspect(
+    metric: &Metric,
+    sample: &Json,
+    totals: &mut Totals,
+) -> Result<(Outcome, Option<RatioPair>), Error> {
+    let ctx = metric.name;
+    let data = require_object(sample, ctx)?;
+    if let Some(failure) = data.get("failure") {
+        reject_unknown_keys(data, ctx, &["failure"])?;
+        let outcome = match failure.as_str() {
+            Some("missing") => Outcome::Missing,
+            Some("failed") => Outcome::Failed,
+            _ => return Err("invalid producer failure".into()),
+        };
+        return Ok((outcome, None));
+    }
+    reject_unknown_keys(
+        data,
+        ctx,
+        &[
+            "raw",
+            "checked",
+            "eligible",
+            "completed",
+            "trace_fingerprint",
+            "safety",
+        ],
+    )?;
+    let checked = require_u64(data, "checked", ctx)?;
+    let eligible = require_u64(data, "eligible", ctx)?;
+    let completed = require_u64(data, "completed", ctx)?;
+    if metric.schedule != (Schedule::Due { checks: checked }) {
+        return Err(format!("[INVARIANT_FAIL] {ctx}: incomplete audit coverage").into());
+    }
+    let safety = require_object(require_field(data, "safety", ctx)?, "safety")?;
+    let rules = [
+        "corrupt_accepted_count",
+        "storage_budget_violations",
+        "pinned_eviction_count",
+        "rule_violations",
+    ];
+    reject_unknown_keys(safety, "safety", &rules)?;
+    for rule in rules {
+        if require_u64(safety, rule, "safety")? != 0 {
+            return Err(format!("[INVARIANT_FAIL] {ctx}: {rule}").into());
+        }
+    }
+    if metric.source.simulated() {
+        require_sha256_hex(data, "trace_fingerprint", ctx)?;
+    } else if !require_field(data, "trace_fingerprint", ctx)?.is_null() {
+        return Err("trial results cannot claim a simulation trace".into());
+    }
+    if completed > eligible
+        || eligible > checked
+        || metric.exclusions.is_none() && eligible != checked
+    {
+        return Err(format!("{ctx}: impossible attempt counts").into());
+    }
+    totals.checked += u128::from(checked);
+    totals.eligible += u128::from(eligible);
+    totals.completed += u128::from(completed);
+    let raw = require_field(data, "raw", ctx)?;
+    let censored = metric
+        .percentile
+        .is_some_and(|p| is_percentile_censored(completed, eligible, p));
+    if censored && completed == 0 {
+        if !raw.is_null() {
+            return Err("a percentile without completions must be null".into());
+        }
+        return Ok((Outcome::Censored, None));
+    }
+    let pair = if matches!(metric.unit, MetricUnit::Rate | MetricUnit::Ratio) {
+        let [num, den] = require_array(raw, ctx)? else {
+            return Err("expected [numerator, denominator]".into());
+        };
+        let p = RatioPair::new(
+            num.as_u64().ok_or("invalid numerator")?,
+            den.as_u64().ok_or("invalid denominator")?,
+        );
+        if metric.unit == MetricUnit::Rate && p != RatioPair::new(completed, eligible) {
+            return Err(format!("{ctx}: rate disagrees with completed/eligible").into());
+        }
+        p
+    } else {
+        RatioPair::new(require_u64(data, "raw", ctx)?, 1)
+    };
+    totals.numerator += u128::from(pair.numerator);
+    totals.denominator += u128::from(pair.denominator);
+    if pair.denominator == 0 {
+        Ok((Outcome::Unmeasurable, None))
+    } else if censored {
+        Ok((Outcome::Censored, None))
+    } else {
+        Ok((Outcome::Measured, Some(pair)))
+    }
+}
+
+pub(super) struct Row<'a> {
+    pub metric: &'a Metric,
+    pub outcome: Outcome,
+    pub summary: Option<Summary>,
+    status: Option<MetricStatus>,
+    observations: Vec<Json>,
+    totals: Totals,
+}
+
+fn observation_input(plan: &Plan) -> &'static str {
+    match plan.id {
+        preview::ID => "walkthrough",
+        access::ID => "access",
+        _ => "sample",
+    }
+}
+
+impl<'a> Row<'a> {
+    fn reduce(
+        plan: &Plan,
+        metric: &'a Metric,
+        build: &Build,
+        samples: Vec<Json>,
+    ) -> Result<Self, Error> {
+        let ids = metric.ids(plan);
+        if samples.len() != ids.len() {
+            return Err(format!(
+                "{}: expected exactly {} observations",
+                metric.name,
+                ids.len()
+            )
+            .into());
+        }
+        let mut outcome = match metric.schedule {
+            Schedule::Unsupported(why) => Outcome::Unsupported(why),
+            Schedule::NotScheduled(why) => Outcome::NotScheduled(why),
+            Schedule::Due { .. } => Outcome::Measured,
+        };
+        let mut totals = Totals::default();
+        let mut observations = Vec::new();
+        let mut values = Vec::new();
+        for (&id, sample) in ids.iter().zip(samples) {
+            // Recount case-specific observations on both collection and validation.
+            let (sample, evidence) = match plan.id {
+                preview::ID | access::ID if build.control => {
+                    return Err("this case has no synthetic control".into());
+                }
+                preview::ID => (preview::measure(metric, &sample)?, Some(sample)),
+                access::ID => (access::measure(metric, &sample)?, Some(sample)),
+                _ => (sample, None),
+            };
+            let (state, pair) = inspect(metric, &sample, &mut totals)
+                .map_err(|err| format!("{:?} observation {id}: {err}", metric.key()))?;
+            if plan.id == preview::ID && state == Outcome::Failed {
+                // Unlike a missing capture, a failed visit is an observed attempt.
+                totals.checked += 1;
+                totals.eligible += 1;
+            }
+            let replay = if metric.source.simulated()
+                && !matches!(state, Outcome::Missing | Outcome::Failed)
+            {
+                Json::string(digest(&object([
+                    ("build", build.json()),
+                    ("plan_id", Json::string(plan.id)),
+                    ("measure", metric.json()),
+                    ("seed", Json::uint(id)),
+                    ("sample", evidence.as_ref().unwrap_or(&sample).clone()),
+                ]))?)
+            } else {
+                Json::Null
+            };
+            // Lost access is a failed control, not an advisory rate regression.
+            // Preserve the attempts and replay, but withhold a score.
+            let (state, pair) =
+                if plan.id == access::ID && pair.is_some_and(|p| p.numerator != p.denominator) {
+                    (Outcome::Failed, None)
+                } else {
+                    (state, pair)
+                };
+            outcome = outcome.max(state);
+            values.extend(pair);
+            let mut observation = object([
+                (
+                    if metric.source.simulated() {
+                        "seed"
+                    } else {
+                        "trial_id"
+                    },
+                    Json::uint(id),
+                ),
+                ("outcome", Json::string(state.label())),
+                ("reason", state.reason().map_or(Json::Null, Json::string)),
+                ("value", pair.map_or(Json::Null, |p| value(metric.unit, p))),
+                ("replay_sha256", replay),
+                ("sample", sample),
+            ]);
+            if let (Some(input), Json::Object(fields)) = (evidence, &mut observation) {
+                fields.insert(observation_input(plan).into(), input);
+            }
+            observations.push(observation);
+        }
+        let summary = (outcome == Outcome::Measured).then(|| Summary::new(metric, values));
+        let status = metric
+            .limits
+            .filter(|_| !ids.is_empty())
+            .map(|rule| match &summary {
+                Some(s)
+                    if metric.meets(s.median, rule.floor)
+                        && rule.worst.is_none_or(|w| metric.meets(s.worst, w)) =>
+                {
+                    if metric.meets(s.median, rule.target) {
+                        MetricStatus::TargetMet
+                    } else {
+                        MetricStatus::Pass
+                    }
+                }
+                _ => MetricStatus::FloorFail,
+            });
+        Ok(Self {
+            metric,
+            outcome,
+            summary,
+            status,
+            observations,
+            totals,
+        })
+    }
+
+    pub fn verdict(&self) -> Option<String> {
+        let status = self.status?.as_str();
+        Some(if self.metric.limits?.enforced {
+            status.into()
+        } else {
+            format!("TRIAL_{status}")
+        })
+    }
+
+    pub fn breach_warning(&self) -> bool {
+        let (Some(rule), Some(s)) = (self.metric.limits, &self.summary) else {
+            return false;
+        };
+        self.metric.source.simulated()
+            && rule.worst.is_none()
+            && s.values
+                .iter()
+                .filter(|&&v| !self.metric.meets(v, rule.floor))
+                .count()
+                * 10
+                > s.values.len()
+    }
+
+    pub fn result(&self) -> Json {
+        object([
+            ("outcome", Json::string(self.outcome.label())),
+            (
+                "reason",
+                self.outcome.reason().map_or(Json::Null, Json::string),
+            ),
+            ("qualification", Json::string(self.metric.qualification())),
+            (
+                "summary",
+                self.summary
+                    .as_ref()
+                    .map_or(Json::Null, |s| s.json(self.metric.unit)),
+            ),
+            ("verdict", self.verdict().map_or(Json::Null, Json::string)),
+            ("seed_breach_warning", Json::Bool(self.breach_warning())),
+        ])
+    }
+
+    fn json(&self) -> Json {
+        object([
+            ("measure", self.metric.json()),
+            ("result", self.result()),
+            ("observations", Json::Array(self.observations.clone())),
+            (
+                "totals",
+                if self.observations.is_empty() {
+                    Json::Null
+                } else {
+                    self.totals.json(self.metric.unit)
+                },
+            ),
+        ])
+    }
+}
+
+pub(super) struct Report<'a> {
+    pub plan: &'a Plan,
+    pub build: Build,
+    pub rows: Vec<Row<'a>>,
+}
+
+impl<'a> Report<'a> {
+    pub fn collect(plan: &'a Plan, build: Build) -> Result<Self, Error> {
+        let mut rows = Vec::new();
+        for metric in &plan.metrics {
+            let mut samples = Vec::new();
+            for &id in metric.ids(plan) {
+                let observe = || (plan.observe)(metric, id, build.control);
+                let first = observe()?;
+                if metric.source.simulated() && first != observe()? {
+                    return Err(format!(
+                        "[INVARIANT_FAIL] {} seed {id}: replay mismatch",
+                        metric.name
+                    )
+                    .into());
+                }
+                samples.push(first);
+            }
+            rows.push(Row::reduce(plan, metric, &build, samples)?);
+        }
+        Ok(Self { plan, build, rows })
+    }
+
+    pub fn canonical(&self) -> Result<String, Error> {
+        let report = object([
+            ("schema_version", Json::uint(1)),
+            ("report_kind", Json::string("product_evidence")),
+            ("provenance", self.plan.provenance()?),
+            ("build", self.build.json()),
+            (
+                "rows",
+                Json::Array(self.rows.iter().map(Row::json).collect()),
+            ),
+        ])
+        .to_canonical_pretty()?;
+        if report.len() as u64 > MAX_RECORD_BYTES {
+            return Err("product evidence exceeds size limit".into());
+        }
+        Ok(report)
+    }
+
+    pub fn parse(plan: &'a Plan, text: &str) -> Result<Self, Error> {
+        let doc = Json::parse(text)?;
+        let ctx = "product_evidence";
+        let root = require_object(&doc, ctx)?;
+        if require_str(root, "report_kind", ctx)? != ctx
+            || require_u64(root, "schema_version", ctx)? != 1
+        {
+            return Err("unsupported product evidence kind or version".into());
+        }
+        if require_field(root, "provenance", ctx)? != &plan.provenance()? {
+            return Err("incompatible plan or provenance; a changed workload requires a registered new series".into());
+        }
+        let build = Build::parse(require_field(root, "build", ctx)?)?;
+        let records = require_array(require_field(root, "rows", ctx)?, "rows")?;
+        if records.len() != plan.metrics.len() {
+            return Err("missing or unexpected product evidence rows".into());
+        }
+        let mut rows = Vec::new();
+        for (record, metric) in records.iter().zip(&plan.metrics) {
+            let row = require_object(record, metric.name)?;
+            if require_field(row, "measure", ctx)? != &metric.json() {
+                return Err(format!(
+                    "expected registered row {:?}; duplicate, reordered or incompatible measure",
+                    metric.key()
+                )
+                .into());
+            }
+            let observations =
+                require_array(require_field(row, "observations", ctx)?, "observations")?;
+            let input = observation_input(plan);
+            let samples = observations
+                .iter()
+                .map(|obs| require_field(require_object(obs, ctx)?, input, ctx).cloned())
+                .collect::<Result<_, _>>()?;
+            let checked = Row::reduce(plan, metric, &build, samples)?;
+            if checked.json() != *record {
+                return Err(format!(
+                    "{:?}: inconsistent sample order, replay, totals or summary",
+                    metric.key()
+                )
+                .into());
+            }
+            rows.push(checked);
+        }
+        let report = Self { plan, build, rows };
+        if report.canonical()? != text {
+            return Err("unexpected fields or noncanonical product evidence".into());
+        }
+        Ok(report)
+    }
+
+    pub fn check(&self) -> Result<(), Error> {
+        for row in &self.rows {
+            if self.plan.id == access::ID && row.totals.completed < row.totals.eligible {
+                return Err(format!(
+                    "[INVARIANT_FAIL] {:?}: {} of {} entitled reads failed",
+                    row.metric.key(),
+                    row.totals.eligible - row.totals.completed,
+                    row.totals.eligible
+                )
+                .into());
+            }
+            if matches!(row.outcome, Outcome::Missing | Outcome::Failed)
+                || row.status == Some(MetricStatus::FloorFail)
+                    && row.metric.limits.is_some_and(|rule| rule.enforced)
+            {
+                return Err(format!(
+                    "{:?}: {} {}",
+                    row.metric.key(),
+                    row.outcome.label(),
+                    row.verdict().as_deref().unwrap_or("collection failed")
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+}
