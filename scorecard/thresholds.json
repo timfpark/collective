@@ -1,0 +1,4311 @@
+{
+  "active_stage": 2,
+  "bootstrap_resamples": 10000,
+  "bootstrap_seed": 20261223,
+  "description": "ADR 0008 Stage 2 (Edits & departures): PR Smoke, Full ADR and Holdout use draft-namespaced-v1 (0x82). Keep direct, tor and dual separate. For positive cost and time medians, scale the old floor by the new/old median ratio and round down to four significant digits. Keep absolute limits for zero medians, rates and pre-sharding object counts. Safety and replay are mandatory on every seed. Targets remain provisional for human review; dimensions 5-8 remain not_yet_active.",
+  "dimensions": {
+    "attack_survival": {
+      "stage": 3,
+      "status": "not_yet_active"
+    },
+    "durability": {
+      "stage": 2,
+      "status": "active"
+    },
+    "ease_of_use": {
+      "stage": 4,
+      "status": "not_yet_active"
+    },
+    "edit_cost": {
+      "stage": 2,
+      "status": "active"
+    },
+    "fairness": {
+      "stage": 3,
+      "status": "not_yet_active"
+    },
+    "hosting_cost": {
+      "stage": 2,
+      "status": "active"
+    },
+    "opening_speed": {
+      "stage": 1,
+      "status": "active"
+    },
+    "privacy": {
+      "stage": 3,
+      "status": "not_yet_active"
+    }
+  },
+  "safety_invariants": {
+    "corrupt_accepted_count_max": 0,
+    "pinned_eviction_count_max": 0,
+    "require_trace_determinism": true,
+    "storage_budget_violations_max": 0
+  },
+  "scenarios": {
+    "full-churn-edits-small-objects": {
+      "direct": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 0.00%, worst 0.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 4595,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 4333.601 s, p75 4698.658 s, worst 10454.230 s (0x81: median 4338.269 s, worst 10455.712 s). Neutral-refactor tolerance: 6.03%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 600,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 0.000 s, p75 0.000 s, worst 0.000 s. Keep the absolute 10 s neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 220400,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 204338 B, worst 271620 B (0x81: median 203954 B, worst 275389 B). Neutral-refactor tolerance: 7.86%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 80000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 270400,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 252418 B, worst 413501 B (0x81: median 252034 B, worst 407813 B). Neutral-refactor tolerance: 7.12%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 100000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 115,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 106.308 s, worst 187.820 s (0x81: median 106.298 s, worst 184.746 s). Neutral-refactor tolerance: 8.18%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 45,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 189.9,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 174.612 s, worst 291.807 s (0x81: median 174.613 s, worst 291.808 s). Neutral-refactor tolerance: 8.76%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 60,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 8.683,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 8.1735 GB/GB, worst 10.1758 GB/GB (0x81: median 8.0952 GB/GB, worst 10.0445 GB/GB). Neutral-refactor tolerance: 6.23%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 5.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 33.39,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 31.2428 GB/GB, worst 45.9699 GB/GB (0x81: median 29.9371 GB/GB, worst 43.4928 GB/GB). Neutral-refactor tolerance: 6.87%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 9,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 55.31,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 51.7122 GB/GB/day, worst 76.0881 GB/GB/day (0x81: median 49.5510 GB/GB/day, worst 71.9881 GB/GB/day). Neutral-refactor tolerance: 6.96%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 15,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.934,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1.82300x, worst 1.87968x (0x81: median 1.79956x, worst 1.85649x). Neutral-refactor tolerance: 6.09%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 1160,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1085.803 ms, worst 1325.701 ms (0x81: median 1085.785 ms, worst 1325.682 ms). Neutral-refactor tolerance: 6.83%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 3250,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 3036.786 ms, worst 4803.651 ms (0x81: median 3036.757 ms, worst 4803.614 ms). Neutral-refactor tolerance: 7.02%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 0.00%, worst 0.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 0.000 s, p75 3901.499 s, worst 10530.262 s (0x81: median 0.000 s, worst 10526.650 s). Keep the absolute 10 s neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 0.000 s, p75 0.000 s, worst 0.000 s. Keep the absolute 10 s neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 220400,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 205724 B, worst 337543 B (0x81: median 205340 B, worst 334730 B). Neutral-refactor tolerance: 7.13%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 80000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 311400,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 293395 B, worst 460980 B (0x81: median 277909 B, worst 452910 B). Neutral-refactor tolerance: 6.14%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 110000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 173.9,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 160.930 s, worst 227.899 s (0x81: median 161.934 s, worst 224.576 s). Neutral-refactor tolerance: 8.06%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 60,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 248.4,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 233.839 s, worst 331.679 s (0x81: median 235.336 s, worst 316.114 s). Neutral-refactor tolerance: 6.23%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 90,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 9.43,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 8.8799 GB/GB, worst 10.7595 GB/GB (0x81: median 8.7570 GB/GB, worst 10.6504 GB/GB). Neutral-refactor tolerance: 6.19%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 5.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 27.81,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 25.9415 GB/GB, worst 36.6906 GB/GB (0x81: median 26.1106 GB/GB, worst 34.8403 GB/GB). Neutral-refactor tolerance: 7.20%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 8,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 45.7,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 42.9377 GB/GB/day, worst 60.7293 GB/GB/day (0x81: median 43.2175 GB/GB/day, worst 57.6667 GB/GB/day). Neutral-refactor tolerance: 6.43%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 13,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.881,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 1.77100x, worst 1.82666x (0x81: median 1.75085x, worst 1.78984x). Neutral-refactor tolerance: 6.21%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 1259,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 1184.150 ms, worst 1653.458 ms (0x81: median 1174.910 ms, worst 1651.236 ms). Neutral-refactor tolerance: 6.32%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 250,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 19110,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 17895.597 ms, worst 29762.095 ms (0x81: median 17789.464 ms, worst 29369.211 ms). Neutral-refactor tolerance: 6.79%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1000,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 0.00%, worst 0.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 23540,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 22157.753 s, p75 22298.512 s, worst 22570.889 s (0x81: median 22205.645 s, worst 23343.642 s). Neutral-refactor tolerance: 6.24%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1800,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 15,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 0.000 s, p75 0.000 s, worst 0.000 s. Keep the absolute 15 s neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 405300,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 381818 B, worst 447644 B (0x81: median 381509 B, worst 434108 B). Neutral-refactor tolerance: 6.15%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 150000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 470100,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 441480 B, worst 501145 B (0x81: median 446005 B, worst 509146 B). Neutral-refactor tolerance: 6.48%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 180000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 735.6,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 689.568 s, worst 786.902 s (0x81: median 689.003 s, worst 768.052 s). Neutral-refactor tolerance: 6.68%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 270,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 826.4,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 775.643 s, worst 841.734 s (0x81: median 769.576 s, worst 866.360 s). Neutral-refactor tolerance: 6.54%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 300,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 8.122,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 7.5692 GB/GB, worst 9.1428 GB/GB (0x81: median 6.9888 GB/GB, worst 8.7147 GB/GB). Neutral-refactor tolerance: 7.30%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 5.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 64.63,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 60.3218 GB/GB, worst 77.4910 GB/GB (0x81: median 55.9968 GB/GB, worst 71.1007 GB/GB). Neutral-refactor tolerance: 7.14%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 17,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 106.6,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 99.8430 GB/GB/day, worst 128.2610 GB/GB/day (0x81: median 92.6843 GB/GB/day, worst 117.6839 GB/GB/day). Neutral-refactor tolerance: 6.77%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 28,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 2.375,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 2.22180x, worst 2.35657x (0x81: median 2.19836x, worst 2.33313x). Neutral-refactor tolerance: 6.90%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 60500,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 56730.144 ms, worst 65160.454 ms (0x81: median 56730.094 ms, worst 65160.405 ms). Neutral-refactor tolerance: 6.65%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 98000,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 92371.342 ms, worst 116599.514 ms (0x81: median 92371.293 ms, worst 116599.464 ms). Neutral-refactor tolerance: 6.09%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "full-correlated-failure": {
+      "direct": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 0.00%, worst 0.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 3999,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 3739.006 s, p75 3759.866 s, worst 3807.846 s (0x81: median 3739.026 s, worst 3807.778 s). Neutral-refactor tolerance: 6.95%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 600,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 110,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 103.297 s, p75 119.733 s, worst 3793.863 s (0x81: median 103.286 s, worst 3793.790 s). Neutral-refactor tolerance: 6.49%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 30,
+            "unit": "s"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 5.645,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 5.2626 GB/GB, worst 6.4403 GB/GB (0x81: median 5.2201 GB/GB, worst 6.4520 GB/GB). Neutral-refactor tolerance: 7.27%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 19.66,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 18.3677 GB/GB, worst 25.7594 GB/GB (0x81: median 18.2091 GB/GB, worst 25.7647 GB/GB). Neutral-refactor tolerance: 7.04%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 5.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 26.22,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 24.4902 GB/GB/day, worst 34.3459 GB/GB/day (0x81: median 24.2789 GB/GB/day, worst 34.3530 GB/GB/day). Neutral-refactor tolerance: 7.06%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7.5,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.302,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1.22520x, worst 1.28880x (0x81: median 1.22271x, worst 1.27922x). Neutral-refactor tolerance: 6.27%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 612.3,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 574.231 ms, worst 918.183 ms (0x81: median 600.158 ms, worst 957.078 ms). Neutral-refactor tolerance: 6.63%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 2292,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 2124.389 ms, worst 5117.558 ms (0x81: median 2084.653 ms, worst 5117.537 ms). Neutral-refactor tolerance: 7.89%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 0.00%, worst 0.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 164.9,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 155.042 s, p75 182.635 s, worst 3834.202 s (0x81: median 155.079 s, worst 3828.395 s). Neutral-refactor tolerance: 6.36%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 45,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 149.9,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 138.477 s, p75 153.792 s, worst 161.024 s (0x81: median 138.484 s, worst 160.895 s). Neutral-refactor tolerance: 8.25%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 45,
+            "unit": "s"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 6.941,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 6.4686 GB/GB, worst 7.2547 GB/GB (0x81: median 6.4302 GB/GB, worst 7.2772 GB/GB). Neutral-refactor tolerance: 7.30%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 22.45,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 21.0731 GB/GB, worst 24.6790 GB/GB (0x81: median 21.1150 GB/GB, worst 24.3890 GB/GB). Neutral-refactor tolerance: 6.53%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 6.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 29.94,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 28.0975 GB/GB/day, worst 32.9054 GB/GB/day (0x81: median 28.1533 GB/GB/day, worst 32.5187 GB/GB/day). Neutral-refactor tolerance: 6.56%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 8.5,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.309,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 1.23478x, worst 1.27324x (0x81: median 1.22627x, worst 1.26752x). Neutral-refactor tolerance: 6.01%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 1438,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 1349.040 ms, worst 4417.894 ms (0x81: median 1537.961 ms, worst 4526.683 ms). Neutral-refactor tolerance: 6.59%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 250,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 22940,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 21528.498 ms, worst 28116.656 ms (0x81: median 20879.076 ms, worst 28116.054 ms). Neutral-refactor tolerance: 6.56%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1000,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 0.00%, worst 0.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 8302,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 7806.990 s, p75 7814.031 s, worst 7832.403 s (0x81: median 7804.988 s, worst 7831.645 s). Neutral-refactor tolerance: 6.34%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1800,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 8299,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 7784.880 s, p75 7802.673 s, worst 7825.297 s (0x81: median 7784.991 s, worst 7820.793 s). Neutral-refactor tolerance: 6.60%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 300,
+            "unit": "s"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 12.53,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 11.4821 GB/GB, worst 11.5501 GB/GB (0x81: median 11.4479 GB/GB, worst 11.5393 GB/GB). Neutral-refactor tolerance: 9.13%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 57.19,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 53.3663 GB/GB, worst 54.6849 GB/GB (0x81: median 53.1869 GB/GB, worst 54.4318 GB/GB). Neutral-refactor tolerance: 7.16%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 16,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 76.25,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 71.1551 GB/GB/day, worst 72.9132 GB/GB/day (0x81: median 70.9159 GB/GB/day, worst 72.5758 GB/GB/day). Neutral-refactor tolerance: 7.16%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 21,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.39,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 1.30978x, worst 1.38224x (0x81: median 1.29946x, worst 1.37128x). Neutral-refactor tolerance: 6.12%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 100.00%, worst 95.83%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.93
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 19210,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 17997.553 ms, worst 26907.877 ms (0x81: median 18034.268 ms, worst 27037.137 ms). Neutral-refactor tolerance: 6.74%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 97490,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 91570.182 ms, worst 128901.300 ms (0x81: median 89230.621 ms, worst 128901.252 ms). Neutral-refactor tolerance: 6.46%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "full-diurnal-sleep": {
+      "direct": {
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 7.654,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 7.1865 GB/GB, worst 9.9442 GB/GB (0x81: median 7.2294 GB/GB, worst 9.8848 GB/GB). Neutral-refactor tolerance: 6.51%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 9.924,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 9.3044 GB/GB, worst 20.4582 GB/GB (0x81: median 9.2812 GB/GB, worst 20.4205 GB/GB). Neutral-refactor tolerance: 6.66%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2.8,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 5.012,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 4.6522 GB/GB/day, worst 10.2291 GB/GB/day (0x81: median 4.6406 GB/GB/day, worst 10.2103 GB/GB/day). Neutral-refactor tolerance: 7.73%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.4,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.286,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1.20999x, worst 1.25967x (0x81: median 1.20400x, worst 1.25403x). Neutral-refactor tolerance: 6.28%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 1086,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1023.193 ms, worst 1273.866 ms (0x81: median 979.352 ms, worst 1270.875 ms). Neutral-refactor tolerance: 6.14%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 3370,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 3142.684 ms, worst 5011.330 ms (0x81: median 3170.444 ms, worst 4918.245 ms). Neutral-refactor tolerance: 7.23%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 14.74,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 13.7483 GB/GB, worst 16.2731 GB/GB (0x81: median 13.5197 GB/GB, worst 16.0530 GB/GB). Neutral-refactor tolerance: 7.21%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 22.35,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 21.0923 GB/GB, worst 30.7454 GB/GB (0x81: median 21.2253 GB/GB, worst 30.5221 GB/GB). Neutral-refactor tolerance: 5.96%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 6.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 11.42,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 10.5461 GB/GB/day, worst 15.3727 GB/GB/day (0x81: median 10.6126 GB/GB/day, worst 15.2610 GB/GB/day). Neutral-refactor tolerance: 8.29%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.2,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.214,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 1.14256x, worst 1.24469x (0x81: median 1.12923x, worst 1.24519x). Neutral-refactor tolerance: 6.25%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 100.00%, worst 97.50% (0x81: median 100.00%, worst 100.00%). Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 1287,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 1213.717 ms, worst 1873.439 ms (0x81: median 1243.974 ms, worst 1854.262 ms). Neutral-refactor tolerance: 6.04%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 250,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 22860,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 21556.667 ms, worst 37047.366 ms (0x81: median 22155.286 ms, worst 28047.498 ms). Neutral-refactor tolerance: 6.05%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1000,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 9.529,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 8.9795 GB/GB, worst 10.2348 GB/GB (0x81: median 8.9520 GB/GB, worst 10.2288 GB/GB). Neutral-refactor tolerance: 6.12%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 34.64,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 32.3816 GB/GB, worst 38.5462 GB/GB (0x81: median 32.2503 GB/GB, worst 38.5613 GB/GB). Neutral-refactor tolerance: 6.97%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 9.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 17.57,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 16.1908 GB/GB/day, worst 19.2731 GB/GB/day (0x81: median 16.1251 GB/GB/day, worst 19.2807 GB/GB/day). Neutral-refactor tolerance: 8.52%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4.8,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.412,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 1.33005x, worst 1.36935x (0x81: median 1.31854x, worst 1.36667x). Neutral-refactor tolerance: 6.16%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 100.00%, worst 97.50%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 39030,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 36667.669 ms, worst 46792.307 ms (0x81: median 35925.905 ms, worst 47612.445 ms). Neutral-refactor tolerance: 6.44%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 126000,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 118450.446 ms, worst 169491.494 ms (0x81: median 118450.396 ms, worst 169491.444 ms). Neutral-refactor tolerance: 6.37%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "full-retire-collect-unreferenced": {
+      "direct": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 297200,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 279524 B, worst 554415 B (0x81: median 277388 B, worst 551555 B). Neutral-refactor tolerance: 6.32%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 110000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 297200,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 279524 B, worst 554415 B (0x81: median 277388 B, worst 551555 B). Neutral-refactor tolerance: 6.32%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 110000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 30.31,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 28.391 s, worst 49.668 s (0x81: median 28.096 s, worst 49.667 s). Neutral-refactor tolerance: 6.76%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 10,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 30.31,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 28.391 s, worst 49.668 s (0x81: median 28.096 s, worst 49.667 s). Neutral-refactor tolerance: 6.76%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 10,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 22 objects, worst 22 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 22 objects, worst 22 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 8.063,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 7.5517 GB/GB, worst 8.5312 GB/GB (0x81: median 7.4927 GB/GB, worst 8.4677 GB/GB). Neutral-refactor tolerance: 6.77%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 12.56,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 11.6089 GB/GB, worst 16.9090 GB/GB (0x81: median 11.5453 GB/GB, worst 16.8218 GB/GB). Neutral-refactor tolerance: 8.19%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.731,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1.63062x, worst 1.69800x (0x81: median 1.60132x, worst 1.67456x). Neutral-refactor tolerance: 6.16%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 587.9,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 552.212 ms, worst 773.916 ms (0x81: median 554.131 ms, worst 773.886 ms). Neutral-refactor tolerance: 6.46%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 2086,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1968.022 ms, worst 3884.307 ms (0x81: median 1933.592 ms, worst 3884.267 ms). Neutral-refactor tolerance: 5.99%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 311500,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 291414 B, worst 490076 B (0x81: median 289954 B, worst 491585 B). Neutral-refactor tolerance: 6.89%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 120000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 311500,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 291414 B, worst 490076 B (0x81: median 289954 B, worst 491585 B). Neutral-refactor tolerance: 6.89%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 120000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 39.97,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 37.263 s, worst 58.483 s (0x81: median 37.286 s, worst 58.477 s). Neutral-refactor tolerance: 7.26%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 15,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 39.97,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 37.263 s, worst 58.483 s (0x81: median 37.286 s, worst 58.477 s). Neutral-refactor tolerance: 7.26%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 15,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 22 objects, worst 22 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 22 objects, worst 22 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 8.068,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 7.6074 GB/GB, worst 8.4053 GB/GB (0x81: median 7.5433 GB/GB, worst 8.3455 GB/GB). Neutral-refactor tolerance: 6.05%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 14.2,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 13.1554 GB/GB, worst 15.2703 GB/GB (0x81: median 12.9692 GB/GB, worst 15.1940 GB/GB). Neutral-refactor tolerance: 7.94%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.9,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.737,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 1.63428x, worst 1.72803x (0x81: median 1.60864x, worst 1.69800x). Neutral-refactor tolerance: 6.29%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 958.1,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 903.161 ms, worst 1234.027 ms (0x81: median 876.604 ms, worst 1228.418 ms). Neutral-refactor tolerance: 6.08%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 250,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 20600,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 19218.355 ms, worst 26318.773 ms (0x81: median 19122.534 ms, worst 23726.113 ms). Neutral-refactor tolerance: 7.19%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1000,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 503400,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 470739 B, worst 834780 B (0x81: median 467509 B, worst 823251 B). Neutral-refactor tolerance: 6.94%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 190000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 503400,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 470739 B, worst 834780 B (0x81: median 467509 B, worst 823251 B). Neutral-refactor tolerance: 6.94%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 190000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 335,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 314.379 s, worst 489.066 s (0x81: median 290.857 s, worst 490.102 s). Neutral-refactor tolerance: 6.56%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 120,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 335,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 314.379 s, worst 489.066 s (0x81: median 290.857 s, worst 490.102 s). Neutral-refactor tolerance: 6.56%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 120,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 22 objects, worst 22 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 22 objects, worst 22 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 7.563,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 7.1115 GB/GB, worst 7.1376 GB/GB (0x81: median 7.0519 GB/GB, worst 7.0842 GB/GB). Neutral-refactor tolerance: 6.35%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 18.17,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 17.1046 GB/GB, worst 22.7439 GB/GB (0x81: median 16.0021 GB/GB, worst 22.8666 GB/GB). Neutral-refactor tolerance: 6.23%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4.8,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.831,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 1.72290x, worst 1.85400x (0x81: median 1.70313x, worst 1.78882x). Neutral-refactor tolerance: 6.27%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 22680,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 21181.768 ms, worst 30299.986 ms (0x81: median 21238.785 ms, worst 30305.155 ms). Neutral-refactor tolerance: 7.07%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 47750,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 44914.439 ms, worst 62544.097 ms (0x81: median 44914.378 ms, worst 62204.698 ms). Neutral-refactor tolerance: 6.31%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "full-retire-unpin-only": {
+      "direct": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 297200,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 279524 B, worst 554415 B (0x81: median 277388 B, worst 551555 B). Neutral-refactor tolerance: 6.32%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 110000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 297200,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 279524 B, worst 554415 B (0x81: median 277388 B, worst 551555 B). Neutral-refactor tolerance: 6.32%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 110000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 30.31,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 28.391 s, worst 49.668 s (0x81: median 28.096 s, worst 49.667 s). Neutral-refactor tolerance: 6.76%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 10,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 30.31,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 28.391 s, worst 49.668 s (0x81: median 28.096 s, worst 49.667 s). Neutral-refactor tolerance: 6.76%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 10,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 22 objects, worst 22 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 22 objects, worst 22 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 10.27,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 9.6526 GB/GB, worst 10.6321 GB/GB (0x81: median 9.5778 GB/GB, worst 10.5529 GB/GB). Neutral-refactor tolerance: 6.40%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 12.15,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 11.0501 GB/GB, worst 15.6694 GB/GB (0x81: median 10.9094 GB/GB, worst 15.5822 GB/GB). Neutral-refactor tolerance: 9.95%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.731,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1.63062x, worst 1.69800x (0x81: median 1.60059x, worst 1.67456x). Neutral-refactor tolerance: 6.16%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 596.5,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 558.321 ms, worst 771.537 ms (0x81: median 552.186 ms, worst 771.507 ms). Neutral-refactor tolerance: 6.84%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 2075,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1953.687 ms, worst 3858.258 ms (0x81: median 1948.764 ms, worst 3842.508 ms). Neutral-refactor tolerance: 6.21%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 311500,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 291414 B, worst 490076 B (0x81: median 289954 B, worst 491585 B). Neutral-refactor tolerance: 6.89%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 120000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 311500,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 291414 B, worst 490076 B (0x81: median 289954 B, worst 491585 B). Neutral-refactor tolerance: 6.89%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 120000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 39.97,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 37.263 s, worst 58.483 s (0x81: median 37.286 s, worst 58.477 s). Neutral-refactor tolerance: 7.26%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 15,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 39.97,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 37.263 s, worst 58.483 s (0x81: median 37.286 s, worst 58.477 s). Neutral-refactor tolerance: 7.26%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 15,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 22 objects, worst 22 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 22 objects, worst 22 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 10.38,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 9.7083 GB/GB, worst 10.5061 GB/GB (0x81: median 9.6284 GB/GB, worst 10.4306 GB/GB). Neutral-refactor tolerance: 6.92%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 13.28,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 12.5046 GB/GB, worst 14.3521 GB/GB (0x81: median 12.2338 GB/GB, worst 14.3403 GB/GB). Neutral-refactor tolerance: 6.20%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.7,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.734,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 1.63062x, worst 1.71338x (0x81: median 1.60718x, worst 1.69287x). Neutral-refactor tolerance: 6.34%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 988.9,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 924.284 ms, worst 1231.867 ms (0x81: median 887.843 ms, worst 1222.451 ms). Neutral-refactor tolerance: 6.99%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 250,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 18330,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 17284.711 ms, worst 23150.992 ms (0x81: median 18380.729 ms, worst 24376.784 ms). Neutral-refactor tolerance: 6.05%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1000,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 503400,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 470739 B, worst 834780 B (0x81: median 467509 B, worst 823251 B). Neutral-refactor tolerance: 6.94%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 190000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 503400,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 470739 B, worst 834780 B (0x81: median 467509 B, worst 823251 B). Neutral-refactor tolerance: 6.94%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 190000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 335,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 314.379 s, worst 489.066 s (0x81: median 290.857 s, worst 490.102 s). Neutral-refactor tolerance: 6.56%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 120,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 335,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 314.379 s, worst 489.066 s (0x81: median 290.857 s, worst 490.102 s). Neutral-refactor tolerance: 6.56%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 120,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 22 objects, worst 22 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 22,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 22 objects, worst 22 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 22,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 9.78,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 9.2124 GB/GB, worst 9.2385 GB/GB (0x81: median 9.1370 GB/GB, worst 9.1693 GB/GB). Neutral-refactor tolerance: 6.16%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 15.61,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 14.5000 GB/GB, worst 19.3385 GB/GB (0x81: median 13.9327 GB/GB, worst 19.3681 GB/GB). Neutral-refactor tolerance: 7.66%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4.2,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.831,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 1.72290x, worst 1.86206x (0x81: median 1.70313x, worst 1.80347x). Neutral-refactor tolerance: 6.27%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 22540,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 21243.772 ms, worst 30483.387 ms (0x81: median 21197.621 ms, worst 30461.152 ms). Neutral-refactor tolerance: 6.10%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 47870,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 44969.524 ms, worst 55197.330 ms (0x81: median 45083.195 ms, worst 65118.049 ms). Neutral-refactor tolerance: 6.45%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "full-shared-dag-diamonds": {
+      "direct": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 0.00%, worst 0.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 3301,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 3103.400 s, p75 3112.269 s, worst 3206.547 s (0x81: median 3101.665 s, worst 3208.427 s). Neutral-refactor tolerance: 6.37%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 600,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 0.000 s, p75 0.000 s, worst 3075.829 s (0x81: median 0.000 s, worst 3075.806 s). Keep the absolute 10 s neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 217700,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 205221 B, worst 243322 B (0x81: median 202595 B, worst 242885 B). Neutral-refactor tolerance: 6.08%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 80000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 251700,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 235083 B, worst 307717 B (0x81: median 233479 B, worst 314493 B). Neutral-refactor tolerance: 7.07%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 95000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 64.18,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 60.271 s, worst 82.884 s (0x81: median 61.502 s, worst 82.891 s). Neutral-refactor tolerance: 6.49%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 25,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 85.5,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 80.205 s, worst 143.357 s (0x81: median 80.199 s, worst 143.357 s). Neutral-refactor tolerance: 6.60%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 30,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 2.41,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 2.1991 GB/GB, worst 2.3977 GB/GB (0x81: median 2.1900 GB/GB, worst 2.4074 GB/GB). Neutral-refactor tolerance: 9.59%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.8,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 13.81,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 12.5695 GB/GB, worst 16.0945 GB/GB (0x81: median 12.7379 GB/GB, worst 16.2225 GB/GB). Neutral-refactor tolerance: 9.87%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.8,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 32.07,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 30.1668 GB/GB/day, worst 38.6269 GB/GB/day (0x81: median 30.5710 GB/GB/day, worst 38.9339 GB/GB/day). Neutral-refactor tolerance: 6.31%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 9,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 2.447,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 2.30516x, worst 2.58045x (0x81: median 2.29767x, worst 2.57127x). Neutral-refactor tolerance: 6.15%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 1300,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1218.470 ms, worst 1557.981 ms (0x81: median 1218.435 ms, worst 1557.934 ms). Neutral-refactor tolerance: 6.69%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 3400,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 3195.431 ms, worst 4744.500 ms (0x81: median 3195.377 ms, worst 4744.446 ms). Neutral-refactor tolerance: 6.40%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 0.00%, worst 0.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 0.000 s, p75 0.000 s, worst 3123.470 s (0x81: median 0.000 s, worst 3121.772 s). Keep the absolute 10 s neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 0.000 s, p75 0.000 s, worst 0.000 s. Keep the absolute 10 s neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 232600,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 216407 B, worst 307154 B (0x81: median 218606 B, worst 303621 B). Neutral-refactor tolerance: 7.48%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 85000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 286500,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 269896 B, worst 390807 B (0x81: median 268472 B, worst 391157 B). Neutral-refactor tolerance: 6.15%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 110000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 82.23,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 77.297 s, worst 123.846 s (0x81: median 78.483 s, worst 126.314 s). Neutral-refactor tolerance: 6.38%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 30,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 124.5,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 116.219 s, worst 168.611 s (0x81: median 116.606 s, worst 168.630 s). Neutral-refactor tolerance: 7.13%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 45,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 3.791,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 3.5063 GB/GB, worst 3.8675 GB/GB (0x81: median 3.5138 GB/GB, worst 3.8957 GB/GB). Neutral-refactor tolerance: 8.12%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2.2,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 11.39,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 10.4745 GB/GB, worst 12.2307 GB/GB (0x81: median 10.5696 GB/GB, worst 12.9405 GB/GB). Neutral-refactor tolerance: 8.74%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.2,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 26.75,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 25.1387 GB/GB/day, worst 29.3538 GB/GB/day (0x81: median 25.3670 GB/GB/day, worst 31.0573 GB/GB/day). Neutral-refactor tolerance: 6.41%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7.5,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 2.431,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 2.28614x, worst 2.55958x (0x81: median 2.28508x, worst 2.55040x). Neutral-refactor tolerance: 6.34%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 1476,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 1388.800 ms, worst 1941.624 ms (0x81: median 1392.481 ms, worst 1946.802 ms). Neutral-refactor tolerance: 6.28%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 250,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 20470,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 19096.986 ms, worst 25201.621 ms (0x81: median 19348.828 ms, worst 25477.736 ms). Neutral-refactor tolerance: 7.19%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1000,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 0.00%, worst 0.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 5882,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 5507.718 s, p75 5584.732 s, worst 5881.332 s (0x81: median 5243.143 s, worst 6007.619 s). Neutral-refactor tolerance: 6.80%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1560,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 15,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 0.000 s, p75 0.000 s, worst 5302.720 s (0x81: median 0.000 s, worst 5073.352 s). Keep the absolute 15 s neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 571400,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 537833 B, worst 753705 B (0x81: median 494153 B, worst 686417 B). Neutral-refactor tolerance: 6.24%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 200000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 777700,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 715743 B, worst 781415 B (0x81: median 717844 B, worst 771330 B). Neutral-refactor tolerance: 8.66%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 290000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 469.3,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 438.405 s, worst 575.161 s (0x81: median 439.014 s, worst 564.604 s). Neutral-refactor tolerance: 7.05%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 180,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 570.1,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 535.215 s, worst 631.715 s (0x81: median 535.097 s, worst 586.751 s). Neutral-refactor tolerance: 6.52%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 210,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 3.591,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 3.2918 GB/GB, worst 4.2712 GB/GB (0x81: median 3.2082 GB/GB, worst 4.2370 GB/GB). Neutral-refactor tolerance: 9.09%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2.2,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 22.72,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 21.2018 GB/GB, worst 28.5810 GB/GB (0x81: median 21.4544 GB/GB, worst 26.9949 GB/GB). Neutral-refactor tolerance: 7.16%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 6.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 54.35,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 50.8844 GB/GB/day, worst 68.5944 GB/GB/day (0x81: median 51.4905 GB/GB/day, worst 64.7878 GB/GB/day). Neutral-refactor tolerance: 6.81%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 15.5,
+            "unit": "GB/GB/day"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 2.577,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 2.42833x, worst 2.71793x (0x81: median 2.42080x, worst 2.70875x). Neutral-refactor tolerance: 6.12%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 66500,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 62329.086 ms, worst 75187.994 ms (0x81: median 62329.020 ms, worst 75187.929 ms). Neutral-refactor tolerance: 6.69%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 104000,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 97859.922 ms, worst 119454.130 ms (0x81: median 97859.856 ms, worst 119454.051 ms). Neutral-refactor tolerance: 6.27%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "holdout-edit-offsets-shared-dag": {
+      "direct": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 65750,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 61169 B, worst 109505 B (0x81: median 61394 B, worst 107740 B). Neutral-refactor tolerance: 7.49%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 25000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 176600,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 166485 B, worst 247450 B (0x81: median 182806 B, worst 286555 B). Neutral-refactor tolerance: 6.08%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 75000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 4.982,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 4.642 s, worst 6.941 s (0x81: median 5.216 s, worst 6.879 s). Neutral-refactor tolerance: 7.34%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 8.437,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 7.953 s, worst 10.816 s (0x81: median 8.482 s, worst 10.882 s). Neutral-refactor tolerance: 6.09%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.5,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 6,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 6 objects, worst 6 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 6,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 5.81,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 5.4680 GB/GB, worst 7.4010 GB/GB (0x81: median 5.3637 GB/GB, worst 7.1901 GB/GB). Neutral-refactor tolerance: 6.25%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 36.98,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 34.5193 GB/GB, worst 40.5918 GB/GB (0x81: median 33.1307 GB/GB, worst 38.9065 GB/GB). Neutral-refactor tolerance: 7.13%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 10,
+            "unit": "GB/GB"
+          }
+        }
+      },
+      "dual": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 64690,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 59595 B, worst 98778 B (0x81: median 55266 B, worst 117903 B). Neutral-refactor tolerance: 8.55%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 20000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 143400,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 133701 B, worst 246656 B (0x81: median 154749 B, worst 242854 B). Neutral-refactor tolerance: 7.25%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 60000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 5.7,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 5.333 s, worst 8.441 s (0x81: median 5.053 s, worst 7.624 s). Neutral-refactor tolerance: 6.87%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 10.02,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 9.430 s, worst 13.368 s (0x81: median 9.689 s, worst 14.217 s). Neutral-refactor tolerance: 6.25%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 6,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 6 objects, worst 6 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 6,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 7.301,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 6.8217 GB/GB, worst 8.4328 GB/GB (0x81: median 6.7270 GB/GB, worst 8.2345 GB/GB). Neutral-refactor tolerance: 7.03%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 27.31,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 25.7369 GB/GB, worst 30.6627 GB/GB (0x81: median 25.4421 GB/GB, worst 30.8164 GB/GB). Neutral-refactor tolerance: 6.11%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7.5,
+            "unit": "GB/GB"
+          }
+        }
+      },
+      "tor": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 244800,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 229213 B, worst 303889 B (0x81: median 243373 B, worst 318376 B). Neutral-refactor tolerance: 6.80%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 95000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 1484000,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 1396432 B, worst 1990014 B (0x81: median 1420403 B, worst 1929355 B). Neutral-refactor tolerance: 6.27%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 570000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 58.14,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 54.521 s, worst 77.866 s (0x81: median 54.853 s, worst 70.057 s). Neutral-refactor tolerance: 6.64%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 20,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 83.86,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 79.067 s, worst 102.104 s (0x81: median 81.078 s, worst 100.339 s). Neutral-refactor tolerance: 6.06%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 30,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 6,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 6 objects, worst 6 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 6,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 9.346,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 8.7385 GB/GB, worst 9.7874 GB/GB (0x81: median 8.6951 GB/GB, worst 9.7172 GB/GB). Neutral-refactor tolerance: 6.95%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 33.63,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 31.4215 GB/GB, worst 34.5387 GB/GB (0x81: median 31.2981 GB/GB, worst 34.1279 GB/GB). Neutral-refactor tolerance: 7.03%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 9.5,
+            "unit": "GB/GB"
+          }
+        }
+      }
+    },
+    "holdout-mobile-harsh-small-objects": {
+      "direct": {
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 18.71,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 17.4590 GB/GB, worst 22.7942 GB/GB (0x81: median 17.2619 GB/GB, worst 21.9224 GB/GB). Neutral-refactor tolerance: 7.17%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 15.08,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 13.9641 GB/GB, worst 18.5094 GB/GB (0x81: median 13.4208 GB/GB, worst 17.4767 GB/GB). Neutral-refactor tolerance: 7.99%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.95,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1.83441x, worst 2.33111x (0x81: median 1.83375x, worst 2.21562x). Neutral-refactor tolerance: 6.30%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 61.02,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 56.933 ms, worst 126.863 ms (0x81: median 51.308 ms, worst 124.675 ms). Neutral-refactor tolerance: 7.18%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 35,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 366,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 341.384 ms, worst 556.434 ms (0x81: median 368.346 ms, worst 492.677 ms). Neutral-refactor tolerance: 7.21%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 14.9,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 13.6669 GB/GB, worst 20.8065 GB/GB (0x81: median 13.2945 GB/GB, worst 20.2755 GB/GB). Neutral-refactor tolerance: 9.02%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 30.29,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 28.2672 GB/GB, worst 30.4960 GB/GB (0x81: median 27.9938 GB/GB, worst 30.8328 GB/GB). Neutral-refactor tolerance: 7.16%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 8.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.793,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 1.68575x, worst 1.98530x (0x81: median 1.66369x, worst 1.94490x). Neutral-refactor tolerance: 6.36%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 100.00%, worst 98.18%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.96
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 101.6,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 93.969 ms, worst 326.628 ms (0x81: median 110.881 ms, worst 806.916 ms). Neutral-refactor tolerance: 8.12%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 80,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 4552,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 4286.928 ms, worst 5786.221 ms (0x81: median 4472.989 ms, worst 7657.007 ms). Neutral-refactor tolerance: 6.18%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1000,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 5.802,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 5.3635 GB/GB, worst 5.7565 GB/GB (0x81: median 5.2691 GB/GB, worst 5.6537 GB/GB). Neutral-refactor tolerance: 8.18%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 41.94,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 39.4410 GB/GB, worst 43.3729 GB/GB (0x81: median 39.0256 GB/GB, worst 42.8344 GB/GB). Neutral-refactor tolerance: 6.34%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 11.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 2.195,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 2.07113x, worst 2.33839x (0x81: median 2.07503x, worst 2.27435x). Neutral-refactor tolerance: 5.98%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 100.00%, worst 98.18% (0x81: median 100.00%, worst 100.00%). Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 5078,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 4775.325 ms, worst 5075.106 ms (0x81: median 4654.166 ms, worst 5512.577 ms). Neutral-refactor tolerance: 6.34%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 11240,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 10463.322 ms, worst 13632.450 ms (0x81: median 10704.698 ms, worst 12627.714 ms). Neutral-refactor tolerance: 7.42%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "holdout-retirement-collect-unreferenced": {
+      "direct": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 71200,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 65796 B, worst 78165 B (0x81: median 64681 B, worst 78548 B). Neutral-refactor tolerance: 8.21%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 25000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 85570,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 79614 B, worst 136741 B (0x81: median 81873 B, worst 119379 B). Neutral-refactor tolerance: 7.48%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 35000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 3.6,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 3.368 s, worst 4.491 s (0x81: median 3.648 s, worst 4.611 s). Neutral-refactor tolerance: 6.89%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.5,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 4.921,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 4.581 s, worst 6.332 s (0x81: median 4.841 s, worst 6.296 s). Neutral-refactor tolerance: 7.42%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 7 objects, worst 7 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 7 objects, worst 7 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 8.106,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 7.6409 GB/GB, worst 11.1232 GB/GB (0x81: median 7.2581 GB/GB, worst 9.7710 GB/GB). Neutral-refactor tolerance: 6.09%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 35.62,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 33.5249 GB/GB, worst 38.5916 GB/GB (0x81: median 36.2299 GB/GB, worst 46.3819 GB/GB). Neutral-refactor tolerance: 6.25%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 11,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.999,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1.87805x, worst 2.56386x (0x81: median 2.13250x, worst 2.49519x). Neutral-refactor tolerance: 6.44%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 139.6,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 130.675 ms, worst 164.156 ms (0x81: median 126.362 ms, worst 208.385 ms). Neutral-refactor tolerance: 6.83%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 480.4,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 448.820 ms, worst 649.220 ms (0x81: median 471.758 ms, worst 696.987 ms). Neutral-refactor tolerance: 7.04%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 71800,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 67080 B, worst 90282 B (0x81: median 69127 B, worst 98067 B). Neutral-refactor tolerance: 7.04%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 30000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 93700,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 88032 B, worst 110692 B (0x81: median 84554 B, worst 108744 B). Neutral-refactor tolerance: 6.44%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 35000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 4.594,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 4.299 s, worst 7.255 s (0x81: median 4.305 s, worst 7.233 s). Neutral-refactor tolerance: 6.86%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.5,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 7.086,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 6.597 s, worst 8.663 s (0x81: median 6.610 s, worst 8.268 s). Neutral-refactor tolerance: 7.41%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2.5,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 7 objects, worst 7 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 7 objects, worst 7 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 11.1,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 10.4392 GB/GB, worst 12.4967 GB/GB (0x81: median 9.9631 GB/GB, worst 11.2797 GB/GB). Neutral-refactor tolerance: 6.33%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 23.51,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 21.7908 GB/GB, worst 25.6875 GB/GB (0x81: median 22.2420 GB/GB, worst 26.9162 GB/GB). Neutral-refactor tolerance: 7.89%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 6.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.972,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 1.85377x, worst 2.35996x (0x81: median 2.13341x, worst 2.70528x). Neutral-refactor tolerance: 6.38%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 15,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 0.000 ms, p75 40.045 ms, worst 83.633 ms (0x81: median 0.000 ms, worst 110.274 ms). Keep the absolute 15 ms neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 199.6,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 185.696 ms, worst 1924.248 ms (0x81: median 209.264 ms, worst 799.269 ms). Neutral-refactor tolerance: 7.49%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 150,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 244300,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 229619 B, worst 289222 B (0x81: median 230256 B, worst 283323 B). Neutral-refactor tolerance: 6.39%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 90000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 911200,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 858649 B, worst 1041805 B (0x81: median 857455 B, worst 1073368 B). Neutral-refactor tolerance: 6.12%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 340000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 48.58,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 45.373 s, worst 48.406 s (0x81: median 45.291 s, worst 48.124 s). Neutral-refactor tolerance: 7.07%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 20,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 105.9,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 99.964 s, worst 121.833 s (0x81: median 99.971 s, worst 120.661 s). Neutral-refactor tolerance: 5.94%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 40,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 7 objects, worst 7 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 7 objects, worst 7 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 13.22,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 12.2523 GB/GB, worst 12.9927 GB/GB (0x81: median 12.0432 GB/GB, worst 12.7442 GB/GB). Neutral-refactor tolerance: 7.90%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 36.73,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 34.6236 GB/GB, worst 38.0697 GB/GB (0x81: median 34.8733 GB/GB, worst 38.8254 GB/GB). Neutral-refactor tolerance: 6.08%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 10.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 0.8435,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 0.79429x, worst 1.57753x (0x81: median 0.91335x, worst 1.61707x). Neutral-refactor tolerance: 6.20%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.8,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 30,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 0.000 ms, p75 0.000 ms, worst 260.914 ms (0x81: median 0.000 ms, worst 534.621 ms). Keep the absolute 30 ms neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 1687,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 1585.379 ms, worst 3582.024 ms (0x81: median 1606.529 ms, worst 4216.348 ms). Neutral-refactor tolerance: 6.41%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1100,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "holdout-retirement-unpin-only": {
+      "direct": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 71200,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 65796 B, worst 78165 B (0x81: median 64681 B, worst 78548 B). Neutral-refactor tolerance: 8.21%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 25000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 85570,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 79614 B, worst 136741 B (0x81: median 81873 B, worst 119379 B). Neutral-refactor tolerance: 7.48%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 35000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 3.6,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 3.368 s, worst 4.491 s (0x81: median 3.648 s, worst 4.611 s). Neutral-refactor tolerance: 6.89%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.5,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 4.921,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 4.581 s, worst 6.332 s (0x81: median 4.841 s, worst 6.296 s). Neutral-refactor tolerance: 7.42%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 7 objects, worst 7 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 7 objects, worst 7 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 8.429,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 7.9078 GB/GB, worst 11.5429 GB/GB (0x81: median 7.6927 GB/GB, worst 11.3106 GB/GB). Neutral-refactor tolerance: 6.59%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 32.24,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 30.0900 GB/GB, worst 34.3648 GB/GB (0x81: median 30.3241 GB/GB, worst 33.0123 GB/GB). Neutral-refactor tolerance: 7.15%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 9,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.989,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1.87698x, worst 2.47930x (0x81: median 1.84902x, worst 2.41819x). Neutral-refactor tolerance: 5.97%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 130.6,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 122.452 ms, worst 169.228 ms (0x81: median 117.196 ms, worst 175.196 ms). Neutral-refactor tolerance: 6.65%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 474.7,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 445.357 ms, worst 873.603 ms (0x81: median 375.209 ms, worst 547.403 ms). Neutral-refactor tolerance: 6.59%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "dual": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 71800,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 67080 B, worst 90282 B (0x81: median 69127 B, worst 98067 B). Neutral-refactor tolerance: 7.04%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 30000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 93700,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 88032 B, worst 110692 B (0x81: median 84554 B, worst 108744 B). Neutral-refactor tolerance: 6.44%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 35000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 4.594,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 4.299 s, worst 7.255 s (0x81: median 4.305 s, worst 7.233 s). Neutral-refactor tolerance: 6.86%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.5,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 7.086,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 6.597 s, worst 8.663 s (0x81: median 6.610 s, worst 8.268 s). Neutral-refactor tolerance: 7.41%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2.5,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 7 objects, worst 7 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 7 objects, worst 7 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 12.19,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 11.3007 GB/GB, worst 13.4813 GB/GB (0x81: median 11.1168 GB/GB, worst 13.2640 GB/GB). Neutral-refactor tolerance: 7.87%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 20.96,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 19.5405 GB/GB, worst 23.1231 GB/GB (0x81: median 19.1066 GB/GB, worst 21.7307 GB/GB). Neutral-refactor tolerance: 7.26%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 5.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.945,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 1.82558x, worst 2.34552x (0x81: median 1.75511x, worst 2.44853x). Neutral-refactor tolerance: 6.54%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 15,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 0.000 ms, p75 39.640 ms, worst 83.165 ms (0x81: median 0.000 ms, worst 82.303 ms). Keep the absolute 15 ms neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 202.3,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 188.484 ms, worst 1332.798 ms (0x81: median 190.996 ms, worst 1062.896 ms). Neutral-refactor tolerance: 7.33%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 150,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 244300,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 229619 B, worst 289222 B (0x81: median 230256 B, worst 283323 B). Neutral-refactor tolerance: 6.39%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 90000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 911200,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 858649 B, worst 1041805 B (0x81: median 857455 B, worst 1073368 B). Neutral-refactor tolerance: 6.12%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 340000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 48.58,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 45.373 s, worst 48.406 s (0x81: median 45.291 s, worst 48.124 s). Neutral-refactor tolerance: 7.07%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 20,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 105.9,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 99.964 s, worst 121.833 s (0x81: median 99.971 s, worst 120.661 s). Neutral-refactor tolerance: 5.94%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 40,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 7 objects, worst 7 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 7,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 7 objects, worst 7 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 13.49,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 12.6658 GB/GB, worst 13.4283 GB/GB (0x81: median 12.6729 GB/GB, worst 13.0856 GB/GB). Neutral-refactor tolerance: 6.51%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 33.13,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 31.1836 GB/GB, worst 34.7378 GB/GB (0x81: median 31.5311 GB/GB, worst 36.5261 GB/GB). Neutral-refactor tolerance: 6.24%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 9.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 0.8727,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 0.81542x, worst 1.54933x (0x81: median 0.90625x, worst 1.61227x). Neutral-refactor tolerance: 7.03%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.8,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 30,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 0.000 ms, p75 0.000 ms, worst 265.953 ms (0x81: median 0.000 ms, worst 517.404 ms). Keep the absolute 30 ms neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 1692,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 1579.662 ms, worst 3712.311 ms (0x81: median 2146.962 ms, worst 4887.504 ms). Neutral-refactor tolerance: 7.11%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "holdout-staggered-correlated-departures": {
+      "direct": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 0.00%, worst 0.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 0.000 s, p75 0.000 s, worst 603.829 s (0x81: median 0.000 s, worst 603.831 s). Keep the absolute 10 s neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 0.000 s, p75 0.000 s, worst 0.000 s. Keep the absolute 10 s neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 5.567,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 5.1712 GB/GB, worst 5.8630 GB/GB (0x81: median 5.1082 GB/GB, worst 5.8315 GB/GB). Neutral-refactor tolerance: 7.65%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 10.62,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 9.9171 GB/GB, worst 14.3530 GB/GB (0x81: median 10.2708 GB/GB, worst 14.2561 GB/GB). Neutral-refactor tolerance: 7.09%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.1,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 31.86,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 29.7512 GB/GB/day, worst 43.0589 GB/GB/day (0x81: median 30.8123 GB/GB/day, worst 42.7684 GB/GB/day). Neutral-refactor tolerance: 7.09%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 9,
+            "unit": "GB/GB/day"
+          }
+        }
+      },
+      "dual": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 0.00%, worst 0.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 0.000 s, p75 0.000 s, worst 0.000 s. Keep the absolute 10 s neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 0.000 s, p75 0.000 s, worst 0.000 s. Keep the absolute 10 s neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 6.306,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 5.9006 GB/GB, worst 6.6613 GB/GB (0x81: median 5.8945 GB/GB, worst 6.6146 GB/GB). Neutral-refactor tolerance: 6.87%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 9.3584 GB/GB, worst 17.0218 GB/GB (0x81: median 9.3508 GB/GB, worst 16.6780 GB/GB). Neutral-refactor tolerance: 6.86%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2.8,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 30.02,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 dual: median 28.0751 GB/GB/day, worst 51.0653 GB/GB/day (0x81: median 28.0523 GB/GB/day, worst 50.0340 GB/GB/day). Neutral-refactor tolerance: 6.93%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 8.5,
+            "unit": "GB/GB/day"
+          }
+        }
+      },
+      "tor": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 0.00%, worst 0.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 955.4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 886.621 s, p75 1164.616 s, worst 1575.258 s (0x81: median 1020.743 s, worst 1522.015 s). Neutral-refactor tolerance: 7.76%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 300,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 15,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 0.000 s, p75 0.000 s, worst 0.000 s. Keep the absolute 15 s neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 4.044,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 3.7220 GB/GB, worst 4.3503 GB/GB (0x81: median 3.6809 GB/GB, worst 4.3936 GB/GB). Neutral-refactor tolerance: 8.65%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 18.88,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 17.6673 GB/GB, worst 28.7383 GB/GB (0x81: median 17.7795 GB/GB, worst 29.4987 GB/GB). Neutral-refactor tolerance: 6.86%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 5.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb_per_day": {
+            "direction": "lower_is_better",
+            "floor": 56.64,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 53.0018 GB/GB/day, worst 86.2148 GB/GB/day (0x81: median 53.3384 GB/GB/day, worst 88.4961 GB/GB/day). Neutral-refactor tolerance: 6.86%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 16,
+            "unit": "GB/GB/day"
+          }
+        }
+      }
+    },
+    "stage1-opening-speed": {
+      "direct": {
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.41,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1.33372x, worst 1.34497x (0x81: median 1.32384x, worst 1.33457x). Neutral-refactor tolerance: 5.72%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.96,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 97.75%, worst 95.51%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.94
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 285,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 269.628 ms, worst 273.133 ms (0x81: median 269.625 ms, worst 273.129 ms). Neutral-refactor tolerance: 5.70%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 820,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 766.875 ms, worst 813.493 ms (0x81: median 766.866 ms, worst 813.484 ms). Neutral-refactor tolerance: 6.93%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.52,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 1.44188x, worst 1.44716x (0x81: median 1.43178x, worst 1.43682x). Neutral-refactor tolerance: 5.42%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.97,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 98.88%, worst 96.63%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 10450,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 9907.558 ms, worst 10169.290 ms (0x81: median 9907.538 ms, worst 10169.280 ms). Neutral-refactor tolerance: 5.48%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 19650,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 18667.541 ms, worst 19362.684 ms (0x81: median 18667.521 ms, worst 19362.664 ms). Neutral-refactor tolerance: 5.26%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    },
+    "stage2-edits-and-departures": {
+      "direct": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 0.00%, worst 0.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 9.715,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 9.111 s, p75 31.156 s, worst 32.193 s (0x81: median 8.346 s, worst 32.003 s). Neutral-refactor tolerance: 6.63%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 5,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 5,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 0.000 s, p75 0.000 s, worst 4.634 s (0x81: median 0.000 s, worst 4.222 s). Keep the absolute 5 s neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 20200,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 18377 B, worst 19086 B (0x81: median 18190 B, worst 19626 B). Neutral-refactor tolerance: 9.92%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 7000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 23590,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 22247 B, worst 26376 B (0x81: median 22153 B, worst 24768 B). Neutral-refactor tolerance: 6.04%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 9000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 1.195,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1.116 s, worst 1.253 s (0x81: median 1.120 s, worst 1.262 s). Neutral-refactor tolerance: 7.10%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.5,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 1.402,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1.282 s, worst 1.326 s (0x81: median 1.279 s, worst 1.311 s). Neutral-refactor tolerance: 9.37%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.5,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 8.519,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 7.9791 GB/GB, worst 8.5082 GB/GB (0x81: median 7.6798 GB/GB, worst 8.1294 GB/GB). Neutral-refactor tolerance: 6.77%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.3,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 42.84,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 40.0534 GB/GB, worst 41.6975 GB/GB (0x81: median 39.7317 GB/GB, worst 42.9359 GB/GB). Neutral-refactor tolerance: 6.96%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 12,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.876,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 1.76376x, worst 1.77280x (0x81: median 1.67302x, worst 1.68105x). Neutral-refactor tolerance: 6.36%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.2,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 135.3,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 127.001 ms, worst 153.073 ms (0x81: median 126.655 ms, worst 153.022 ms). Neutral-refactor tolerance: 6.53%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 100,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 338.2,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 direct: median 317.430 ms, worst 371.055 ms (0x81: median 356.567 ms, worst 399.912 ms). Neutral-refactor tolerance: 6.54%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 300,
+            "unit": "ms"
+          }
+        }
+      },
+      "tor": {
+        "durability": {
+          "data_loss_fraction": {
+            "direction": "lower_is_better",
+            "floor": 0,
+            "min_practical_effect_abs": 0.001,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 0.00%, worst 0.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "rate",
+            "worst_seed_floor": 0
+          },
+          "recovery_time_s": {
+            "direction": "lower_is_better",
+            "floor": 66.13,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 62.361 s, p75 64.582 s, worst 69.667 s (0x81: median 62.233 s, worst 70.642 s). Neutral-refactor tolerance: 6.04%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 30,
+            "unit": "s"
+          },
+          "time_below_k2_s": {
+            "direction": "lower_is_better",
+            "floor": 10,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 0.000 s, p75 0.000 s, worst 67.082 s (0x81: median 0.000 s, worst 64.696 s). Keep the absolute 10 s neutral-refactor tolerance.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0,
+            "unit": "s"
+          }
+        },
+        "edit_cost": {
+          "bytes_sent_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 41340,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 38971 B, worst 41693 B (0x81: median 39114 B, worst 40880 B). Neutral-refactor tolerance: 6.08%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 16000,
+            "unit": "bytes"
+          },
+          "bytes_sent_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 58900,
+            "min_practical_effect_abs": 512,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 54696 B, worst 58405 B (0x81: median 59422 B, worst 61639 B). Neutral-refactor tolerance: 7.69%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 25000,
+            "unit": "bytes"
+          },
+          "edit_propagation_time_p50_s": {
+            "direction": "lower_is_better",
+            "floor": 27.15,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 25.193 s, worst 25.614 s (0x81: median 24.581 s, worst 26.147 s). Neutral-refactor tolerance: 7.77%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 10,
+            "unit": "s"
+          },
+          "edit_propagation_time_p95_s": {
+            "direction": "lower_is_better",
+            "floor": 41.61,
+            "min_practical_effect_abs": 0.5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 39.215 s, worst 41.886 s (0x81: median 39.105 s, worst 40.258 s). Neutral-refactor tolerance: 6.11%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 15,
+            "unit": "s"
+          },
+          "shards_changed_per_edit_p50": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          },
+          "shards_changed_per_edit_p95": {
+            "direction": "lower_is_better",
+            "floor": 4,
+            "min_practical_effect_abs": 1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 4 objects, worst 4 objects. Count changed objects, not shards, until a separate unit re-baseline.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 4,
+            "unit": "objects_pre_sharding"
+          }
+        },
+        "hosting_cost": {
+          "storage_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 12.55,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 11.4695 GB/GB, worst 11.7736 GB/GB (0x81: median 10.9625 GB/GB, worst 11.4758 GB/GB). Neutral-refactor tolerance: 9.42%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 3.5,
+            "unit": "GB/GB"
+          },
+          "traffic_gb_per_useful_gb": {
+            "direction": "lower_is_better",
+            "floor": 49.02,
+            "min_practical_effect_abs": 0.1,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 46.1772 GB/GB, worst 47.5283 GB/GB (0x81: median 48.5050 GB/GB, worst 50.7407 GB/GB). Neutral-refactor tolerance: 6.16%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 14.5,
+            "unit": "GB/GB"
+          }
+        },
+        "opening_speed": {
+          "read_bandwidth_amplification": {
+            "direction": "lower_is_better",
+            "floor": 1.965,
+            "min_practical_effect_abs": 0.05,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 1.84813x, worst 1.85215x (0x81: median 1.74936x, worst 1.76041x). Neutral-refactor tolerance: 6.32%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1.25,
+            "unit": "ratio"
+          },
+          "read_success_rate": {
+            "direction": "higher_is_better",
+            "floor": 0.98,
+            "min_practical_effect_abs": 0.005,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 100.00%, worst 100.00%. Keep the median and worst-seed limits.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 0.995,
+            "unit": "rate",
+            "worst_seed_floor": 0.95
+          },
+          "ttfp_p50_ms": {
+            "direction": "lower_is_better",
+            "floor": 3633,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 3387.063 ms, worst 3432.121 ms (0x81: median 3262.513 ms, worst 3538.878 ms). Neutral-refactor tolerance: 7.26%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 1200,
+            "unit": "ms"
+          },
+          "ttfp_p95_ms": {
+            "direction": "lower_is_better",
+            "floor": 6141,
+            "min_practical_effect_abs": 5,
+            "min_practical_effect_rel": 0.02,
+            "notes": "0x82 tor: median 5788.228 ms, worst 6088.587 ms (0x81: median 5748.671 ms, worst 5993.311 ms). Neutral-refactor tolerance: 6.09%.",
+            "rebaseline_id": "draft-namespaced-v1-0x82",
+            "target": 2500,
+            "unit": "ms"
+          }
+        }
+      }
+    }
+  },
+  "schema_version": 1,
+  "suites": {
+    "full_adr": [
+      "full-churn-edits-small-objects",
+      "full-correlated-failure",
+      "full-diurnal-sleep",
+      "full-retire-collect-unreferenced",
+      "full-retire-unpin-only",
+      "full-shared-dag-diamonds"
+    ],
+    "holdout": [
+      "holdout-edit-offsets-shared-dag",
+      "holdout-mobile-harsh-small-objects",
+      "holdout-retirement-collect-unreferenced",
+      "holdout-retirement-unpin-only",
+      "holdout-staggered-correlated-departures"
+    ],
+    "pr_smoke": [
+      "stage1-opening-speed",
+      "stage2-edits-and-departures"
+    ]
+  }
+}

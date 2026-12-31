@@ -1,0 +1,78 @@
+# Working on `collective-fs`
+
+- Keep the [schema identity and reference contract](../../src/lib.rs)
+  independent of storage hosts. `Schema` re-exports the
+  [shared prefix codec](../../../collective-object/src/entity.rs).
+  Keep filesystem field codecs, identifiers and decoder selection inside
+  [draft](../../src/draft.rs).
+- Add field codecs as separate modules. Use the shared object pipeline and
+  exact decoder selection. Return any unread bytes for the common end check.
+  Enumerate every required `ObjectRef`, including repeats, but not mentions.
+  See [ADR 0016](../../../../docs/adrs/0016-application-entity-schemas.md)
+  and [ADR 0018](../../../../docs/adrs/0018-read-only-filesystem.md).
+- [File and data codecs](../../src/draft/file.rs) share construction checks
+  on read and write. Check the declared count before allocating the part
+  list. Check each child's actual length only when opening that part.
+  Preserve the selected `FileSchema` through encoding. Each experimental
+  [cutoff](../../../../spec/vectors/draft-file-cutoffs-v0/README.md) has
+  its own decoder. Keep `FILE_V1` and the default path reader pinned to v1.
+- The opt-in [index codec](../../src/draft/file_index.rs) checks grouping
+  in context. Only the global right edge may end short. The
+  [builder](../../src/draft/file_index/build.rs) rescans each level but
+  reuses exact groups. The [seek path](../../src/draft/reader/indexed.rs)
+  accepts a path or an already verified index root from a catalog.
+  Both visit intersecting metadata by height before using the shared data
+  reader. Keep the [index vectors](../../tests/draft_file_index_v0_vectors.rs)
+  separate from the preview decoders.
+- Only offer `PageSource` siblings from verified parents. For a seek,
+  stop at the range end. For an ordered lookup, offer only the pending
+  proof, never other visible links. Keep `decode_child` and directory
+  span checks on **each occurrence**, even when the source staged the
+  bytes. The [scheduler](../../../collective-sim-cli/src/filesystem/corpus/reads/pages.rs)
+  owns concurrency, not the decoders or the host.
+- The [directory codec](../../src/draft/directory.rs) shares name and
+  alias checks between construction and decoding. Only the writer sorts.
+  Keep entries immutable after validation so a lookup cannot hide a bad
+  entry later in the list. `DIRECTORY_V1` shares that same field decoder
+  with the simulator's experimental authenticated reader.
+- The simulation-only [catalog](../../src/draft/catalog.rs) shares the
+  flat entry rules. Keep the [ordered page codec](../../src/draft/catalog/page.rs)
+  and its [vectors](../../tests/draft_ordered_directory_v0_vectors.rs)
+  aligned with the [byte rules](../../../../spec/formats/draft-ordered-directory-v0.md).
+  Verify each child range and repack ordered entries from the left.
+  `Adaptive` chooses from the final validated entries of each directory.
+  At each new root dispatch on the verified `directory` or `ordered-index`
+  schema. Inside an index allow only ordered pages matching their spans.
+  Keep the [boundary and rejection tests](../../tests/draft_ordered_directory_v0_vectors.rs)
+  independent of the simulation.
+  `ReplaceFile` changes only an existing file reference and its ancestor
+  pages. It never opens file contents or turns a directory into a file.
+  The [prefix codec](../../src/draft/catalog/prefix.rs) checks slots,
+  counts and the full hash route before using a bucket. See the
+  [routing rules](../../../../spec/formats/draft-prefix-directory-v0.md)
+  and [collision and cursor tests](../../tests/draft_prefix_directory_v0_vectors.rs).
+  Share cross-leaf alias checks, never sort a malformed leaf and keep
+  all catalog experiments out of the preview decoders.
+- The [path reader](../../src/draft/reader.rs) validates the entire request
+  before fetching. Use the shared `path_components` rules for nonempty
+  paths. Check each parent before choosing a child and its declared kind
+  against the child's own schema on open. Reuse verified data only within
+  one file read. `read_file_root` shares range validation and part reads
+  with the ordinary path reader. The catalog caller must already have
+  verified the file under its exact schema. Keep `DataReader` on the
+  application side: the simulator supplies a separate leaf decoder,
+  not a new host fetch method. `FilePart::check_length` guards slicing
+  even when the reader uses an experimental encoding. The
+  [recording source](../../tests/draft_reader.rs) checks exact requests
+  against hand-built objects, independent of the builder.
+- The [snapshot builder](../../src/draft/snapshot.rs) indexes borrowed
+  paths in a bounded tree before encoding children in name order. Deduplicate
+  the output by CID, never the directory entries or ordered file parts.
+  The [snapshot tests](../../tests/draft_snapshot.rs) check the complete
+  batch, replay, edits and rejected inputs without a host or disk.
+- Keep [entity tests](../../tests/draft_entity_v0_vectors.rs),
+  [file tests](../../tests/draft_file_v0_vectors.rs) and
+  [directory tests](../../tests/draft_directory_v0_vectors.rs) in sync with
+  their [conformance vectors](../../../../spec/vectors/README.md) using the
+  [shared test support](../../tests/support/mod.rs).
+  Run `cargo test --locked -p collective-fs`.

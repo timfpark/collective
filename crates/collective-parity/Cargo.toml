@@ -1,0 +1,54 @@
+[package]
+name = "collective-parity"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Non-shipping harness for verified exchange, filesystem reads and storage parity."
+publish = false
+
+[package.metadata.collective]
+kind = "binary"
+runtime = "io"
+
+[[bin]]
+name = "collective-parity"
+path = "src/main.rs"
+
+[dependencies]
+collective-host = { path = "../collective-host" }
+collective-http = { path = "../collective-http" }
+collective-object = { path = "../collective-object" }
+collective-runtime = { path = "../collective-runtime" }
+collective-storage = { path = "../collective-storage" }
+collective-tokio = { path = "../collective-tokio" }
+collective-transport = { path = "../collective-transport" }
+tokio = { workspace = true, features = ["macros", "net", "rt", "time"] }
+
+[dev-dependencies]
+aws-lc-rs = { workspace = true, features = ["aws-lc-sys"] }
+curve25519-dalek.workspace = true
+rcgen = { workspace = true, features = ["aws_lc_rs", "zeroize"] }
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util", "test-util"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs"] }
+tokio-util = { workspace = true, features = ["compat"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+collective-fs = { path = "../collective-fs" }
+collective-sim = { path = "../collective-sim" }
+collective-storage-fs = { path = "../collective-storage-fs", features = ["parity-harness"] }
+collective-working-folder = { path = "../collective-working-folder" }
+futures-io = { workspace = true }
+nix = { workspace = true, features = ["fs", "net", "poll"] }
+rustix.workspace = true
+serde = { workspace = true, features = ["derive", "std"] }
+signal-hook.workspace = true
+socket2 = { workspace = true, features = ["all"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["process", "signal"] }
+
+[lints]
+workspace = true

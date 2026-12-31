@@ -1,0 +1,80 @@
+name: Unsigned macOS checks
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - crates/collective-parity/Cargo.toml
+      - crates/collective-parity/examples/storage_parity.rs
+      - crates/collective-parity/tests/storage_parity/**
+      - crates/collective-sim/src/host.rs
+      - crates/collective-sim/src/simulator.rs
+      - crates/collective-sim/src/store.rs
+      - crates/collective-sim-cli/**
+      - crates/collective-storage-fs/**
+      - crates/collective-storage-trial/**
+      - crates/collective-storage/**
+      - crates/collective-object/**
+      - crates/collective-runtime/**
+      - platform/macos/**
+      - tools/package-macos
+      - tools/tests/package-macos.test.js
+      - tools/lints/edge/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/cargo-proxy.toml
+      - .github/workflows/macos.yml
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: Swift Keychain bridge and bundle packaging
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Use the Microsoft crates.io proxy
+        run: |
+          mkdir "$RUNNER_TEMP/macos-cargo"
+          cp .github/cargo-proxy.toml "$RUNNER_TEMP/macos-cargo/config.toml"
+          echo "CARGO_HOME=$RUNNER_TEMP/macos-cargo" >> "$GITHUB_ENV"
+
+      - name: Lint the storage adapter
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}/tools/lints/edge
+        run: cargo clippy --locked --all-targets --all-features -p collective-storage-fs -- -D warnings
+
+      - name: Test the storage adapter and Swift bridge
+        run: cargo test --locked -p collective-storage-fs
+
+      - name: Check the storage parity regression on APFS
+        run: cargo test --locked -p collective-parity --test storage_parity
+
+      - name: Lint the storage trial harness
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}/tools/lints/edge
+        run: cargo clippy --locked --all-targets --all-features -p collective-storage-trial -- -D warnings
+
+      - name: Test the storage trial harness and macOS I/O bridge
+        run: cargo test --locked -p collective-storage-trial
+
+      - name: Lint the simulation CLI with the macOS cold-I/O bridge
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}/tools/lints/edge
+        run: cargo clippy --locked --all-targets --features macos-cold-io -p collective-sim-cli -- -D warnings
+
+      - name: Test the macOS cold-I/O bridge and FSX-19 preflight
+        run: |
+          cargo test --locked -p collective-sim-cli --features macos-cold-io --bin collective-sim-cli filesystem::corpus::benchmark::
+          cargo test --locked -p collective-sim-cli --features macos-cold-io --test sim_cli_e2e fsx19_dry_run_enforces_preflight_and_reports_pins
+
+      - name: Test bundle packaging without signing credentials
+        run: node --test tools/tests/package-macos.test.js

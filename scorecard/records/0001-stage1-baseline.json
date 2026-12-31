@@ -1,0 +1,299 @@
+{
+  "active_stage": 1,
+  "dimensions": {
+    "attack_survival": {
+      "stage": 3,
+      "status": "not_yet_active"
+    },
+    "durability": {
+      "stage": 2,
+      "status": "not_yet_active"
+    },
+    "ease_of_use": {
+      "stage": 4,
+      "status": "not_yet_active"
+    },
+    "edit_cost": {
+      "stage": 2,
+      "status": "not_yet_active"
+    },
+    "fairness": {
+      "stage": 3,
+      "status": "not_yet_active"
+    },
+    "hosting_cost": {
+      "stage": 2,
+      "status": "not_yet_active"
+    },
+    "opening_speed": {
+      "stage": 1,
+      "status": "active"
+    },
+    "privacy": {
+      "stage": 3,
+      "status": "not_yet_active"
+    }
+  },
+  "milestone_id": "0001-stage1-baseline",
+  "notes": "Initial untouched Stage 1 ('First score') PR smoke baseline covering Dimension 1 Opening Speed across direct and tor.",
+  "previous_milestone_id": null,
+  "provenance": {
+    "baseline_sha256": "26fa62f31d380a4b4ae1a108f34ef057101909924a65644d176be3fe37005324",
+    "link_profile_sha256": "9bb44d6c21e35641ef78cf5ea1d3dd0864263153a333a67c74b0e4e8b1736432",
+    "link_profiles_sha256": {
+      "direct": "f2574ac3d27e3ba23e05257770993d44f41cd4f70b9cec1fb7cc8cfa66a16c46",
+      "tor": "b8a3115014ba11d38ec817964fbb34531ec72bb222aaa9b026783ff2c831b63b"
+    },
+    "rebaseline_id": null,
+    "scenario_manifest_sha256": "711388739b64c05dc2356af178131c997de233d50ec94166784368e79995f919",
+    "scenario_manifests_sha256": {
+      "stage1-opening-speed": "711388739b64c05dc2356af178131c997de233d50ec94166784368e79995f919"
+    },
+    "seed_set_id": "pr-smoke-v1",
+    "seeds": [1000, 1001, 1002, 1003, 1004],
+    "simulator_version": "0.1.0",
+    "suite": "pr_smoke",
+    "thresholds_sha256": "8039d58e1c74966267f94025fbd28916ce2993efcc5404805540330a7b2c3571"
+  },
+  "record_kind": "scorecard_milestone",
+  "references": {
+    "adr": "ADR 0008",
+    "amendment": null,
+    "pr": "#56"
+  },
+  "safety_invariants": {
+    "all_passed": true,
+    "profiles": {
+      "stage1-opening-speed": {
+        "direct": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        },
+        "tor": {
+          "all_passed": true,
+          "corrupt_accepted_total": 0,
+          "duplicate_seed_trace_check_passed": true,
+          "pinned_eviction_total": 0,
+          "storage_budget_violations_total": 0
+        }
+      }
+    }
+  },
+  "scenarios": {
+    "stage1-opening-speed": {
+      "direct": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "status": "not_yet_active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "status": "not_yet_active"
+          },
+          "opening_speed": {
+            "metrics": {
+              "read_bandwidth_amplification": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_bandwidth_amplification.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 1.4,
+                "measurement_state": "measured",
+                "median": 1.323841590419321,
+                "p25": 1.3210728453249594,
+                "p75": 1.3286030844276557,
+                "rebaseline_id": "prov:94c2ba93b85e48e1",
+                "status": "PASS",
+                "target": 1.2,
+                "unit": "ratio",
+                "worst": 1.334565893938358,
+                "worst_seed_floor": null
+              },
+              "read_success_rate": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_success_rate.v1",
+                "delta_vs_previous": null,
+                "direction": "higher_is_better",
+                "floor": 0.96,
+                "measurement_state": "measured",
+                "median": 0.9775280898876404,
+                "p25": 0.9775280898876404,
+                "p75": 1.0,
+                "rebaseline_id": "prov:94c2ba93b85e48e1",
+                "status": "PASS",
+                "target": 0.995,
+                "unit": "rate",
+                "worst": 0.9550561797752809,
+                "worst_seed_floor": 0.94
+              },
+              "ttfp_p50_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p50_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 285.0,
+                "measurement_state": "measured",
+                "median": 269.62504,
+                "p25": 262.57936,
+                "p75": 270.13232,
+                "rebaseline_id": "prov:94c2ba93b85e48e1",
+                "status": "PASS",
+                "target": 100.0,
+                "unit": "ms",
+                "worst": 273.12936,
+                "worst_seed_floor": null
+              },
+              "ttfp_p95_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p95_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 820.0,
+                "measurement_state": "measured",
+                "median": 766.866344,
+                "p25": 712.139173,
+                "p75": 806.285344,
+                "rebaseline_id": "prov:94c2ba93b85e48e1",
+                "status": "PASS",
+                "target": 300.0,
+                "unit": "ms",
+                "worst": 813.484344,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "f2574ac3d27e3ba23e05257770993d44f41cd4f70b9cec1fb7cc8cfa66a16c46",
+        "scenario_manifest_sha256": "711388739b64c05dc2356af178131c997de233d50ec94166784368e79995f919"
+      },
+      "tor": {
+        "dimensions": {
+          "attack_survival": {
+            "status": "not_yet_active"
+          },
+          "durability": {
+            "status": "not_yet_active"
+          },
+          "ease_of_use": {
+            "status": "not_yet_active"
+          },
+          "edit_cost": {
+            "status": "not_yet_active"
+          },
+          "fairness": {
+            "status": "not_yet_active"
+          },
+          "hosting_cost": {
+            "status": "not_yet_active"
+          },
+          "opening_speed": {
+            "metrics": {
+              "read_bandwidth_amplification": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_bandwidth_amplification.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 1.51,
+                "measurement_state": "measured",
+                "median": 1.4317819870126516,
+                "p25": 1.4206031976744187,
+                "p75": 1.435446565654559,
+                "rebaseline_id": "prov:923a5b4cfea02f67",
+                "status": "PASS",
+                "target": 1.25,
+                "unit": "ratio",
+                "worst": 1.4368192456897184,
+                "worst_seed_floor": null
+              },
+              "read_success_rate": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.read_success_rate.v1",
+                "delta_vs_previous": null,
+                "direction": "higher_is_better",
+                "floor": 0.97,
+                "measurement_state": "measured",
+                "median": 0.9887640449438202,
+                "p25": 0.9775280898876404,
+                "p75": 0.9887640449438202,
+                "rebaseline_id": "prov:923a5b4cfea02f67",
+                "status": "PASS",
+                "target": 0.995,
+                "unit": "rate",
+                "worst": 0.9662921348314607,
+                "worst_seed_floor": 0.95
+              },
+              "ttfp_p50_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p50_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 10450.0,
+                "measurement_state": "measured",
+                "median": 9907.5381,
+                "p25": 9898.5113,
+                "p75": 9913.1575,
+                "rebaseline_id": "prov:923a5b4cfea02f67",
+                "status": "PASS",
+                "target": 1200.0,
+                "unit": "ms",
+                "worst": 10169.279845,
+                "worst_seed_floor": null
+              },
+              "ttfp_p95_ms": {
+                "amendment": null,
+                "censored": false,
+                "definition_id": "opening_speed.ttfp_p95_ms.v1",
+                "delta_vs_previous": null,
+                "direction": "lower_is_better",
+                "floor": 19650.0,
+                "measurement_state": "measured",
+                "median": 18667.5211,
+                "p25": 17821.7147,
+                "p75": 18740.6063,
+                "rebaseline_id": "prov:923a5b4cfea02f67",
+                "status": "PASS",
+                "target": 2500.0,
+                "unit": "ms",
+                "worst": 19362.6639,
+                "worst_seed_floor": null
+              }
+            },
+            "status": "active"
+          },
+          "privacy": {
+            "status": "not_yet_active"
+          }
+        },
+        "link_profile_sha256": "b8a3115014ba11d38ec817964fbb34531ec72bb222aaa9b026783ff2c831b63b",
+        "scenario_manifest_sha256": "711388739b64c05dc2356af178131c997de233d50ec94166784368e79995f919"
+      }
+    }
+  },
+  "schema_version": 1,
+  "title": "Stage 1 PR smoke baseline"
+}

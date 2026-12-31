@@ -1,0 +1,21 @@
+[package]
+name = "collective-transport"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Runtime-neutral peer transport contracts, errors, streams, and router for Collective."
+
+[package.metadata.collective]
+kind = "contract"
+runtime = "deterministic"
+
+[dependencies]
+bytes = { workspace = true, features = ["std"] }
+collective-runtime = { path = "../collective-runtime" }
+futures-core = { workspace = true }
+futures-io = { workspace = true }
+
+[lints]
+workspace = true

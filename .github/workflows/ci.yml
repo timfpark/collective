@@ -1,0 +1,148 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  check:
+    name: Repository checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore compiled Cargo dependencies
+        id: deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          # The pinned Cargo groups builds and fingerprints by package. Never
+          # reuse workspace binaries, incremental state or target/dx reports.
+          path: &dependency-paths |
+            target/debug/build/*
+            !target/debug/build/collective-*
+          key: cargo-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', '.devcontainer/*', '.github/cargo-proxy.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+
+      - name: Mark the start of container setup
+        continue-on-error: true
+        run: node tools/dx/ci.js clock > "$RUNNER_TEMP/dx-start"
+
+      - name: Run checks in the dev container
+        id: checks
+        uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3.1900000450
+        env:
+          # The action installs the Dev Container CLI on the runner.
+          NPM_CONFIG_REGISTRY: https://packagefeedproxy.microsoft.io/npm/
+        with:
+          push: never
+          runCmd: |
+            set -eu
+            # Keep the path stable across containers for Cargo fingerprints.
+            export CARGO_HOME=/tmp/collective-ci-cargo
+            mkdir -m 700 "$CARGO_HOME"
+            cp .github/cargo-proxy.toml "$CARGO_HOME/config.toml"
+            node tools/dx/ci.js clock > .dx-entry || echo 'collective.dx: entry clock unavailable' >&2
+            ./tools/check
+
+      - name: Read Actions job timestamps
+        id: metadata
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          env -u GH_TOKEN node tools/dx/ci.js clock > "$RUNNER_TEMP/dx-end" || echo "::warning::Container clock unavailable"
+          echo "previous=$((GITHUB_RUN_ATTEMPT - 1))" >> "$GITHUB_OUTPUT"
+          timeout 2s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" \
+            > "$RUNNER_TEMP/dx-jobs.json" || echo "::warning::Actions job timestamps unavailable"
+
+      - name: Retrieve the preceding attempt, only on an existing retry
+        if: always() && github.run_attempt > 1 && steps.metadata.outputs.previous
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          name: dx-check-${{ github.run_id }}-${{ steps.metadata.outputs.previous }}
+          path: ${{ runner.temp }}/dx-previous
+
+      - name: Summarize the check
+        id: report
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          DX_JOB: ${{ job.check_run_id }}
+          DX_CHECK: ${{ steps.checks.outcome }}
+          DX_CARGO_CACHE_KEY: ${{ steps.deps.outputs.cache-matched-key }}
+          DX_PR: ${{ github.event.pull_request.number }}
+          DX_HEAD: ${{ github.event.pull_request.head.sha }}
+          DX_BASE: ${{ github.event.pull_request.base.sha }}
+        run: node tools/dx/ci.js report
+
+      - name: Save check diagnostics
+        id: details
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dx-details-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dx-ci/details.txt
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Compare check timings with main
+        if: always() && steps.report.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DX_JOB: ${{ job.check_run_id }}
+          DX_DIAGNOSTICS: ${{ steps.details.outputs.artifact-id }}
+        run: node tools/dx/history.js check
+
+      - name: Save compact timing data
+        id: compact
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dx-check-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/dx-ci/check.json
+            ${{ runner.temp }}/dx-ci/comparison.dx
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Report missing timing evidence
+        if: always() && (steps.report.outcome != 'success' || steps.compact.outcome != 'success' || steps.details.outcome != 'success')
+        continue-on-error: true
+        run: |
+          gap="Timing evidence incomplete: collection ${{ steps.report.outcome }}, compact upload ${{ steps.compact.outcome }}, diagnostics upload ${{ steps.details.outcome }}. See the original check log."
+          echo "::warning::$gap"
+          echo "$gap" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save compiled Cargo dependencies on main
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.deps.outputs.cache-primary-key && steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          path: *dependency-paths
+          key: ${{ steps.deps.outputs.cache-primary-key }}

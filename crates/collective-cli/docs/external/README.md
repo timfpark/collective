@@ -1,0 +1,481 @@
+# Trying the experimental `collective` command
+
+On Linux and macOS, you can read a **frozen public snapshot** on this
+machine. Open one file from a link or join to browse. You can also share
+a snapshot of an existing folder after you review and confirm it.
+It's not a live folder. You can edit your original files as usual without
+changing the snapshot.
+
+You can't create a living collection or edit one in place. This preview
+has no versioned commits, revision history, publishing or durable backup.
+The [working-folder commands](../../../../docs/adrs/0023-working-folders-and-local-editions.md)
+are a design, not part of the preview. `status` reports sessions only.
+The separate [storage commands](./storage.md) can prepare and check an
+empty protected account store. They never save a preview snapshot.
+`serve` doesn't apply working-folder exclusions or Git ignore rules.
+
+**DRAFT PUBLIC** means the [preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
+keeps snapshots and the temporary reader cache in memory only. Reading
+donates 0 B and shares nothing. No command starts a background service.
+Connections stay on this machine (loopback). Anyone here could read your
+share, but only your account controls it. There is no privacy or anonymity.
+Private and Tor-only inputs are unsupported.
+
+**For publishers already sharing `town`:** Edit `town/page-07.txt` in
+your original folder. Open another terminal under the same account in
+the folder containing `town`. Run `collective unserve` to withdraw the
+old share, then `collective serve ./town`. Review the new snapshot and
+type `y` to confirm. Send the new link. Old links do not follow changes.
+Serving again is not a commit and saves no earlier versions to restore.
+
+## Four-step quickstart
+
+The publisher and visitor use separate accounts on one Linux or macOS
+machine. Start with no Collective sessions running.
+
+**Publisher, before the visit:** Put `1890` followed by one newline in
+`town/page-07.txt` and an unrelated public file in `town/archive/other.txt`.
+Run `collective serve ./town`. Review the path, files, size and audience,
+then type `y` to share. Keep that terminal open. Send only the link
+beginning with `collective://public/`, exactly as printed.
+
+**Visitor, in one terminal:**
+
+1. Install the trusted, ready-to-run `collective` executable by copying it
+   into a folder you own. If you copy it into your home folder, use
+   `~/collective` for `collective` below.
+2. Copy the publisher's one public link.
+3. Run `collective join '<link>'`, pasting the whole link between the
+   quotes. Leave it running. Look for `Joined town`, `root verified`,
+   `Standalone reader`, `Donated: 0 B` and `No listener. Sharing nothing.`
+4. At that same `reader>` prompt, enter the command after `Try:`. Here
+   it's `open town/page-07.txt`. The verified directory supplies the name.
+
+You should see `1890`. Only those four digits and the newline go to
+standard output. Check that `Joined` and `VERIFIED` on standard error
+both show the full root content identifier from the link. Joining fetched
+only the root directory; opening fetched only the page, not `archive/`.
+Afterward, type `leave town` or press Ctrl-D to close the reader.
+Ctrl-C in the publisher's terminal ends sharing.
+
+**What counts?** The four visitor actions assume one ready-to-run copy
+and no installer prompts. Count any extra setup, confirmation or command
+you need. With the files provided, the publisher takes three separate
+actions: install, run `serve`, confirm. You can
+[check the count offline](../../../../scenarios/walkthrough/README.md)
+without starting either session.
+
+**Trying both roles on one account?** You can read up to eight snapshots
+but share only one. `Separate confirmed share` means `collective serve`
+in another terminal or the same foreground host is already offering a
+snapshot. It may be a different one. Leaving a reader doesn't withdraw it.
+[Check ownership and stop each role separately](#check-participation-and-stop-just-what-you-intend).
+
+**For contributors:** Reproduce the walkthrough from the repository root:
+
+```sh
+cargo test --locked -p collective-cli --test walkthrough
+```
+
+`./tools/check` runs it on every pull request. To record the six
+[installed preview tasks](../../../../scenarios/walkthrough/README.md#run-the-installed-preview)
+as advisory JSON, run the separate collector. The
+[transcript counts](../internal/README.md#walkthrough-evidence) measure
+actions and output, not human understanding or completion time.
+[Stage 4](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md#8-ease-of-use)
+remains inactive.
+
+## Optional: try an outage after the first page
+
+Keep `reader>` open. Type `ls`, then `ls archive`. Leave
+`other.txt` unopened. Type `status --verbose`: the temporary cache uses
+some of its 16 MiB limit, but you donated 0 B. There is no peer listener,
+announcement or share. Listing a file did not download its contents.
+
+Ask the publisher to press Ctrl-C in the `serve` terminal. At the same
+`reader>` prompt, compare these results:
+
+| Command | What to expect |
+| --- | --- |
+| `open page-07.txt` | `1890` again, verified from the cache with no peer requests. |
+| `open archive/other.txt` | Unavailable (exit `4`). `ls archive` still lists it. |
+| `open archive/absent.txt` | No such name (exit `3`). The verified directory proves it was never in this snapshot. |
+
+The cache is temporary, not a promise of offline access. If a peer sends
+bytes that don't match the link or a required object, the reader discards
+them and prints no file contents (exit `6`).
+
+Type `leave town` to discard the cache and return to the shell. You can
+now [remove the executable](#remove). The publisher's files stay in place.
+
+## Prepare a local build
+
+If you already have a trusted `collective` executable for your system, skip
+this step. To build it yourself, run this from the repository root with
+the [pinned Rust toolchain](../../../../rust-toolchain.toml):
+
+```sh
+cargo build --locked --release -p collective-cli --bin collective
+```
+
+Cargo may need to download dependencies. Add `--offline` if the registry
+metadata and dependencies are cached.
+
+## Optional: install and inspect a local build
+
+Installation needs only the executable, not Cargo, root access, a remote
+installer or a network connection. In a POSIX shell, copy it into a fresh
+directory you own. Replace `target/release/collective` with the path to
+your local build if it is elsewhere.
+
+```sh
+mkdir "$HOME/collective-preview" &&
+  cp target/release/collective "$HOME/collective-preview/" &&
+  "$HOME/collective-preview/collective" --help &&
+  "$HOME/collective-preview/collective" --version
+```
+
+## Commands and exit codes
+
+- `help`, `-h`, `--help`: show usage and preview limits.
+- `version`, `-V`, `--version`: print the executable name and version.
+- `host` (Linux and macOS): keep a host running in this terminal.
+- `storage init` (Linux and macOS): [review protected storage](./storage.md)
+  in a terminal. No folder registration or file import.
+- `storage status [--non-interactive]` (Linux and macOS): check access
+  without initializing storage.
+- `join <public-link>` (Linux and macOS): verify the root directory and
+  keep a temporary reader.
+- `ls <alias[/path]>` (Linux and macOS): list a directory in a joined snapshot.
+- `open <public-link> <path>` (Linux and macOS): read once without joining.
+- `open <alias>/<path>` (Linux and macOS): read from a joined snapshot.
+- `leave <alias>` (Linux and macOS): close only the named reader.
+- `serve <directory>` (Linux and macOS): review one snapshot and decide
+  whether to share it.
+- `unserve` (Linux and macOS): withdraw the share, not the reader or host.
+- `status` (Linux and macOS): see who owns each session and what is shared.
+- `stop` (Linux and macOS): close this account's sessions.
+- `stop --recover-stale` (Linux and macOS): close all sessions and
+  [clear confirmed-dead control sockets](#after-a-crash).
+
+**More detail is optional.** Try `collective help --verbose`,
+`collective status --verbose` or `collective open --verbose town/page-07.txt`.
+Use `--verbose` once per command. At `reader>`, omit `collective`.
+Starting `join --verbose` keeps the detail on at that prompt. A verbose
+host doesn't change what other terminals print. The option never
+confirms a share. To open a file named `--verbose`, use its joined path,
+for example `open town/--verbose` at the prompt.
+
+Shell help, version, listings, status, leave, unserve and stop write
+results to standard output. `serve` writes only the public link there,
+and `open` writes only file bytes there. Prompts, reader help, join details
+and all extra diagnostics go to standard error. Normal completion exits `0`.
+Invalid input and unavailable commands exit `2`. If writing a result
+fails (exit `1`), check the destination and `collective status` before
+retrying.
+
+## Try the foreground host
+
+Run `collective host` in one terminal. It stays there and writes activity
+only to standard error. It starts empty: **0 B donated**, no peer
+listener, no announcements and no permission to serve. Only local commands
+from your operating system account can control it.
+
+In another terminal under the same account:
+
+```sh
+collective status
+collective stop
+collective status
+```
+
+A second host reports a conflict (exit `1`). Starting again restores no
+readers, shares or permissions. Only a storage command asks the host
+to open protected storage.
+
+## Check participation and stop just what you intend
+
+Run `collective status` in a shell or type `status` at `reader>`. An idle
+foreground host is still running. Without a host, `join` and `serve` each
+own their session in a separate terminal. `Stopped` means neither a host
+nor a standalone session is running for this account. `status` also shows
+an active storage owner without unlocking or verifying the store. Help
+and status never contact peers.
+
+`Serving: pending` means a separate `serve` request is not yet active.
+Joining cannot approve it. For an active share, compare the root on the
+`Joined` line with the one on the `Snapshot` line. Only the separately
+confirmed snapshot is available to others, even if you joined a different
+one under the same name.
+
+`status` lists active readers by name and verified root. `status --verbose`
+adds occupied slots and cache use. Each reader's count includes the objects
+it used that are still in memory. These counts can overlap: if
+two readers use the same object, the **shared 16 MiB cache** counts it
+only once. A read can evict another reader's data, even its root. The
+name still works, but the reader may need its peer again. The cache
+excludes one-shot reads and the separately confirmed share. This preview
+keeps no offline copies, donates 0 B and makes no announcements.
+
+| Action | What ends |
+| --- | --- |
+| `collective leave town` or `leave town` at `reader>` | Cancel that reader's reads. Discard its name, peer hint and any cached objects no other reader uses. The last leave ends standalone `join`, not a host or share. |
+| `collective unserve` from a shell | Close the public listener and discard the snapshot. Readers and a foreground host stay open. Other people may keep copies. |
+| Ctrl-C, termination (`SIGTERM`), terminal loss (`SIGHUP`) or owner exit | End just that standalone session, or all roles and key access if this is the foreground host. Interruption exits `130`. Closing a client tab does not stop a host. |
+| `collective stop` | End this account's host or all its standalone sessions. Wait for work to end and connections to close. Already stopped is a successful no-op. |
+
+`leave` and `unserve` report what remains running without contacting peers
+or starting a host. A wrong name or repeated `leave` reports `Not joined`
+(exit `1`) without changing anything. If local control is unsafe,
+stale or lost, expect
+`UNKNOWN: check the owning terminal` (exit `1`), **not** confirmation of
+shutdown. Check that terminal and `status` before retrying. The command
+will not take over a stale socket or replay a request.
+
+Stopping requires no uninstall. It does not remove source files, redirected
+output or copies held by others. Other accounts keep their sessions.
+
+### After a crash
+
+If a process dies abruptly, its local control socket can remain even
+though the session is gone. Ordinary commands, including `stop`, leave
+it alone. Run **`collective stop --recover-stale`** only when you want
+to stop **all** of this account's sessions. There's no second prompt.
+
+The command checks the host, reader, share and standalone storage owner.
+It waits for reachable owners to shut down and removes only private
+sockets it can prove are stale. If any check is uncertain, you still get
+`UNKNOWN: check the owning terminal` (exit `1`), even if other sessions
+stopped. Only an all-clear prints
+`Stopped. No host, readers, shares or peer listener. No automatic start.`
+(exit `0`). Repeating the command is safe. It doesn't restore sharing permission,
+contact peers or change your files or editions.
+
+Collective finds the control directory for you. On Linux it's
+`/run/user/<euid>/collective` (`<euid>` is your effective user ID), or
+`/tmp/collective-<euid>` only if the runtime directory is absent. On macOS
+it's `collective` under the directory reported by
+`/usr/bin/getconf DARWIN_USER_TEMP_DIR`. An unsafe directory is an error,
+not a reason to try another location.
+
+## Share a directory and withdraw it
+
+Run `collective serve ./town` from the directory containing `town`. Check
+the full path, every name **including hidden files**, and the size in the
+calling terminal. **Anyone on this machine could read the snapshot.**
+Direct loopback is not anonymous. Press Enter to decline, or type `y`
+to confirm. Only then does the owner listen on `127.0.0.1` with a port
+chosen by the operating system. Copy the single public link for `join`.
+If the directory name is not a valid link name, the suggestion is `snapshot`.
+
+- **Without a host**, keep the `serve` terminal open. Ctrl-C there ends
+  the share. A separate reader stays open.
+- **With a host**, confirm in the calling tab within five minutes. The
+  command returns to the shell. **Closing this tab will NOT stop sharing.**
+  Keep the foreground host terminal open.
+
+Run `collective unserve` from another shell of the same account to close
+the peer listener and its connections and discard the snapshot. A running
+host and any reader stay open. This cannot remove copies already fetched.
+Edits never change a running share. Withdraw it and confirm a new snapshot
+to share changes. Serving does not publish an edition, announce holdings,
+donate space or promise a durable copy.
+
+Use a quiet directory of regular files and directories. The preview allows
+up to 256 entries per directory and 4,096 in all. The files together
+must fit in 16 MiB before deduplication. The encoded snapshot must also
+fit in 16 MiB. [Draft name and path limits](../../../../docs/adrs/0018-read-only-filesystem.md#limits-for-the-first-draft)
+also apply. Declining, an unreadable entry, a symbolic link, a detected
+change during import or a limit violation leaves nothing shared (exit `1`).
+A second `serve` fails without replacing the first share.
+
+## Join a draft public snapshot
+
+Use the complete link from the publisher, quoted in the shell. This
+example shows the shape of the command, not a live link:
+
+```text
+collective join 'collective://public/<cid>?draft=1&name=town&peer=127.0.0.1:49152'
+```
+
+`<cid>` stands for the full lowercase hexadecimal content identifier of
+the snapshot root. `join` checks that the received bytes match it and
+that the directory agrees with its list of children. That does not prove
+the publisher's identity or that the files are available. Joining fetches
+only the root. No files, subdirectories or peer addresses are saved to disk.
+
+- **Without a host**, `join` stays at `reader>`. Type `help` to see the
+  [reader commands](#reader-commands) or go straight to the suggested file.
+  To add another snapshot, type `join <link>` at that same prompt without
+  shell quotes. A second shell can list, read, check status and leave, but
+  can't add a join to this prompt.
+- **With a host**, `join` returns to your shell. The host keeps the
+  reader until `collective leave town` or host exit. Closing the calling
+  tab does not end it. Run `collective join '<link>'` again for each
+  additional snapshot.
+
+For a root that lists `page-07.txt`, look for `Try: open town/page-07.txt`
+at the prompt or `Try: collective open town/page-07.txt` in the shell.
+If the root lists no files, `List:` suggests listing it instead. No file
+contents have been read yet. Joining never opens a peer listener,
+serves cached bytes, donates space, announces holdings or changes a separate
+share.
+
+`town` is a temporary local name, not a path. Names start with an ASCII
+letter or digit and allow only those characters, `-` and `_` (32 characters
+maximum). Device names such as `CON` are invalid. Use the exact spelling
+shown by `join`. For a different root with a name already taken, even
+with different capitalization, expect `town-2`, `town-3` and so on.
+The stem may get shorter to fit. `Already joined` means the same root
+is open. Its name and peer stay unchanged. Leave and rejoin to change peers.
+
+The account has eight slots, including joins and leaves in progress.
+One join can verify its root at a time and two joined reads can run
+together across all names. `Busy` means try again later. For
+`Reader limit reached`, leave a snapshot first. Both exit `1` without
+replacing another reader.
+
+Use exactly one address: `127.0.0.1` or `[::1]` with a decimal port from
+`1` to `65535` and no leading zeros. Keep the fields in the order shown,
+without escapes, extra fields, credentials or fragments. Never put a key in a link.
+Private, Tor-only and living collection links are unsupported. `--tor-only`
+or the presence of `COLLECTIVE_TOR_ONLY` in the client or host environment
+blocks direct access. There is no fallback.
+
+An unavailable peer or root exits `4`. An unsupported identifier, hash
+or object format requires a compatible build (exit `5`). Mismatched
+bytes are discarded (exit `6`). Intact bytes that do not describe a
+valid public directory, including mismatched child links, exit `7`.
+None of these failures establishes a reader.
+
+## Reader commands
+
+At `reader>`, type one command per line without `collective`. These
+examples use `town` as the snapshot's local name (alias).
+
+| Command | Examples and results |
+| --- | --- |
+| `help` | Show commands and examples for the current reader. |
+| `join <link>` | Paste another public link here. Use the name printed by `join`. |
+| `ls [path]` | `ls` or `ls town` lists the root. `ls archive` or `ls town/archive` lists a directory. |
+| `open <path>` | `open page-07.txt` or `open town/page-07.txt` reads the same file. |
+| `status` | See readers and what this account is sharing. `status --verbose` adds cache use and slot counts. |
+| `leave <alias>` | `leave town` closes that reader. Ctrl-D closes all readers at this prompt, not a separate share. |
+
+**After adding another snapshot**, `ls` lists the joined names. Include
+the name for every path, for example `ls town` or `open town/page-07.txt`.
+Keep using names even after leaving one reader. The prompt never picks
+a replacement for a reader you left. For output redirection or other
+commands, use `collective` in a shell.
+
+A missing or extra argument shows how to use that command. An unknown
+command points to `help`. Both show exit `2` and leave the prompt open.
+Help and usage errors go to standard error without contacting peers or
+changing the reader, cache or share.
+
+## List a joined directory
+
+Listing a directory doesn't change where the next path starts.
+Only at the initial `reader>` prompt, before adding a second snapshot,
+can you omit the alias for `ls` and `open`. With `town` joined, a path
+starting with `town/` already includes the alias.
+`ls township` looks for a child named `township`. Use `ls town/town`
+for a child named `town`. A failed lookup never tries a different path.
+Leaving still takes the alias: `leave town`.
+
+From a shell on the same account, include the alias for joined reads
+whether a standalone reader or a foreground host owns the session:
+
+```text
+$ collective ls town
+DRAFT PUBLIC | Local cache; 0 peer requests
+archive/
+page-07.txt
+```
+
+Standard output contains one name per line in byte order, including names
+starting with a dot. A final `/` marks a directory; omit it when typing
+the path. Match case exactly. Use single `/` separators, never `.` or `..`
+components. The [draft name rules](../../../../docs/adrs/0018-read-only-filesystem.md#names-and-confinement)
+also exclude spaces, escapes and control characters.
+
+`ls` checks the directories along the path, asking the peer only for
+metadata missing from memory. It never opens the listed children. A name
+does not guarantee the file is available. The source notice and confirmation
+of an empty directory go to standard error. A verified empty directory
+prints no names and succeeds.
+
+An unknown or inactive alias in the shell reports `Not joined` (exit `1`).
+Invalid paths fail before lookup (`2`). A verified directory can show that
+a name is absent or a file was used as a directory (`3`, distinct messages).
+Unavailable metadata (`4`) proves neither. Unsupported formats, corrupt
+bytes and invalid directories use the same codes as `join` (`5` to `7`).
+A failed lookup or verification prints no names.
+
+## Open a verified file
+
+If you know the path, use the quoted link directly. Replace `<public-link>`
+with the full link shown by the publisher. The same link and privacy rules
+apply as for `join`.
+
+```text
+collective open '<public-link>' history/page-07.txt > copy.txt
+```
+
+This reads from the linked root, not a local name. It runs in the calling
+process or through an existing foreground host. Its temporary cache and
+connection are discarded even on failure or interruption. Any joined
+reader stays separate.
+
+If you already joined `town`, type `open town/history/page-07.txt`
+at `reader>`. From another shell under
+the same account, use the full name:
+
+```sh
+collective open town/history/page-07.txt > copy.txt
+```
+
+Use the exact case and separate names with `/`. Paths are relative to
+the snapshot. Absolute paths, `..`, empty components and directory targets
+are invalid. See the [draft name and path limits](../../../../docs/adrs/0018-read-only-filesystem.md#names-and-confinement).
+Only missing objects along this path and the file's data are requested.
+If all are still cached, the read works after the publisher stops.
+
+`open` checks the directories, file and all its data before writing any
+bytes. Standard output is the exact file, including binary data or an empty
+file, with no added newline. Standard error reports the verified path,
+full root, byte count and loopback or cache use. `--verbose` adds the
+checks performed. `VERIFIED` means the bytes match that root, not that
+the publisher is trusted, the edition is current or a durable copy exists.
+
+| Exit | What to check |
+| --- | --- |
+| `1` | `Not joined`: join first or supply the link. For an output error, discard any partial copy and check the destination. |
+| `2` | Check the link, path and that the target is a file. |
+| `3` | A verified directory has no such name, or a path component names a file instead of a directory. Check spelling and case. |
+| `4` | Required data is unavailable. Ask the publisher to serve the same edition again. |
+| `5` | A compatible reader is required. |
+| `6` | Bytes did not match their identifier and were discarded. |
+| `7` | Intact objects are malformed or inconsistent. Ask for a corrected snapshot. |
+| `130` | Interrupted. Interrupting a client does not stop its host. |
+
+At `reader>` a failed action shows its exit code and the prompt stays open.
+Read and verification failures write no file bytes. Check the exit status
+before using a redirected copy.
+
+## Remove
+
+Run `collective stop` to end all sessions for your account, then check
+`collective status` for `Stopped`. Repeating `stop` is safe. Removing the
+executable alone does not stop a running process.
+
+Delete just the copy you installed (`~/collective` if you used your home
+folder). Keep any protected store, enrollment and key. Uninstalling does
+not retire them. There is no startup item to disable. Empty temporary
+directories used for local coordination may remain. If you used the
+separate preview directory above, remove it once empty:
+
+```sh
+rm "$HOME/collective-preview/collective"
+rmdir "$HOME/collective-preview"
+```

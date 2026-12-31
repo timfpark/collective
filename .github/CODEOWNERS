@@ -1,0 +1,10 @@
+# fabrica:codeowners:start
+# Managed by `fabrica init` — mirrors merge.require_human_paths in .fabrica/config.yml.
+# Do NOT add a catch-all `*` rule here; global ownership blocks autonomous [bot] peer review.
+/.fabrica/ @timfpark
+/.github/CODEOWNERS @timfpark
+/.github/workflows/ @timfpark
+docs/adrs/ @timfpark
+/scenarios/holdout/ @timfpark
+**/AGENTS.md @timfpark
+# fabrica:codeowners:end

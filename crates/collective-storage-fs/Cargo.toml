@@ -1,0 +1,70 @@
+[package]
+name = "collective-storage-fs"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Private account storage, record protection and OS key custody for Collective."
+
+[package.metadata.collective]
+kind = "implementation"
+runtime = "io"
+
+[features]
+parity-harness = []
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+collective-object = { path = "../collective-object" }
+collective-runtime = { path = "../collective-runtime" }
+collective-storage = { path = "../collective-storage" }
+alkali.workspace = true
+getrandom.workspace = true
+guarded-memory.workspace = true
+nix = { workspace = true, features = ["fs", "user"] }
+region.workspace = true
+rusqlite = { workspace = true, features = ["limits"] }
+rustix = { workspace = true, features = ["fs", "std"] }
+sha2.workspace = true
+subtle.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+aes.workspace = true
+async-io.workspace = true
+cbc.workspace = true
+crypto-bigint.workspace = true
+futures-lite.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+rustix = { workspace = true, features = ["net"] }
+serde.workspace = true
+sha2-11.workspace = true
+zbus.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+calcifer-macos-acl.workspace = true
+swift-bridge.workspace = true
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+swift-bridge-build.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+zbus = { workspace = true, features = ["p2p"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+aes.workspace = true
+async-io.workspace = true
+cbc.workspace = true
+crypto-bigint.workspace = true
+futures-lite.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+serde.workspace = true
+sha2-11.workspace = true
+
+[lints]
+workspace = true

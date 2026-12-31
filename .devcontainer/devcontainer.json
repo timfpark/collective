@@ -1,0 +1,7 @@
+{
+  "name": "Collective",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "remoteUser": "node"
+}

@@ -1,0 +1,22 @@
+[package]
+name = "collective-sim"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Single-threaded deterministic simulator engine, virtual clock, ChaCha20 RNG isolation, crash-consistent LocalStore, and trace fingerprinting for Collective."
+
+[package.metadata.collective]
+kind = "implementation"
+runtime = "deterministic"
+
+[dependencies]
+collective-object = { path = "../collective-object" }
+collective-runtime = { path = "../collective-runtime" }
+collective-storage = { path = "../collective-storage" }
+collective-transport = { path = "../collective-transport" }
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,257 @@
+{
+  "format": "public-collection-read-v1",
+  "operation": "v1.collection.release.get",
+  "wire_version": "01",
+  "bounds": {
+    "request": 74,
+    "replies": [65542, 131081, 65541, 65541],
+    "policies": 1024,
+    "heads": 1024,
+    "response_budget": 67108864
+  },
+  "requests": {
+    "start": { "tag": 0, "collection": "genesis" },
+    "next": { "tag": 1, "collection": "genesis", "epoch": 1, "previous": "genesis" },
+    "last": { "tag": 1, "collection": "genesis", "epoch": 1023, "previous": "rotate" },
+    "current": { "tag": 2, "collection": "genesis", "policy": "genesis" },
+    "rotated": { "tag": 2, "collection": "genesis", "policy": "rotate" },
+    "prior-one": { "tag": 3, "collection": "genesis", "hash": "h1" },
+    "prior-two": { "tag": 3, "collection": "genesis", "hash": "h2" },
+    "multi": { "tag": 0, "collection": "multi" },
+    "multi-head": { "tag": 2, "collection": "multi", "policy": "multi" },
+    "future": { "tag": 0, "collection": "future-format" },
+    "future-head": { "tag": 2, "collection": "future-format", "policy": "future-format" },
+    "future-schema": { "tag": 0, "collection": "future-schema" },
+    "p1": { "object": "p1" },
+    "p2": { "object": "p2" },
+    "archive": { "object": "archive" }
+  },
+  "malformed": {
+    "draft": "8100210120a05ec04faeac95e7806f64293ad51ab33b580573aafe10eed450496823594417",
+    "version": "0200210120a05ec04faeac95e7806f64293ad51ab33b580573aafe10eed450496823594417",
+    "selector": "0104210120a05ec04faeac95e7806f64293ad51ab33b580573aafe10eed450496823594417",
+    "draft-id": "0100810120a05ec04faeac95e7806f64293ad51ab33b580573aafe10eed450496823594417",
+    "short": "0100210120a05ec04faeac95e7806f64293ad51ab33b580573aafe10eed4504968235944",
+    "extra": "0100210120a05ec04faeac95e7806f64293ad51ab33b580573aafe10eed45049682359441700",
+    "zero-epoch": "0101210120a05ec04faeac95e7806f64293ad51ab33b580573aafe10eed4504968235944170001012064b6af6d392dc6afe3553acecb47c0f19b469e6c586efe0459926707cbe7ef9e",
+    "overlong": "0101210120a05ec04faeac95e7806f64293ad51ab33b580573aafe10eed450496823594417810001012064b6af6d392dc6afe3553acecb47c0f19b469e6c586efe0459926707cbe7ef9e",
+    "epoch-1024": "0101210120a05ec04faeac95e7806f64293ad51ab33b580573aafe10eed450496823594417800801012064b6af6d392dc6afe3553acecb47c0f19b469e6c586efe0459926707cbe7ef9e",
+    "draft-cid": "0102210120a05ec04faeac95e7806f64293ad51ab33b580573aafe10eed45049682359441781012064b6af6d392dc6afe3553acecb47c0f19b469e6c586efe0459926707cbe7ef9e",
+    "draft-hash": "0103210120a05ec04faeac95e7806f64293ad51ab33b580573aafe10eed45049682359441781200591bcb6a4c908ada153a5bfa0aac4ec6c4eeb7320dd4c4c8bb9cdb3dbfc80a1",
+    "over-limit": ["0100", { "repeat": "00", "count": 73 }]
+  },
+  "replies": {
+    "base": { "request": "start", "more": false, "record": "genesis" },
+    "more": { "request": "start", "more": true, "record": "genesis" },
+    "rotation": { "request": "next", "more": false, "certificate": "daily", "record": "rotate" },
+    "alternate": { "request": "next", "more": false, "certificate": "recovery", "record": "rotate" },
+    "rival": { "request": "next", "more": false, "certificate": "other-branch", "record": "rival" },
+    "h1": { "request": "current", "record": "h1" },
+    "h2": { "request": "current", "record": "h2" },
+    "h3": { "request": "current", "record": "h3" },
+    "refresh": { "request": "current", "record": "refresh" },
+    "rotated": { "request": "rotated", "record": "rotated" },
+    "recovered": { "request": "rotated", "record": "clean-recovery" },
+    "prior-one": { "request": "prior-one", "record": "h1" },
+    "prior-two": { "request": "prior-two", "record": "h2" },
+    "multi": { "request": "multi", "more": false, "record": "multi" },
+    "a": { "request": "multi-head", "record": "multi-a" },
+    "b": { "request": "multi-head", "record": "multi-b" },
+    "c": { "request": "multi-head", "record": "multi-c" },
+    "ac": { "request": "multi-head", "record": "multi-a-c" },
+    "future": { "request": "future", "more": false, "record": "future-format" },
+    "future-head": { "request": "future-head", "record": "after-future-pin" },
+    "unsupported-pin": { "request": "future", "more": true, "record": "future-format" },
+    "unsupported-schema": { "request": "future-schema", "more": true, "record": "future-schema" },
+    "wrong-genesis": { "request": "start", "more": false, "record": "different-salt" },
+    "wrong-policy": { "request": "next", "more": false, "certificate": "daily", "record": "wrong-cid-before-parse" },
+    "wrong-endorsement": { "request": "next", "more": false, "certificate": "bad-governance-signature", "record": "rotate" },
+    "wrong-step": { "request": "next", "more": false, "certificate": "wrong-policy-seq", "record": "rotate" },
+    "wrong-history": { "request": "prior-one", "record": "h2" },
+    "wrong-id": { "request": "current", "record": "same-files-other-collection" },
+    "bad-signature": { "request": "current", "record": "changed-target" },
+    "unauthorized": { "request": "current", "record": "wrong-role" },
+    "bad-parent": { "request": "current", "record": "bad-first-parent" },
+    "bad-number": { "request": "current", "record": "bad-first-number" },
+    "not-commit": { "request": "current", "record": "page-target" },
+    "new-head": { "request": "current", "record": "head-version" },
+    "draft-head": { "request": "current", "record": "draft-head" },
+    "max-head": { "request": "current", "record": "head-65536" },
+    "oversize-head": { "request": "current", "record": "head-65537" },
+    "new-wire": { "request": "start", "raw_hex": "0200" },
+    "draft-wire": { "request": "start", "raw_hex": "8100" },
+    "reserved": { "request": "start", "raw_hex": "ff00" },
+    "bad-flag": { "request": "start", "raw_hex": "0100020100" },
+    "overlong-length": { "request": "start", "raw_hex": "010000810000" },
+    "over-limit": { "request": "start", "raw_hex": "010000818004" },
+    "empty": { "request": "start", "raw_hex": "01000000" },
+    "truncated": { "request": "start", "raw_hex": "0100000200" },
+    "trailing": { "request": "start", "raw_hex": "010000010000" },
+    "wrong-tag": { "request": "start", "raw_hex": "01020100" },
+    "absent": { "request": "start", "error": "NotFound" },
+    "denied": { "request": "start", "error": "Rejected" },
+    "offline": { "request": "start", "error": "Unreachable" },
+    "busy": { "request": "start", "error": "Overloaded" },
+    "expired": { "request": "current", "error": "TimedOut" },
+    "cancelled-rotated": { "request": "rotated", "error": "Cancelled" },
+    "missing-policy": { "request": "next", "error": "NotFound" },
+    "missing-head": { "request": "prior-one", "error": "NotFound" },
+    "missing-target": { "request": "p2", "error": "NotFound" },
+    "denied-target": { "request": "p1", "error": "Rejected" },
+    "corrupt": { "request": "p2", "object": "p1" },
+    "p1": { "request": "p1", "object": "p1" },
+    "p2": { "request": "p2", "object": "p2" },
+    "archive": { "request": "archive", "object": "archive" }
+  },
+  "traces": [
+    {
+      "id": "first-update-replay-rollback",
+      "collection": "genesis",
+      "checks": [
+        { "receive": ["base", "h1", "p1"], "expect": "Advance", "floor": "0:1", "proven": "h1" },
+        { "receive": ["base", "h2", "p2"], "expect": "Advance", "floor": "0:2", "proven": "h2" },
+        { "receive": ["base", "h2"], "expect": "Replay", "floor": "0:2", "proven": "h2" },
+        { "receive": ["base", "h1"], "expect": "Protocol/HeadRollback", "floor": "0:2", "proven": "h2" }
+      ]
+    },
+    {
+      "id": "paged-policy-and-signed-history",
+      "collection": "genesis",
+      "checks": [
+        { "receive": ["more", "rotation", "rotated", "prior-two", "prior-one", "p1", "p2"], "minimum": "1:7", "expect": "Refresh", "floor": "1:7", "proven": "rotated" },
+        { "receive": ["more", "alternate", "rotated"], "expect": "Replay", "floor": "1:7", "proven": "rotated" },
+        { "receive": ["base"], "expect": "Protocol/PolicyRollback", "floor": "1:7", "proven": "rotated" }
+      ]
+    },
+    {
+      "id": "floor-before-target",
+      "collection": "genesis",
+      "checks": [
+        { "receive": ["base", "h1", "p1"], "expect": "Advance", "floor": "0:1", "proven": "h1" },
+        { "receive": ["base", "h2", "missing-target"], "expect": "Gap/MissingTarget", "floor": "0:2", "proven": "h1" },
+        { "receive": ["base", "h1"], "expect": "Protocol/HeadRollback", "floor": "0:2", "proven": "h1" },
+        { "receive": ["base", "h2", "corrupt"], "expect": "IntegrityMismatch", "floor": "0:2", "proven": "h1" },
+        { "receive": ["base", "h2", "p2"], "expect": "Replay", "floor": "0:2", "proven": "h2" }
+      ]
+    },
+    {
+      "id": "only-signed-predecessors",
+      "collection": "genesis",
+      "checks": [
+        { "receive": ["base", "h2", "missing-head"], "expect": "Gap/MissingHead", "floor": "0:2", "proven": null },
+        { "receive": ["base", "h2", "wrong-history"], "expect": "MalformedResponse", "floor": "0:2", "proven": null },
+        { "receive": ["base", "h2", "prior-one", "denied-target"], "expect": "Rejected", "floor": "0:2", "proven": null },
+        { "receive": ["base", "h2", "prior-one", "p1", "p2"], "expect": "Replay", "floor": "0:2", "proven": "h2" }
+      ]
+    },
+    {
+      "id": "stale-then-equivocation",
+      "collection": "genesis",
+      "checks": [
+        { "receive": ["base", "h1", "p1"], "expect": "Advance", "floor": "0:1", "proven": "h1" },
+        { "receive": ["base", "refresh"], "now": "20", "expect": "Refresh", "floor": "0:2", "proven": "refresh" },
+        { "receive": ["base", "refresh"], "now": "21", "expect": "Stale", "floor": "0:2", "proven": "refresh" },
+        { "receive": ["base", "h2"], "expect": "Conflict/EquivocationProof", "floor": "0:2", "proven": "h1" },
+        { "receive": ["base", "h3"], "expect": "Protocol/EpochFrozen", "floor": "0:2", "proven": "h1" },
+        { "receive": ["more", "rotation", "recovered", "p2"], "expect": "Advance", "floor": "1:7", "proven": "clean-recovery" }
+      ]
+    },
+    {
+      "id": "governance-fork-and-late-overlap",
+      "collection": "genesis",
+      "checks": [
+        { "receive": ["more", "rotation", "cancelled-rotated"], "expect": "Cancelled", "floor": null, "proven": null },
+        { "receive": ["more", "rival"], "expect": "Conflict/GovernanceForkConflict", "floor": null, "proven": null },
+        { "receive": ["more", "alternate"], "expect": "Conflict/PolicyEquivocationProof", "floor": null, "proven": null }
+      ]
+    },
+    {
+      "id": "all-publisher-candidates",
+      "collection": "multi",
+      "checks": [
+        { "receive": ["multi", "a", "p1"], "expect": "Advance", "floor": "0:1", "proven": "multi-a" },
+        { "receive": ["multi", "b"], "expect": "Conflict/ConcurrentHeadConflict", "floor": "0:1", "proven": null },
+        { "receive": ["multi", "c"], "expect": "Conflict/ConcurrentHeadConflict", "floor": "0:1", "proven": null },
+        { "receive": ["multi", "ac"], "expect": "Conflict/EquivocationProof", "floor": "0:1", "proven": null }
+      ]
+    },
+    {
+      "id": "pin-before-request",
+      "collection": "future-format",
+      "checks": [
+        { "receive": ["future", "future-head", "p1"], "expect": "Advance", "floor": "0:1", "proven": "after-future-pin" },
+        { "receive": ["unsupported-pin"], "expect": "PolicyGap/UnsupportedFormat", "floor": "0:1", "proven": "after-future-pin" }
+      ]
+    },
+    {
+      "id": "schema-before-request",
+      "collection": "future-schema",
+      "checks": [
+        { "receive": ["unsupported-schema"], "expect": "PolicyGap/UnsupportedSchema" }
+      ]
+    },
+    {
+      "id": "first-failure-before-commit",
+      "collection": "genesis",
+      "checks": [
+        { "receive": ["absent"], "expect": "NotFound" },
+        { "receive": ["denied"], "expect": "Rejected" },
+        { "receive": ["offline"], "expect": "Unreachable" },
+        { "receive": ["busy"], "expect": "Overloaded" },
+        { "receive": ["base", "expired"], "expect": "TimedOut" },
+        { "receive": ["wrong-genesis"], "expect": "Peer/GenesisBindingMismatch" },
+        { "receive": ["more", "wrong-policy"], "expect": "Peer/CidMismatch" },
+        { "receive": ["more", "wrong-step"], "expect": "Protocol/PolicySequenceMismatch" },
+        { "receive": ["more", "wrong-endorsement"], "expect": "Protocol/InvalidSignature" },
+        { "receive": ["more", "missing-policy"], "expect": "PolicyGap/MissingPolicy" },
+        { "receive": ["base", "wrong-id"], "expect": "Protocol/CollectionIdMismatch" },
+        { "receive": ["base", "bad-signature"], "expect": "Protocol/InvalidSignature" },
+        { "receive": ["base", "unauthorized"], "expect": "Protocol/UnauthorizedSigner" },
+        { "receive": ["base", "new-head"], "expect": "PolicyGap/UnsupportedFormat" },
+        { "receive": ["base", "draft-head"], "expect": "PolicyGap/DraftNotAllowed" },
+        { "receive": ["base", "max-head"], "expect": "Protocol/MalformedEncoding" },
+        { "receive": ["base", "oversize-head"], "expect": "MalformedResponse" },
+        { "receive": ["base", "h1"], "minimum": "0:2", "expect": "Protocol/HeadRollback" },
+        { "receive": ["base", "bad-number"], "expect": "Protocol/PublicationMismatch", "floor": "0:1" }
+      ]
+    },
+    {
+      "id": "wrong-public-parent",
+      "collection": "genesis",
+      "checks": [
+        { "receive": ["base", "bad-parent", "p2"], "expect": "Protocol/ParentMismatch", "floor": "0:1" }
+      ]
+    },
+    {
+      "id": "index-is-not-authority",
+      "collection": "genesis",
+      "checks": [
+        { "receive": ["base", "not-commit", "archive"], "expect": "PostCid/WrongEntityType", "floor": "0:1" }
+      ]
+    },
+    {
+      "id": "local-budget",
+      "collection": "genesis",
+      "budget": 216,
+      "checks": [
+        { "receive": ["base", "h1"], "expect": "Local/ResourceLimit" }
+      ]
+    },
+    {
+      "id": "framing",
+      "collection": "genesis",
+      "checks": [
+        { "receive": ["new-wire"], "expect": "UnsupportedVersion" },
+        { "receive": ["draft-wire"], "expect": "UnsupportedVersion" },
+        { "receive": ["reserved"], "expect": "MalformedResponse" },
+        { "receive": ["bad-flag"], "expect": "MalformedResponse" },
+        { "receive": ["overlong-length"], "expect": "MalformedResponse" },
+        { "receive": ["over-limit"], "expect": "MalformedResponse" },
+        { "receive": ["empty"], "expect": "MalformedResponse" },
+        { "receive": ["truncated"], "expect": "MalformedResponse" },
+        { "receive": ["trailing"], "expect": "MalformedResponse" },
+        { "receive": ["wrong-tag"], "expect": "MalformedResponse" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,590 @@
+{
+  "format": "draft-namespaced-policy-record-v0",
+  "status": "unstable-draft",
+  "spec": "../../formats/draft-namespaced-policy-record-v0.md",
+  "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+  "entity_type": "policy-record",
+  "schema_version": 1,
+  "fixture_sig_convention": "sha256_role_pk_transcript",
+  "valid": [
+    {
+      "id": "genesis",
+      "file": "valid/genesis.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640100424242424242424242424242424242424242424242424242424242424242424281818181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f010220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf01",
+      "policy_seq": 0,
+      "collection_id": "col-81812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10",
+      "policy_cid": "818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e",
+      "next_policy_format_hex": "8181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401"
+    },
+    {
+      "id": "rotation",
+      "file": "valid/rotation.bin",
+      "raw_hex": "8101818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e81820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264010181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e8184818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "policy_seq": 1,
+      "collection_id": "col-81812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10",
+      "policy_cid": "8181205a4f94b1ef08eef3837f9266ee599d5372f0556fbe9b79d8c2c12d59b358580f",
+      "next_policy_format_hex": "8184818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401",
+      "endorsement_hex": "00434f4c434f4c4c818181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10018181205a4f94b1ef08eef3837f9266ee599d5372f0556fbe9b79d8c2c12d59b358580f0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20c41fa08a4277eb9907e40cbcb51f8310ecc47bb56fdf31dcfcd820680ca8fe8a20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20fbb1b7e0a0c6e05e4dde8e28af4284937de628e64b45a88e469a97ff3c3814b5",
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e76310081812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000000000000000018181205a4f94b1ef08eef3837f9266ee599d5372f0556fbe9b79d8c2c12d59b358580f"
+    },
+    {
+      "id": "migration",
+      "file": "valid/migration.bin",
+      "raw_hex": "81018181205a4f94b1ef08eef3837f9266ee599d5372f0556fbe9b79d8c2c12d59b358580f81820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264010281812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10008181205a4f94b1ef08eef3837f9266ee599d5372f0556fbe9b79d8c2c12d59b358580f8184818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72648001020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "policy_seq": 2,
+      "collection_id": "col-81812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10",
+      "policy_cid": "8184409d4715701bba8159284173e9ed93d95b27bccb325e2627c8a6732e3e22bce009e01790f38d72380ccabd13cba01572fdd5c4c9b49635f4d67aa645b0d5e8f757",
+      "next_policy_format_hex": "8184818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72648001",
+      "endorsement_hex": "00434f4c434f4c4c818181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10028184409d4715701bba8159284173e9ed93d95b27bccb325e2627c8a6732e3e22bce009e01790f38d72380ccabd13cba01572fdd5c4c9b49635f4d67aa645b0d5e8f7570220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f2059a277ccedf1328f7ac0c8930443ec931793ae0426f04aa912d82bb9ac7c1aaf20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f20d9afaaf691d20a13842c51da03ee52ea2cc71a43894f9dc4a32244e03cb36238",
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e76310081812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000000000000000028184409d4715701bba8159284173e9ed93d95b27bccb325e2627c8a6732e3e22bce009e01790f38d72380ccabd13cba01572fdd5c4c9b49635f4d67aa645b0d5e8f757",
+      "signed_head": {
+        "raw_hex": "00434f4c434f4c4c828181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10028184409d4715701bba8159284173e9ed93d95b27bccb325e2627c8a6732e3e22bce009e01790f38d72380ccabd13cba01572fdd5c4c9b49635f4d67aa645b0d5e8f75701818120145361a3fcda0b3280e7cdc0956c7a739f6ba29919435e348683e6bf4edb6824000000000120c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf2029d3fb7ce1a89c3019a902b9f7e2c0c32808cad1c9820bf501825394df369ef3",
+        "expected_transcript_hex": "636f6c6c6563746976652e686561642e7631008181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10028184409d4715701bba8159284173e9ed93d95b27bccb325e2627c8a6732e3e22bce009e01790f38d72380ccabd13cba01572fdd5c4c9b49635f4d67aa645b0d5e8f75701818120145361a3fcda0b3280e7cdc0956c7a739f6ba29919435e348683e6bf4edb682400000000",
+        "expected_head_hash_hex": "8440969373f61c8e071c70f6954998f5c51c34e529a732f24af01a4c36a41c81c4100e609d5512b662c986cd1f9ede890dbd4d92324c7a0ba507dc36186869cdbb3f"
+      }
+    }
+  ],
+  "boundary": [
+    {
+      "id": "schedule-127",
+      "file": "boundary/schedule-127.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640100424242424242424242424242424242424242424242424242424242424242424281818181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72647f01010110010101a001",
+      "policy_seq": 0,
+      "collection_id": "col-8181207b124a10fcabe4afb6a7b79d7fc030ff91935b9a973bdc354d5c8928660ea3aa",
+      "policy_cid": "818120c551e8cb949e99206b0823ac6ce4eed73beeafccb64ad2d07acf17395228e891",
+      "next_policy_format_hex": "8181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72647f",
+      "activation_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "policy_gap",
+        "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+        "entity_type": "policy-record",
+        "schema_version": "127"
+      }
+    },
+    {
+      "id": "schedule-128",
+      "file": "boundary/schedule-128.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640100424242424242424242424242424242424242424242424242424242424242424281818181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264800101010110010101a001",
+      "policy_seq": 0,
+      "collection_id": "col-81812078419c1e8c5e2408be0aca40cc00438f7b19ba5a3d251504a53c64db83fb3985",
+      "policy_cid": "8181200a8a42ae8f179b9eb312e6b55d1fec70569257f68f8a498ca7e54ca63a1e6ad2",
+      "next_policy_format_hex": "8181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72648001",
+      "activation_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "policy_gap",
+        "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+        "entity_type": "policy-record",
+        "schema_version": "128"
+      }
+    },
+    {
+      "id": "schedule-u64-max",
+      "file": "boundary/schedule-u64-max.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640100424242424242424242424242424242424242424242424242424242424242424281818181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264ffffffffffffffffff0101010110010101a001",
+      "policy_seq": 0,
+      "collection_id": "col-818120c290cdef208afeb51e153767eee9b5dd5f04327afae21e81dd1898a0a241da82",
+      "policy_cid": "818120d065cf24dfae14f7633b24198844c332ac6cd645c008c48fc38cc7f8488519f0",
+      "next_policy_format_hex": "8181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264ffffffffffffffffff01",
+      "activation_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "policy_gap",
+        "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+        "entity_type": "policy-record",
+        "schema_version": "18446744073709551615"
+      }
+    },
+    {
+      "id": "schedule-other-uuid",
+      "file": "boundary/schedule-other-uuid.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401004242424242424242424242424242424242424242424242424242424242424242818181818181828981acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640101010110010101a001",
+      "policy_seq": 0,
+      "collection_id": "col-8181203603faa4f6febca0aa8eaf38506d8e17136e8e703a53e99878695b558d6e1d3b",
+      "policy_cid": "818120df66523433255d1fffd0ff6a7a142f602733c239ac6984ac59ecba6b4a097b17",
+      "next_policy_format_hex": "81818181828981acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401",
+      "activation_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "policy_gap",
+        "namespace_uuid": "8981acf7bf5c45e5885c6dc4fd70e5d7",
+        "entity_type": "policy-record",
+        "schema_version": "1"
+      }
+    },
+    {
+      "id": "schedule-other-type",
+      "file": "boundary/schedule-other-type.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640100424242424242424242424242424242424242424242424242424242424242424281818181818182d767acf7bf5c45e5885c6dc4fd70e5d740707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070700101010110010101a001",
+      "policy_seq": 0,
+      "collection_id": "col-81812068ad689a5b82e24ed5f62791df142fb2a0a08d62cbf05d5666c04f909973dc15",
+      "policy_cid": "8181207aac2e51236dc0c0f843fdcb6c5376106d9cb892384605d43a7714add5e5d0c9",
+      "next_policy_format_hex": "8181818182d767acf7bf5c45e5885c6dc4fd70e5d7407070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707001",
+      "activation_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "policy_gap",
+        "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+        "entity_type": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+        "schema_version": "1"
+      }
+    },
+    {
+      "id": "schedule-legacy",
+      "file": "boundary/schedule-legacy.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640100424242424242424242424242424242424242424242424242424242424242424281818181818181d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640101010110010101a001",
+      "policy_seq": 0,
+      "collection_id": "col-818120dc29a4e353f9f10898fadff5932b5c9c480d060a709a41426e95659d43ca2f59",
+      "policy_cid": "818120ac666d6d068692408a6d8dfcb2d46fe8493f27e42e90ef5ff57b51ec9a015910",
+      "next_policy_format_hex": "8181818181d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401",
+      "activation_error": {
+        "variant": "UnsupportedFormat",
+        "fault_attribution": "policy_gap",
+        "field": "SerializationCodec",
+        "id": 129,
+        "reason": "Unknown"
+      }
+    }
+  ],
+  "malformed": [
+    {
+      "id": "genesis-other-uuid",
+      "file": "malformed/genesis-other-uuid.bin",
+      "raw_hex": "8100818200008981acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401",
+      "policy_seq": 0,
+      "collection_id": "col-81812055f83c67f1185968b48214cfc6c833b26138526371f28749099fb49e855f8ece",
+      "policy_cid": "818120d82c1ee3e8f24530f811860b0c376efe6614037083beb395590a25d16bda0123",
+      "expected_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "policy_gap",
+        "namespace_uuid": "8981acf7bf5c45e5885c6dc4fd70e5d7",
+        "entity_type": "policy-record",
+        "schema_version": "1"
+      }
+    },
+    {
+      "id": "successor-other-uuid",
+      "file": "malformed/successor-other-uuid.bin",
+      "raw_hex": "8101818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e818200008981acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264010181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e8184818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "policy_seq": 1,
+      "collection_id": "col-81812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10",
+      "policy_cid": "81812051e0cfcb394ed6a17f057affb33bfabf5389955e0d450111ec40da947fdcff3c",
+      "endorsement_hex": "00434f4c434f4c4c818181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f100181812051e0cfcb394ed6a17f057affb33bfabf5389955e0d450111ec40da947fdcff3c0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20eed3f1a1b1dc1d55aeeab395634d674c6c9f1e88ea4961803f4763524193a3f920202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f203c11ef0510a59122a87a8cd128acd4d57d3f4008349c00a8818ac7986a47d576",
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e76310081812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10000000000000000181812051e0cfcb394ed6a17f057affb33bfabf5389955e0d450111ec40da947fdcff3c",
+      "expected_error": {
+        "variant": "NonCanonicalSchema",
+        "fault_attribution": "protocol",
+        "expected": {
+          "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+          "entity_type": "policy-record",
+          "schema_version": "1"
+        },
+        "actual": {
+          "namespace_uuid": "8981acf7bf5c45e5885c6dc4fd70e5d7",
+          "entity_type": "policy-record",
+          "schema_version": "1"
+        }
+      }
+    },
+    {
+      "id": "genesis-other-type",
+      "file": "malformed/genesis-other-type.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f727801",
+      "policy_seq": 0,
+      "collection_id": "col-8181209c18aff337114ff4dd0908e930a6a909bc0488b1696d502f0bb66d09e7eee18f",
+      "policy_cid": "8181201ca8921e5839752449e410a8fbe80bb5ce88a5f70414d899262b9d022d4d9121",
+      "expected_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "policy_gap",
+        "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+        "entity_type": "policy-recorx",
+        "schema_version": "1"
+      }
+    },
+    {
+      "id": "successor-other-type",
+      "file": "malformed/successor-other-type.bin",
+      "raw_hex": "8101818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e81820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7278010181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e8184818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "policy_seq": 1,
+      "collection_id": "col-81812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10",
+      "policy_cid": "818120b576acd9786876fdabe9834ef0e588a501b6815a0b745f470db01885b801c047",
+      "endorsement_hex": "00434f4c434f4c4c818181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1001818120b576acd9786876fdabe9834ef0e588a501b6815a0b745f470db01885b801c0470220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f206506ae5b445a90b847cedfb4a36c29129fb6d753be0f40e4b35184f94691542220202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f207f709a54aa183d3253a4f1685b27b0b788b16131af77cecd55d5c06ac89b8c39",
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e76310081812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f100000000000000001818120b576acd9786876fdabe9834ef0e588a501b6815a0b745f470db01885b801c047",
+      "expected_error": {
+        "variant": "NonCanonicalSchema",
+        "fault_attribution": "protocol",
+        "expected": {
+          "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+          "entity_type": "policy-record",
+          "schema_version": "1"
+        },
+        "actual": {
+          "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+          "entity_type": "policy-recorx",
+          "schema_version": "1"
+        }
+      }
+    },
+    {
+      "id": "genesis-future-version",
+      "file": "malformed/genesis-future-version.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72648102",
+      "policy_seq": 0,
+      "collection_id": "col-818120274da2687f9fcb3afdfa2ff6a8419d0bffdb92fd8417fa2aced68ef356b0039d",
+      "policy_cid": "8181201dc99fa6b9e1f8e122d6c6286dc6cf327fe59ce7b5a2e2369f60c07b8110c8a6",
+      "expected_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "policy_gap",
+        "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+        "entity_type": "policy-record",
+        "schema_version": "257"
+      }
+    },
+    {
+      "id": "successor-future-version",
+      "file": "malformed/successor-future-version.bin",
+      "raw_hex": "8101818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e81820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726481020181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e8184818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "policy_seq": 1,
+      "collection_id": "col-81812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10",
+      "policy_cid": "8181208b94da24e4ef58872a567d2bd78445c58857b8584528df36e9ebbf0e6f0eab9a",
+      "endorsement_hex": "00434f4c434f4c4c818181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10018181208b94da24e4ef58872a567d2bd78445c58857b8584528df36e9ebbf0e6f0eab9a0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20633fe9889eefe1bb0082f784e10988cd01b1aca9e65d939883f2dbde8fb1dea120202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f201eca50fcac225d39725293221e2d8ead335f3ee98d5ffe57cbfddcef032966b2",
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e76310081812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000000000000000018181208b94da24e4ef58872a567d2bd78445c58857b8584528df36e9ebbf0e6f0eab9a",
+      "expected_error": {
+        "variant": "NonCanonicalSchema",
+        "fault_attribution": "protocol",
+        "expected": {
+          "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+          "entity_type": "policy-record",
+          "schema_version": "1"
+        },
+        "actual": {
+          "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+          "entity_type": "policy-record",
+          "schema_version": "257"
+        }
+      }
+    },
+    {
+      "id": "genesis-maximum-version",
+      "file": "malformed/genesis-maximum-version.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264ffffffffffffffffff01",
+      "policy_seq": 0,
+      "collection_id": "col-81812040f5f9b1f1375b8a748564a15fa2f2e2dcc211205852b7987f147d306cf1c2ec",
+      "policy_cid": "8181202c2edc1295910115330d0d6bc71e70931a4ef4ab96bad58d764c9d322a746fab",
+      "expected_error": {
+        "variant": "UnsupportedSchema",
+        "fault_attribution": "policy_gap",
+        "namespace_uuid": "d767acf7bf5c45e5885c6dc4fd70e5d7",
+        "entity_type": "policy-record",
+        "schema_version": "18446744073709551615"
+      }
+    },
+    {
+      "id": "version-zero",
+      "file": "malformed/version-zero.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640000424242424242424242424242424242424242424242424242424242424242424281818181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640101010110010101a001",
+      "policy_seq": 0,
+      "collection_id": "col-818120f18a7e11f1ae02f31bcd8445c15458a38c8ba109fde6695b794d3d888a09874f",
+      "policy_cid": "818120617afb0ce9ff9d7ca53ff9004b13de4e932ea640faace1d55c0bae2f8f2b9e74",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "pin-version-zero",
+      "file": "malformed/pin-version-zero.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640100424242424242424242424242424242424242424242424242424242424242424281818181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640001010110010101a001",
+      "policy_seq": 0,
+      "collection_id": "col-818120ab8e58d6a2906fabc7385c50cc55e239b05c07e408be71f8a15afcd85fb5bc23",
+      "policy_cid": "818120fe444cd6c9bd5ee4a751c4525ec18c9e009fe5b683d9e72ba24408df798390c0",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "version-overlong",
+      "file": "malformed/version-overlong.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264810000424242424242424242424242424242424242424242424242424242424242424281818181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640101010110010101a001",
+      "policy_seq": 0,
+      "collection_id": "col-8181206bcf73f1f6de1b9f104137991b3e67c918e4f562d90c3f4a6202c8ef1dd2a68a",
+      "policy_cid": "818120490425ff391c955b96c9664f0c468d5beb40e3d729374e5739b16d0f3855ceb0",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "pin-version-overlong",
+      "file": "malformed/pin-version-overlong.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640100424242424242424242424242424242424242424242424242424242424242424281818181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264810001010110010101a001",
+      "policy_seq": 0,
+      "collection_id": "col-818120dcd69175d8feb93cc69a89eaab727916c0532f3b76c3b740bd7af8f5eddd32c9",
+      "policy_cid": "8181205b6ecc85cfd07e3a01b24b5cd878939da88da011b9a68729724c5c69996269c9",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "version-overflow",
+      "file": "malformed/version-overflow.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72648080808080808080800200424242424242424242424242424242424242424242424242424242424242424281818181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640101010110010101a001",
+      "policy_seq": 0,
+      "collection_id": "col-818120d6cfff817d02d71f894ee0e2b792ec2f7ff9db7e06e37604222bbd12f01bf296",
+      "policy_cid": "81812018fe9b9569aa754acc862ac19845de0f180dbbd2488346929f42ccb8f35bfc1e",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "pin-version-overflow",
+      "file": "malformed/pin-version-overflow.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640100424242424242424242424242424242424242424242424242424242424242424281818181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72648080808080808080800201010110010101a001",
+      "policy_seq": 0,
+      "collection_id": "col-81812079dd2efc8c35c8c11951f02a44f9d3cf73cc6ea377cbe1839ac5f4e78728e507",
+      "policy_cid": "8181208de21cd90e71de4218b3659859f637c080468778effb002de34fc5474d8a684d",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "version-truncated",
+      "file": "malformed/version-truncated.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726480",
+      "policy_seq": 0,
+      "collection_id": "col-81812054b9509948da7d2fcf4f2ea12ea7bd7de96f96f7cb7f734ded4a6cba649bb48c",
+      "policy_cid": "8181206a9e4c2d145cbf4fcd42ebb050bde3caf864e465d8296110a63f8228cbe6a564",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "pin-version-truncated",
+      "file": "malformed/pin-version-truncated.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640100424242424242424242424242424242424242424242424242424242424242424281818181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726480",
+      "policy_seq": 0,
+      "collection_id": "col-8181202b561c80ba90cf99fe8f5fd13a2d699be7b681584e80554799293ee09dd3fab2",
+      "policy_cid": "818120d4223e4dd91246abc88142a03750ab705710bead72a12b1c6cd50dd4d8289c6b",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "short-uuid",
+      "file": "malformed/short-uuid.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5",
+      "policy_seq": 0,
+      "collection_id": "col-8181203d29cbd41f6de62ca2c73668d3725f26a48c69a16baf585e6e8da30ed5641696",
+      "policy_cid": "818120faf45166209e450bfed6cd3481db0f650ce967524eaff3e5bb1809a232471752",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "overlong-length",
+      "file": "malformed/overlong-length.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d78d00706f6c6963792d7265636f726401",
+      "policy_seq": 0,
+      "collection_id": "col-8181209a953850998c9c8b22d20b38cfe6c3d1bb4af9e8742a9481fd713966d177ae2c",
+      "policy_cid": "818120f46b248835557365b7ffdc647693ff7d163efc634757a48c43794bc8d0f9d92f",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "invalid-type",
+      "file": "malformed/invalid-type.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d506f6c6963792d7265636f726401",
+      "policy_seq": 0,
+      "collection_id": "col-8181204122fdab154c7de2f3a9a1373787fb90b03a7481a81f3e4936e5bc688dac4601",
+      "policy_cid": "81812085b2ba8653567dd192cde39c924349d9901fa003004ab956d9dad0b578de6de6",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "pin-invalid-type",
+      "file": "malformed/pin-invalid-type.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640100424242424242424242424242424242424242424242424242424242424242424281818181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963795f7265636f72640101010110010101a001",
+      "policy_seq": 0,
+      "collection_id": "col-818120be7c10bbefd677986d99e16c536013f1841db0d4e66178c949bebd150a060a92",
+      "policy_cid": "8181203f59b0821c25d396f99e6337de54866c3e5ba5d22f79ee7b83b0d28610bd140e",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "pin-reserved-codec",
+      "file": "malformed/pin-reserved-codec.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401004242424242424242424242424242424242424242424242424242424242424242818181818181ffd767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640101010110010101a001",
+      "policy_seq": 0,
+      "collection_id": "col-8181207402ff637472df7fd5d84d23c568aa144fac6d268c109dbfad2ded3a580c266c",
+      "policy_cid": "8181202a8b5a4ee02fc8e02333d81e4a68cc273a0e37223fcc35ac21c485625119c7d1",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "legacy-body-under-82",
+      "file": "malformed/legacy-body-under-82.bin",
+      "raw_hex": "81008182000089810042424242424242424242424242424242424242424242424242424242424242428181818181818181020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f010220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf01",
+      "policy_seq": 0,
+      "collection_id": "col-818120c4dfb821225aeb70ddc3c8d7431b0f81cfc494555634bd8d19055cecfcf760fa",
+      "policy_cid": "8181203e4d187229e5e43a9f5cfe300e66b6449e332a5e30ec5dc482e29d7426e06f77",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "namespaced-body-under-81",
+      "file": "malformed/namespaced-body-under-81.bin",
+      "raw_hex": "810081810000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f72640100424242424242424242424242424242424242424242424242424242424242424281818181818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f010220a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf20b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf01",
+      "policy_seq": 0,
+      "collection_id": "col-81812062a3d79ee7a3f6fafa43ddd3fa943a19547733e29f63ccff30331d58ba53e153",
+      "policy_cid": "818120eac156b9a81d12ec66c4edbf99e422bec5bd1d47d48e46870a236dadfa4b00a2",
+      "expected_error": {
+        "variant": "UnsupportedFormat",
+        "fault_attribution": "policy_gap",
+        "field": "SerializationCodec",
+        "id": 129,
+        "reason": "Unknown"
+      }
+    },
+    {
+      "id": "successor-wrong-serialization",
+      "file": "malformed/successor-wrong-serialization.bin",
+      "raw_hex": "8101818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e81810000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264010181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e8184818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "policy_seq": 1,
+      "collection_id": "col-81812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10",
+      "policy_cid": "8181209ad65aa49b478734daea82870e4ed98aeb3683c30e175db5c2b3a85e62375297",
+      "endorsement_hex": "00434f4c434f4c4c818181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10018181209ad65aa49b478734daea82870e4ed98aeb3683c30e175db5c2b3a85e623752970220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20e7c7edc2766f97cd499f537212c7866e716272b444870bd882f34a90ba9e9e2b20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20e747d106d0f0e3507459aab948ab8aad9a4337a92c78c79343bee45af82fffa5",
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e76310081812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000000000000000018181209ad65aa49b478734daea82870e4ed98aeb3683c30e175db5c2b3a85e62375297",
+      "expected_error": {
+        "variant": "UnsupportedFormat",
+        "fault_attribution": "policy_gap",
+        "field": "SerializationCodec",
+        "id": 129,
+        "reason": "Unknown"
+      }
+    },
+    {
+      "id": "untagged-predecessor",
+      "file": "malformed/untagged-predecessor.bin",
+      "raw_hex": "8101818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e81820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264010181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e8184818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "policy_seq": 1,
+      "collection_id": "col-81812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10",
+      "policy_cid": "818120834103bec1e4c950c56a2749e7d390f4c636de804d19bb5602552406ff44de97",
+      "endorsement_hex": "00434f4c434f4c4c818181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1001818120834103bec1e4c950c56a2749e7d390f4c636de804d19bb5602552406ff44de970220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f207d4f5f901e00f05a0092f57d028603b2701f0213c6be7703989e895acb9d2d7320202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f2055dc6e78156c9561ed88ac212c501deff8fe33f81b5fa0da928e286f25fa3ab0",
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e76310081812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f100000000000000001818120834103bec1e4c950c56a2749e7d390f4c636de804d19bb5602552406ff44de97",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "keyed-predecessor",
+      "file": "malformed/keyed-predecessor.bin",
+      "raw_hex": "8101818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e81820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264010181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1001818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e01008184818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "policy_seq": 1,
+      "collection_id": "col-81812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10",
+      "policy_cid": "8181201a394a66bf5b4ed9bce4fdf27de0d1dc25b000c4d3cbbfe3ffc130d751af9eac",
+      "endorsement_hex": "00434f4c434f4c4c818181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10018181201a394a66bf5b4ed9bce4fdf27de0d1dc25b000c4d3cbbfe3ffc130d751af9eac0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f209f8f07b949a19fc40aee044c2e29f24b41a0529dfe2a27ce80aa0e4d855e5a4b20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f2017922920979b268989830e28e0d37917ee3b4239aa4a9178d55c58ce4881bcf1",
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e76310081812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000000000000000018181201a394a66bf5b4ed9bce4fdf27de0d1dc25b000c4d3cbbfe3ffc130d751af9eac",
+      "expected_error": {
+        "variant": "MalformedEncoding",
+        "fault_attribution": "protocol"
+      }
+    },
+    {
+      "id": "missing-link",
+      "file": "malformed/missing-link.bin",
+      "raw_hex": "810081820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264010181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e8184818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "policy_seq": 1,
+      "collection_id": "col-81812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10",
+      "policy_cid": "818120c932225948c8a6a7e6bcde71c630691e2e983670ef0a4f5a6361fb180f47219c",
+      "endorsement_hex": "00434f4c434f4c4c818181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1001818120c932225948c8a6a7e6bcde71c630691e2e983670ef0a4f5a6361fb180f47219c0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f205e1a36d44da56e6044960c9f0a8c730031c62587507b1f199145826998097ffd20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f205f15c997064d86d7df570d658b1b88d718c3d857a80a5881495c7ce3f458761e",
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e76310081812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f100000000000000001818120c932225948c8a6a7e6bcde71c630691e2e983670ef0a4f5a6361fb180f47219c",
+      "expected_error": {
+        "variant": "LinkMismatch",
+        "fault_attribution": "protocol",
+        "missing": [
+          "818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e"
+        ],
+        "extra": []
+      }
+    },
+    {
+      "id": "different-predecessor",
+      "file": "malformed/different-predecessor.bin",
+      "raw_hex": "8101818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac481820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264010181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac48184818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "policy_seq": 1,
+      "collection_id": "col-81812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10",
+      "policy_cid": "818120a3f53a79682968519b68c42a9a0b6f6e170ab002b9deb3d5cd3bd717a03f7125",
+      "endorsement_hex": "00434f4c434f4c4c818181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1001818120a3f53a79682968519b68c42a9a0b6f6e170ab002b9deb3d5cd3bd717a03f71250220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f200cf5e0c95befe7e04ee0f784e707d4c522faf6160eba15998b147cf0bafd136f20202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f20092a14d16883f68662a9089b22519f58d2240349741a06d3cb28030f2b71b668",
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e76310081812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f100000000000000001818120a3f53a79682968519b68c42a9a0b6f6e170ab002b9deb3d5cd3bd717a03f7125",
+      "expected_error": {
+        "variant": "PrevPolicyCidMismatch",
+        "fault_attribution": "protocol",
+        "expected": "818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e",
+        "actual": "818120a640ba177955c28d2a73140ddde4c4c9d432c0813c9171296852e9347143aac4"
+      }
+    },
+    {
+      "id": "replayed-legacy-signatures",
+      "file": "malformed/replayed-legacy-signatures.bin",
+      "raw_hex": "8101818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e81820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264010181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e8184818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "policy_seq": 1,
+      "collection_id": "col-81812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10",
+      "policy_cid": "8181205a4f94b1ef08eef3837f9266ee599d5372f0556fbe9b79d8c2c12d59b358580f",
+      "endorsement_hex": "00434f4c434f4c4c818181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10018181205a4f94b1ef08eef3837f9266ee599d5372f0556fbe9b79d8c2c12d59b358580f0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f206b744bb70ea79db9d0d8374c96205e6bcaa30a9ef187552612ed47a7252828e320202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f200c035ab1e0c948c09d011fe715bdb1b0c0146a4cabb4be46f8bbba95b713785d",
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e76310081812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000000000000000018181205a4f94b1ef08eef3837f9266ee599d5372f0556fbe9b79d8c2c12d59b358580f",
+      "expected_error": {
+        "variant": "InvalidSignature",
+        "fault_attribution": "protocol",
+        "role": "Governance",
+        "index": 0
+      }
+    },
+    {
+      "id": "new-governor-too-early",
+      "file": "malformed/new-governor-too-early.bin",
+      "raw_hex": "8101818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e81820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264010181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e8184818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "policy_seq": 1,
+      "collection_id": "col-81812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10",
+      "policy_cid": "8181205a4f94b1ef08eef3837f9266ee599d5372f0556fbe9b79d8c2c12d59b358580f",
+      "endorsement_hex": "00434f4c434f4c4c818181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10018181205a4f94b1ef08eef3837f9266ee599d5372f0556fbe9b79d8c2c12d59b358580f0220101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20c41fa08a4277eb9907e40cbcb51f8310ecc47bb56fdf31dcfcd820680ca8fe8a20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f20f0085c48a7f426f404536d6240f737e1fc092c8f62e978338036cd7395010464",
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e76310081812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000000000000000018181205a4f94b1ef08eef3837f9266ee599d5372f0556fbe9b79d8c2c12d59b358580f",
+      "expected_error": {
+        "variant": "UnauthorizedSigner",
+        "fault_attribution": "protocol",
+        "role": "Governance",
+        "index": 1
+      }
+    },
+    {
+      "id": "below-threshold",
+      "file": "malformed/below-threshold.bin",
+      "raw_hex": "8101818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e81820000d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f7264010181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000818120f9f239f981d34331f96202a2f28a172e7374e770bfb2ced474a0b03c7dab635e8184818182d767acf7bf5c45e5885c6dc4fd70e5d70d706f6c6963792d7265636f726401020320101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f20404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f010220b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf20c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf01",
+      "policy_seq": 1,
+      "collection_id": "col-81812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10",
+      "policy_cid": "8181205a4f94b1ef08eef3837f9266ee599d5372f0556fbe9b79d8c2c12d59b358580f",
+      "endorsement_hex": "00434f4c434f4c4c818181812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f10018181205a4f94b1ef08eef3837f9266ee599d5372f0556fbe9b79d8c2c12d59b358580f0120101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f20c41fa08a4277eb9907e40cbcb51f8310ecc47bb56fdf31dcfcd820680ca8fe8a",
+      "expected_transcript_hex": "636f6c6c6563746976652e706f6c6963792e76310081812020c1b9afb27cdd1d3b3747376c0f66dd754d43259aae5ed2d4606c84e9976f1000000000000000018181205a4f94b1ef08eef3837f9266ee599d5372f0556fbe9b79d8c2c12d59b358580f",
+      "expected_error": {
+        "variant": "InsufficientQuorum",
+        "fault_attribution": "protocol",
+        "role": "Governance",
+        "verified": 1,
+        "required": 2
+      }
+    }
+  ]
+}
