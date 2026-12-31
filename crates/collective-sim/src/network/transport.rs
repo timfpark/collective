@@ -682,7 +682,7 @@ async fn receive_request(
 
     let mut guarded_handler = CancelFirstFuture::new(
         handler_cancel.drop_guard(),
-        handler.handle_request(&ctx, op, payload),
+        handler.handle_request_reply(&ctx, op, payload),
     );
     let handler_res =
         match select_biased(prepared.disconnect.cancelled(), &mut guarded_handler).await {
@@ -694,8 +694,8 @@ async fn receive_request(
         let _ = guard.disarm();
     }
 
-    let mut response = match handler_res {
-        Ok(bytes) => bytes,
+    let mut reply = match handler_res {
+        Ok(reply) => reply,
         Err(err) => {
             // Propagate handler error back across the return leg.
             network
@@ -726,17 +726,22 @@ async fn receive_request(
         ..
     }) = fault
     {
-        response = apply_bit_flip(response, byte_offset, xor_mask);
+        reply = reply.map_bytes(|response| apply_bit_flip(response, byte_offset, xor_mask));
     }
 
-    send_request_response(
+    let delivery = send_request_response(
         &network,
         &prepared,
         circuit.as_ref(),
-        response,
+        reply.bytes().clone(),
         max_response_bytes,
-    )
-    .await
+    );
+    let delivered = match reply.validity() {
+        Some(validity) => validity.guard(delivery).await,
+        None => delivery.await,
+    };
+    drop(reply);
+    delivered
 }
 
 async fn send_request_response(

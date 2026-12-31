@@ -598,6 +598,14 @@ fn private_endpoints_fail_closed_before_dial_or_unauthenticated_store_probes() {
             durable.get_policy_chain(&peer).await,
             Err(CollectionPeerError::UnsupportedFormat(_))
         ));
+        let public = Cid::from_canonical_bytes(include_bytes!(
+            "../../../../spec/vectors/public-object-v1/valid/leaf-cid.bin"
+        ))
+        .unwrap();
+        assert_eq!(
+            durable.get_object(&peer, &public).await,
+            Err(PeerClientError::Transport(TransportError::Rejected))
+        );
         let other = Epoch::new(None, 2);
         let state = host.collection_state(&p.id, &Verify).await.unwrap();
         assert_eq!(

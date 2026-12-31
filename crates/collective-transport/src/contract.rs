@@ -7,6 +7,8 @@
 //! bounded byte responses, and pull-based chunked byte streams between logical
 //! [`PeerId`]s.
 
+use std::any::Any;
+use std::fmt;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -16,7 +18,108 @@ use crate::address::{OperationId, PeerContext, PeerId};
 use crate::error::TransportError;
 use crate::options::{CallOptions, StreamOptions};
 use crate::router::{RoutedSession, SessionQuery};
+use crate::session::SessionValidity;
 use crate::stream::BoxChunkStream;
+
+/// Bounded response bytes paired with any handler-owned delivery lease
+/// (narrower [`SessionValidity`] grant and RAII resource guard such as a
+/// concurrency permit) that transport edges must keep alive and enforce until
+/// the final reply byte is delivered or the call is cancelled.
+pub struct RequestReply {
+    bytes: Bytes,
+    validity: Option<SessionValidity>,
+    _guard: Option<Box<dyn Any + Send + Sync>>,
+}
+
+impl fmt::Debug for RequestReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RequestReply")
+            .field("len", &self.bytes.len())
+            .field("has_validity", &self.validity.is_some())
+            .field("has_guard", &self._guard.is_some())
+            .finish()
+    }
+}
+
+impl RequestReply {
+    /// Wrap raw response bytes without an additional delivery lease.
+    #[must_use]
+    pub const fn new(bytes: Bytes) -> Self {
+        Self {
+            bytes,
+            validity: None,
+            _guard: None,
+        }
+    }
+
+    /// Attach a narrower [`SessionValidity`] lease that must remain current
+    /// until the transport finishes delivering the reply.
+    #[must_use]
+    pub fn with_validity(mut self, validity: SessionValidity) -> Self {
+        self.validity = Some(validity);
+        self
+    }
+
+    /// Attach an opaque RAII resource guard (for example, a concurrency slot
+    /// permit) to hold until reply delivery completes or aborts.
+    #[must_use]
+    pub fn with_guard(mut self, guard: impl Any + Send + Sync + 'static) -> Self {
+        self._guard = Some(Box::new(guard));
+        self
+    }
+
+    /// Borrow the raw response bytes without releasing the delivery lease.
+    #[must_use]
+    pub const fn bytes(&self) -> &Bytes {
+        &self.bytes
+    }
+
+    /// Return the response byte length.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// Return `true` if the response body is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// Borrow the narrower delivery [`SessionValidity`] lease, if any.
+    #[must_use]
+    pub const fn validity(&self) -> Option<&SessionValidity> {
+        self.validity.as_ref()
+    }
+
+    /// Recheck the attached delivery lease without consuming the reply.
+    pub fn check(&self) -> Result<(), TransportError> {
+        if let Some(validity) = &self.validity {
+            validity.check()?;
+        }
+        Ok(())
+    }
+
+    /// Transform the raw response bytes while retaining the delivery lease.
+    #[must_use]
+    pub fn map_bytes(mut self, f: impl FnOnce(Bytes) -> Bytes) -> Self {
+        self.bytes = f(self.bytes);
+        self
+    }
+
+    /// Recheck the delivery lease, return the raw response bytes, and release
+    /// any attached resource guard.
+    pub fn into_bytes(self) -> Result<Bytes, TransportError> {
+        self.check()?;
+        Ok(self.bytes)
+    }
+}
+
+impl From<Bytes> for RequestReply {
+    fn from(bytes: Bytes) -> Self {
+        Self::new(bytes)
+    }
+}
 
 /// Object-safe outbound peer networking contract implemented by every
 /// transport backend, [`crate::TransportRouter`], and runtime-neutral
@@ -172,6 +275,26 @@ pub trait PeerHandler: Send + Sync {
         payload: Bytes,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>>;
 
+    /// Handle an inbound bounded request, returning response bytes paired with
+    /// any narrower [`SessionValidity`] grant and resource permit that must
+    /// remain enforced through reply delivery or cancellation.
+    ///
+    /// Inbound transport edges must call this method and retain the returned
+    /// [`RequestReply`] — watching [`RequestReply::validity`] across writes and
+    /// flushes — until the final byte is delivered or the call stops.
+    fn handle_request_reply<'a>(
+        &'a self,
+        ctx: &'a PeerContext,
+        op: OperationId,
+        payload: Bytes,
+    ) -> BoxFuture<'a, Result<RequestReply, TransportError>> {
+        Box::pin(async move {
+            self.handle_request(ctx, op, payload)
+                .await
+                .map(RequestReply::new)
+        })
+    }
+
     /// Handle an inbound request to open a pull-based response byte stream.
     ///
     /// `payload` has already been bounded by the receiving transport edge's
@@ -194,6 +317,15 @@ impl<H: PeerHandler + ?Sized> PeerHandler for &H {
         (**self).handle_request(ctx, op, payload)
     }
 
+    fn handle_request_reply<'a>(
+        &'a self,
+        ctx: &'a PeerContext,
+        op: OperationId,
+        payload: Bytes,
+    ) -> BoxFuture<'a, Result<RequestReply, TransportError>> {
+        (**self).handle_request_reply(ctx, op, payload)
+    }
+
     fn handle_stream<'a>(
         &'a self,
         ctx: &'a PeerContext,
@@ -214,6 +346,15 @@ impl<H: PeerHandler + ?Sized> PeerHandler for Box<H> {
         (**self).handle_request(ctx, op, payload)
     }
 
+    fn handle_request_reply<'a>(
+        &'a self,
+        ctx: &'a PeerContext,
+        op: OperationId,
+        payload: Bytes,
+    ) -> BoxFuture<'a, Result<RequestReply, TransportError>> {
+        (**self).handle_request_reply(ctx, op, payload)
+    }
+
     fn handle_stream<'a>(
         &'a self,
         ctx: &'a PeerContext,
@@ -232,6 +373,15 @@ impl<H: PeerHandler + ?Sized> PeerHandler for Arc<H> {
         payload: Bytes,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
         (**self).handle_request(ctx, op, payload)
+    }
+
+    fn handle_request_reply<'a>(
+        &'a self,
+        ctx: &'a PeerContext,
+        op: OperationId,
+        payload: Bytes,
+    ) -> BoxFuture<'a, Result<RequestReply, TransportError>> {
+        (**self).handle_request_reply(ctx, op, payload)
     }
 
     fn handle_stream<'a>(

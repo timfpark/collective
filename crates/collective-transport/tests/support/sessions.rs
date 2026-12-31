@@ -13,9 +13,10 @@ use collective_transport::{
     ContactEndpoint, ContactLimits, ContactPurpose, ContactRecord, ContactRevision, ContactRoutes,
     ContactScope, ContactTimeNs, ContactVerifier, EndpointDescriptor, Freshness, OperationId,
     PeerContext, PeerHandler, PeerId, PeerTransport, Permission, ProofDirection, ReachabilityMode,
-    RoutedSession, RoutingPolicy, ScopedPeer, SessionAcceptor, SessionAdmission, SessionBinding,
-    SessionCall, SessionChannel, SessionDialer, SessionPolicy, SessionProofs, SessionRoute,
-    SessionTarget, SessionVerifier, StreamOptions, TransportError, TransportKind, TransportRouter,
+    RequestReply, RoutedSession, RoutingPolicy, ScopedPeer, SessionAcceptor, SessionAdmission,
+    SessionBinding, SessionCall, SessionChannel, SessionDialer, SessionPolicy, SessionProofs,
+    SessionRoute, SessionTarget, SessionVerifier, StreamOptions, TransportError, TransportKind,
+    TransportRouter,
 };
 
 const LIFE: DurationNs = DurationNs::from_hours(1);
@@ -319,6 +320,19 @@ impl PeerHandler for Bound {
         Box::pin(async move {
             self.1
                 .handle_request(&self.context(ctx)?, op, payload)
+                .await
+        })
+    }
+
+    fn handle_request_reply<'a>(
+        &'a self,
+        ctx: &'a PeerContext,
+        op: OperationId,
+        payload: Bytes,
+    ) -> BoxFuture<'a, Result<RequestReply, TransportError>> {
+        Box::pin(async move {
+            self.1
+                .handle_request_reply(&self.context(ctx)?, op, payload)
                 .await
         })
     }

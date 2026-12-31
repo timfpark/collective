@@ -1,14 +1,19 @@
 # Wire framing and peer dispatch
 
-- [`wire.rs`](../../src/wire.rs) owns canonical draft framing and size
-  limits. Keep `is_control_operation` and `is_payload_operation` aligned
+- [`wire.rs`](../../src/wire.rs) selects the [public frame](../../../../spec/formats/public-object-read-v1.md)
+  only for `GetObject` under `DurableOnly`. Keep the shared draft frame
+  helpers draft-only, including recovery and shard pulls. Keep
+  `is_control_operation` and `is_payload_operation` aligned
   across whole-DAG, collection and [`shard_wire`](../../src/shard_wire/mod.rs) operations
   so control traffic excludes `OP_GET_OBJECT`, `OP_GET_SHARD_OBJECTS` and
   [`OP_GET_RECOVERY_FRAGMENT`](../../src/recovery/wire.rs).
 - [`PeerClient`](../../src/peer.rs) rejects unverifiable CIDs and undersized
   response caps before dialing. Hash the exact response before decoding the
   envelope. Only integrity mismatches and malformed responses warrant peer
-  penalties, not payload or envelope failures after verification.
+  penalties, not payload or envelope failures after verification. `PeerClient`
+  stays transport-generic for contract doubles; outbound enforcement of real
+  TLS-bound public-direct `Reader` `RoutedSession`s (rejecting unverified
+  routes before sending the CID) belongs to `#556`.
 - `HostPeerHandler` serves `GetObject` from `LocalStore` but delegates
   `HasObject` to [durability checks](../../src/replication/completeness.rs).
   An unflushed object is absent for this probe. An unfamiliar envelope cannot
@@ -17,6 +22,14 @@
 - A standalone handler lists no roots and rejects announcements. When
   enabled, announcements update bounded in-memory tracking only. Keep
   [local controls](../../src/host/control.rs) off the wire.
+- The public object scope uses the [same admission gate](../../src/collection/wire/share.rs)
+  as collection shares, without a draft collection binding. Only draft
+  handlers may dispatch unscoped calls. Check the exact CID grant before
+  returning `NotFound` even for unfamiliar durable CIDs, and return a
+  `RequestReply` carrying the narrower grant and concurrency slot through
+  delivery or cancellation. The
+  [contract tests](../../tests/host_orchestration/public_object_read.rs)
+  use the published binaries and session doubles.
 
 ## Living collection dispatch
 
@@ -27,8 +40,8 @@
 - [`share.rs`](../../src/collection/wire/share.rs) checks the accepting
   listener, live admission, operation, decoded resource, consent and limits
   before storage access. Keep cancellation, byte limits and the concurrency
-  slot through the last stream pull. Never infer authority from a source
-  label, request bytes or read keys.
+  slot through the last reply byte (via `RequestReply`) or stream pull.
+  Never infer authority from a source label, request bytes or read keys.
 - [All four calls](../../src/collection/wire/mod.rs) are control traffic.
   The [handler](../../src/collection/wire/handler.rs) holds the write permit
   only for local reads. Rebuild proof evidence at the requested position,

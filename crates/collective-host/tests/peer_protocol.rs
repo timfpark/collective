@@ -558,6 +558,71 @@ fn call_options_enforces_bounds_idempotent_timeout_and_cancellation() {
 }
 
 #[test]
+fn public_reads_keep_the_frozen_wire_limit_and_never_dial_for_draft_operations() {
+    let peer = PeerId::new("archive");
+    let raw = Bytes::from_static(include_bytes!(
+        "../../../spec/vectors/public-object-v1/valid/leaf.bin"
+    ));
+    let cid = Cid::from_raw_bytes(CidVersion::V1, HashAlgorithm::SHA256, &raw).unwrap();
+    let transport = Arc::new(RecordingNonEnforcingTransport::new(raw.clone()));
+    let preview = PeerClient::new(transport.clone());
+    let client = preview.clone().with_policy(FormatPolicy::DurableOnly);
+    let limit = ObjectBounds::PUBLIC_V1.max_raw_object_bytes;
+    block_on_ready(async {
+        assert!(matches!(
+            preview.get_object(&peer, &cid).await,
+            Err(PeerClientError::UnverifiableCid(_))
+        ));
+        let rejected = PeerClientError::Transport(TransportError::Rejected);
+        assert_eq!(client.has_object(&peer, &cid).await, Err(rejected.clone()));
+        assert_eq!(client.list_roots(&peer).await, Err(rejected.clone()));
+        assert_eq!(client.announce_root(&peer, &cid).await, Err(rejected));
+        let cancelled = client.default_call_options();
+        cancelled.cancel.cancel();
+        assert_eq!(
+            client.get_object_with_options(&peer, &cid, cancelled).await,
+            Err(PeerClientError::Transport(TransportError::Cancelled))
+        );
+        let tight = client
+            .default_call_options()
+            .with_max_response_bytes(limit - 1);
+        assert!(
+            client
+                .get_object_with_options(&peer, &cid, tight)
+                .await
+                .unwrap_err()
+                .is_incompatible_response_cap()
+        );
+        let bounds = |max_raw_object_bytes| ObjectBounds {
+            max_raw_object_bytes,
+            ..ObjectBounds::PUBLIC_V1
+        };
+        assert!(
+            client
+                .clone()
+                .with_bounds(bounds(limit - 1))
+                .get_object(&peer, &cid)
+                .await
+                .unwrap_err()
+                .is_incompatible_response_cap()
+        );
+        assert!(transport.observed_ops().is_empty());
+        let loose = client.with_bounds(bounds(usize::MAX));
+        let opts = CallOptions::default().with_max_response_bytes(usize::MAX);
+        assert_eq!(
+            loose
+                .get_object_with_options(&peer, &cid, opts)
+                .await
+                .unwrap(),
+            raw
+        );
+        assert_eq!(transport.observed_ops(), [OP_GET_OBJECT]);
+        assert_eq!(transport.last_opts().max_response_bytes, limit);
+        assert!(transport.last_opts().idempotent);
+    });
+}
+
+#[test]
 fn unverifiable_cid_rejected_before_network_call() {
     let clock = Arc::new(ManualClock::new());
     let transport = Arc::new(LoopbackPeerTransport::new(clock));
