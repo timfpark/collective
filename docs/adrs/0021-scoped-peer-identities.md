@@ -2,7 +2,7 @@
 title: Scoped peer identities and authenticated endpoint changes
 description: When to recognize a returning library, try a new address or require a new introduction.
 author: Collective contributors
-ms.date: 2026-12-26
+ms.date: 2026-12-31
 ms.topic: reference
 keywords:
   - adr
@@ -38,7 +38,13 @@ on one machine. No persistent identity, discovery, announcement or new
 network access. Reject private and Tor-only inputs before dialing. Only an
 explicitly confirmed share can open a peer listener.
 
-Status: Accepted
+Status: Accepted; amended 2026-12-31 by
+[ADR 0043](./0043-direct-loopback-sessions.md)
+
+*Only for the single-object loopback step in ADR 0043, keep the serving
+key, revision counter and verified history in memory for one run. Start
+over with a fresh key, introduction and consent. The protected-state
+requirements below still apply to any identity intended to return.*
 
 ## Who can recognize whom?
 
