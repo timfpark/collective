@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { createHash, createPrivateKey, sign } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -302,4 +302,230 @@ test("local limits interrupt a proof without blaming the peer or lowering the si
   });
   assert.deepEqual(proof.floor, ["0", "1"]);
   assert.equal(proof.proven, null);
+});
+
+function syntheticKey(label) {
+  const seed = createHash("sha256").update(`${format}/test/${label}`).digest();
+  const privateKey = createPrivateKey({
+    key: Buffer.concat([binary("302e020100300506032b657004220420"), seed]),
+    format: "der",
+    type: "pkcs8",
+  });
+  const key = createPublicKey(privateKey).export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
+  return { key, privateKey };
+}
+
+function signHead(fields, signers) {
+  const body = Buffer.concat([
+    binary(reader.ids.HEAD_V1), binary(fields.collection_id.slice(4)),
+    u(fields.policy_seq), binary(fields.policy_cid), u(fields.seq), u(fields.publication_number),
+    binary(fields.target_cid), ...optional(fields.prev_head_hash, binary),
+    ...optional(fields.history_index, binary), ...optional(fields.issued_at, be64),
+    ...optional(fields.valid_until, be64),
+  ]);
+  const transcript = Buffer.concat([Buffer.from("collective.head.v1\0"), body]);
+  const signatures = [...signers]
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map(({ key, privateKey }) => ({ key, signature: sign(null, transcript, privateKey).toString("hex") }));
+  return encode("head", { ...fields, signatures });
+}
+
+function signEndorsement(policyRaw, policy_seq, collection_id, signers) {
+  const authority = { collection_id, policy_seq, policy_cid: objects.cid(policyRaw) };
+  const transcript = governanceInput(authority);
+  const signatures = [...signers]
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map(({ key, privateKey }) => ({ key, signature: sign(null, transcript, privateKey).toString("hex") }));
+  return encode("endorsement", { ...authority, signatures });
+}
+
+test("governance freeze blocks head replays and historical calls, and historical updates cannot exceed floor", () => {
+  const frozen = start("genesis");
+  assert.equal(frozen.update(bytes("h1"), bytes("p1")), "Advance");
+  assert.equal(frozen.update(bytes("h2"), bytes("p2")), "Advance");
+  assert.equal(frozen.install("1", bytes("daily"), bytes("rotate")), "Advance");
+  assert.throws(() => frozen.update(bytes("rotate-and-publish"), null), {
+    problem: { step: "target", code: "MissingTarget", fault: "Gap" },
+  });
+  assert.equal(frozen.install("1", bytes("other-branch"), bytes("rival")), "GovernanceForkConflict");
+  // Replay at floor (order === 0n) with the previously missing commit must still fail.
+  assert.throws(() => frozen.update(bytes("rotate-and-publish"), bytes("title")), {
+    problem: { step: "order", code: "GovernanceFrozen", fault: "Protocol" },
+  });
+  // Historical call under governance freeze must also fail.
+  assert.throws(() => frozen.update(bytes("h2"), bytes("p2"), { historical: true }), {
+    problem: { step: "order", code: "GovernanceFrozen", fault: "Protocol" },
+  });
+  assert.equal(frozen.proven.body_hex, example("h2").row.body_hex);
+
+  // Historical heads cannot advance past floor (or when floor is null), and ignore live minimum.
+  const hist = start("genesis");
+  assert.throws(() => hist.update(bytes("h1"), bytes("p1"), { historical: true }), {
+    problem: { step: "order", code: "MissingHead", fault: "Gap" },
+  });
+  assert.equal(hist.floor, null);
+  assert.equal(hist.proven, null);
+  assert.equal(hist.update(bytes("h1"), bytes("p1")), "Advance");
+  assert.throws(() => hist.update(bytes("h2"), bytes("p2"), { historical: true }), {
+    problem: { step: "order", code: "MissingHead", fault: "Gap" },
+  });
+  assert.deepEqual(hist.floor, ["0", "1"]);
+  assert.equal(hist.proven.body_hex, example("h1").row.body_hex);
+  assert.throws(() => hist.update(bytes("h3"), null), {
+    problem: { step: "continuity", code: "MissingHead", fault: "Gap" },
+  });
+  assert.equal(hist.update(bytes("h2"), bytes("p2"), { historical: true, minimum: ["0", "3"] }), "Historical");
+  assert.equal(hist.proven.body_hex, example("h2").row.body_hex);
+});
+
+test("disjoint head conflicts allow historical catch-up before the conflict and invalidate later proven heads", () => {
+  const gov = syntheticKey("disjoint-gov");
+  const pubA = syntheticKey("disjoint-pub-a");
+  const pubB = syntheticKey("disjoint-pub-b");
+  const next_policy_format = example("genesis").row.next_policy_format;
+  const quorum = { threshold: 1, keys: [pubA.key, pubB.key].sort() };
+  const governance = { threshold: 1, keys: [gov.key] };
+  const genesisRaw = encode("genesis", {
+    collection_id: "col-" + "00".repeat(35), policy_seq: "0",
+    genesis_salt: "11".repeat(32), genesis_cid_format: reader.cidFormat,
+    next_policy_format, governance, publishers: quorum, min_head_seq: "1",
+  });
+  const collection_id = reader.collectionId(genesisRaw);
+  const policy0Cid = objects.cid(genesisRaw);
+  const p1Cid = example("p1").row.cid;
+  const p2Cid = example("p2").row.cid;
+
+  const h01Raw = signHead({
+    collection_id, policy_seq: "0", policy_cid: policy0Cid, seq: "1", publication_number: "1",
+    target_cid: p1Cid, prev_head_hash: null, history_index: null, issued_at: null, valid_until: null,
+  }, [pubA]);
+  const h01 = reader.detached("head", h01Raw);
+  const h02aRaw = signHead({
+    collection_id, policy_seq: "0", policy_cid: policy0Cid, seq: "2", publication_number: "2",
+    target_cid: p2Cid, prev_head_hash: h01.head_hash, history_index: null, issued_at: null, valid_until: null,
+  }, [pubA]);
+  const h02bRaw = signHead({
+    collection_id, policy_seq: "0", policy_cid: policy0Cid, seq: "2", publication_number: "1",
+    target_cid: p1Cid, prev_head_hash: h01.head_hash, history_index: null, issued_at: null, valid_until: null,
+  }, [pubB]);
+  const h03Raw = signHead({
+    collection_id, policy_seq: "0", policy_cid: policy0Cid, seq: "3", publication_number: "2",
+    target_cid: p2Cid, prev_head_hash: reader.detached("head", h02aRaw).head_hash,
+    history_index: null, issued_at: null, valid_until: null,
+  }, [pubA]);
+
+  // Conflict at (0, 2) must not block historical verification of earlier clean predecessor (0, 1).
+  const catchup = new CollectionProof(reader, collection_id, genesisRaw);
+  assert.throws(() => catchup.update(h02aRaw, null), {
+    problem: { step: "continuity", code: "MissingHead", fault: "Gap" },
+  });
+  assert.equal(catchup.update(h02bRaw, null), "ConcurrentHeadConflict");
+  assert.equal(catchup.update(h01Raw, bytes("p1"), { historical: true }), "Historical");
+  assert.equal(catchup.proven.body_hex, h01.body_hex);
+  assert.throws(() => catchup.update(h03Raw, null), {
+    problem: { step: "order", code: "AuditRequired", fault: "Protocol" },
+  });
+
+  // A late disjoint conflict at (0, 2) must invalidate a superseded later-epoch proven head at (1, 1).
+  const policy1Raw = encode("policy", {
+    policy_seq: "1", collection_id, prev_policy_cid: policy0Cid,
+    governance, publishers: quorum, next_policy_format, min_head_seq: "1",
+  });
+  const cert1Raw = signEndorsement(policy1Raw, "1", collection_id, [gov]);
+  const h11Raw = signHead({
+    collection_id, policy_seq: "1", policy_cid: objects.cid(policy1Raw), seq: "1", publication_number: "1",
+    target_cid: p1Cid, prev_head_hash: h01.head_hash, history_index: null, issued_at: null, valid_until: null,
+  }, [pubA]);
+
+  const superseded = new CollectionProof(reader, collection_id, genesisRaw);
+  assert.equal(superseded.update(h01Raw, bytes("p1")), "Advance");
+  assert.equal(superseded.install("1", cert1Raw, policy1Raw), "Advance");
+  assert.equal(superseded.update(h11Raw, null), "Refresh");
+  assert.equal(superseded.proven.body_hex, reader.detached("head", h11Raw).body_hex);
+  assert.throws(() => superseded.update(h02aRaw, null, { historical: true }), {
+    problem: { step: "continuity", code: "MissingHead", fault: "Gap" },
+  });
+  assert.equal(superseded.update(h02bRaw, null, { historical: true }), "ConcurrentHeadConflict");
+  assert.equal(superseded.proven.body_hex, h01.body_hex);
+  assert.throws(() => superseded.update(h11Raw, null), {
+    problem: { step: "order", code: "AuditRequired", fault: "Protocol" },
+  });
+});
+
+test("multi-epoch gap checks intermediate epochs before reporting PredecessorMismatch", () => {
+  const gov = syntheticKey("multi-epoch-gov");
+  const pub = syntheticKey("multi-epoch-pub");
+  const next_policy_format = example("genesis").row.next_policy_format;
+  const governance = { threshold: 1, keys: [gov.key] };
+  const publishers = { threshold: 1, keys: [pub.key] };
+  const genesisRaw = encode("genesis", {
+    collection_id: "col-" + "00".repeat(35), policy_seq: "0",
+    genesis_salt: "22".repeat(32), genesis_cid_format: reader.cidFormat,
+    next_policy_format, governance, publishers, min_head_seq: "1",
+  });
+  const collection_id = reader.collectionId(genesisRaw);
+  const policy0Cid = objects.cid(genesisRaw);
+  const policy1Raw = encode("policy", {
+    policy_seq: "1", collection_id, prev_policy_cid: policy0Cid,
+    governance, publishers, next_policy_format, min_head_seq: "1",
+  });
+  const policy1Cid = objects.cid(policy1Raw);
+  const cert1Raw = signEndorsement(policy1Raw, "1", collection_id, [gov]);
+  const policy2Raw = encode("policy", {
+    policy_seq: "2", collection_id, prev_policy_cid: policy1Cid,
+    governance, publishers, next_policy_format, min_head_seq: "1",
+  });
+  const policy2Cid = objects.cid(policy2Raw);
+  const cert2Raw = signEndorsement(policy2Raw, "2", collection_id, [gov]);
+
+  const p1Cid = example("p1").row.cid;
+  const p2Cid = example("p2").row.cid;
+  const h01Raw = signHead({
+    collection_id, policy_seq: "0", policy_cid: policy0Cid, seq: "1", publication_number: "1",
+    target_cid: p1Cid, prev_head_hash: null, history_index: null, issued_at: null, valid_until: null,
+  }, [pub]);
+  const h01 = reader.detached("head", h01Raw);
+  const h02aRaw = signHead({
+    collection_id, policy_seq: "0", policy_cid: policy0Cid, seq: "2", publication_number: "2",
+    target_cid: p2Cid, prev_head_hash: h01.head_hash, history_index: null, issued_at: null, valid_until: null,
+  }, [pub]);
+  const h02bRaw = signHead({
+    collection_id, policy_seq: "0", policy_cid: policy0Cid, seq: "2", publication_number: "1",
+    target_cid: p1Cid, prev_head_hash: h01.head_hash, history_index: null, issued_at: null, valid_until: null,
+  }, [pub]);
+  const h11aRaw = signHead({
+    collection_id, policy_seq: "1", policy_cid: policy1Cid, seq: "1", publication_number: "2",
+    target_cid: p2Cid, prev_head_hash: h01.head_hash, history_index: null, issued_at: null, valid_until: null,
+  }, [pub]);
+  const h11bRaw = signHead({
+    collection_id, policy_seq: "1", policy_cid: policy1Cid, seq: "1", publication_number: "1",
+    target_cid: p1Cid, prev_head_hash: h01.head_hash, history_index: null, issued_at: null, valid_until: null,
+  }, [pub]);
+  const h21Raw = signHead({
+    collection_id, policy_seq: "2", policy_cid: policy2Cid, seq: "1", publication_number: "2",
+    target_cid: p2Cid, prev_head_hash: reader.detached("head", h11aRaw).head_hash,
+    history_index: null, issued_at: null, valid_until: null,
+  }, [pub]);
+
+  const proof = new CollectionProof(reader, collection_id, genesisRaw);
+  assert.equal(proof.update(h01Raw, bytes("p1")), "Advance");
+  assert.equal(proof.update(h02aRaw, bytes("p2")), "Advance");
+  assert.equal(proof.update(h02bRaw, null), "EquivocationProof");
+  assert.equal(proof.proven.body_hex, h01.body_hex);
+  assert.equal(proof.install("1", cert1Raw, policy1Raw), "Advance");
+  assert.equal(proof.install("2", cert2Raw, policy2Raw), "Advance");
+
+  // Epoch 0 is closed at (0, 2), but intermediate epoch 1 is still open at (1, 1): MissingHead (Gap).
+  assert.throws(() => proof.update(h21Raw, null), {
+    problem: { step: "continuity", code: "MissingHead", fault: "Gap" },
+  });
+
+  // Closing intermediate epoch 1 with a conflict at (1, 1) makes (0, 1) the known direct predecessor.
+  assert.throws(() => proof.update(h11aRaw, null, { historical: true }), {
+    problem: { step: "target", code: "MissingTarget", fault: "Gap" },
+  });
+  assert.equal(proof.update(h11bRaw, null, { historical: true }), "EquivocationProof");
+  assert.throws(() => proof.update(h21Raw, null), {
+    problem: { step: "continuity", code: "PredecessorMismatch", fault: "Protocol" },
+  });
 });

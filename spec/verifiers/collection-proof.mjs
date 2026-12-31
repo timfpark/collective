@@ -65,7 +65,7 @@ export class CollectionProof {
   headEvidence = new Map();
   governanceFrozen = false;
   frozenEpochs = new Set();
-  pendingAudits = new Set();
+  pendingAudits = new Map();
   floor = null;
   path = [];
 
@@ -130,6 +130,7 @@ export class CollectionProof {
   }
 
   update(raw, commit, { historical = false, minimum, now = "0" } = {}) {
+    if (this.governanceFrozen) reject("order", "GovernanceFrozen");
     if (!raw) reject("continuity", "MissingHead");
     this.charge("head", raw);
     const head = this.reader.detached("head", raw);
@@ -146,33 +147,39 @@ export class CollectionProof {
 
     const position = [epoch, head.seq];
     const order = this.floor ? compare(position, this.floor) : 1n;
-    if ((minimum && compare(position, minimum) < 0n) || (!historical && order < 0n)) {
-      reject("order", "HeadRollback");
-    }
-    if (!historical && order > 0n) {
-      if (this.governanceFrozen) reject("order", "GovernanceFrozen");
-      if (this.frozenEpochs.has(epoch)) reject("order", "EpochFrozen");
+    if (historical) {
+      if (!this.floor || order > 0n) reject("order", "MissingHead");
+    } else {
+      if ((minimum && compare(position, minimum) < 0n) || order < 0n) {
+        reject("order", "HeadRollback");
+      }
+      if (order > 0n && this.frozenEpochs.has(epoch)) reject("order", "EpochFrozen");
     }
 
     const slot = position.join(":");
     const group = retain(this.headEvidence, slot, head.body_hex, head.signatures, policy.publishers);
     if (group.candidates.size > 1) {
-      // Invalidate only proofs that actually used this position. A later
-      // recovery may already have bypassed it from the last clean head.
-      const index = this.path.findIndex(h => h.policy_seq === epoch && h.seq === head.seq);
+      // Equivocation invalidates only proofs that depended on this position,
+      // preserving an independent later-epoch recovery. Disjoint conflicts
+      // require a full audit even on supersession.
+      const index = group.overlaps.size
+        ? this.path.findIndex(h => h.policy_seq === epoch && h.seq === head.seq)
+        : this.path.findIndex(h => compare([h.policy_seq, h.seq], position) >= 0n);
       if (index !== -1) this.path.splice(index);
       if (group.overlaps.size) {
         this.pendingAudits.delete(slot);
         this.frozenEpochs.add(epoch);
         return "EquivocationProof";
       }
-      this.pendingAudits.add(slot);
+      this.pendingAudits.set(slot, position);
       return "ConcurrentHeadConflict";
     }
 
     // Authentication raises the rollback floor even if the proof below fails.
     if (!historical && order > 0n) this.floor = position;
-    if (this.pendingAudits.size) reject("order", "AuditRequired");
+    for (const pending of this.pendingAudits.values()) {
+      if (compare(pending, position) < 0n) reject("order", "AuditRequired");
+    }
     const proven = this.path.some(h => h.body_hex === head.body_hex);
     const refresh = head.target_cid === this.proven?.target_cid;
     if (!proven) this.extend(head, policy, commit, refresh);
@@ -190,9 +197,15 @@ export class CollectionProof {
     if (head.prev_head_hash !== (previous?.head_hash ?? null)) {
       if (head.prev_head_hash !== null && !sameEpoch) {
         if (!previous) reject("continuity", "MissingHead");
-        const next = this.headEvidence.get(`${previous.policy_seq}:${BigInt(previous.seq) + 1n}`);
-        if (BigInt(previous.seq) < maxU64 && !(next?.candidates.size > 1)) {
-          reject("continuity", "MissingHead");
+        if (BigInt(head.policy_seq) > BigInt(previous.policy_seq)) {
+          const next = this.headEvidence.get(`${previous.policy_seq}:${BigInt(previous.seq) + 1n}`);
+          if (BigInt(previous.seq) < maxU64 && !(next?.candidates.size > 1)) {
+            reject("continuity", "MissingHead");
+          }
+          for (let e = Number(previous.policy_seq) + 1; e < Number(head.policy_seq); e++) {
+            const start = this.headEvidence.get(`${e}:${this.policies[e].min_head_seq}`);
+            if (!(start?.candidates.size > 1)) reject("continuity", "MissingHead");
+          }
         }
       }
       reject("continuity", "PredecessorMismatch");
