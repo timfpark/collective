@@ -26,13 +26,16 @@ collective-runtime = { path = "../collective-runtime" }
 collective-sim = { path = "../collective-sim" }
 collective-storage = { path = "../collective-storage" }
 collective-transport = { path = "../collective-transport" }
+aegis = { workspace = true }
 brotli = { workspace = true, optional = true }
 flacenc = { workspace = true, optional = true }
 jpeg-encoder = { workspace = true, optional = true }
 lz4_flex = { workspace = true, optional = true }
+orion = { workspace = true }
 ruzstd = { workspace = true, optional = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
+zeroize = { workspace = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 nix = { workspace = true, features = ["resource"] }

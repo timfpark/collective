@@ -1,11 +1,11 @@
 //! Replay the simulator's single-CID GetObject exchange. Its ordinary object
-//! store verifies draft CIDs only, so keep public v1 bytes in checked maps.
+//! store verifies draft CIDs only, so keep both arms in identical checked maps.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use collective_host::{GetObjectRequest, OP_GET_OBJECT};
-use collective_object::{Cid, verify_and_decode_envelope};
+use collective_object::{Cid, FormatPolicy, verify_and_decode_envelope};
 use collective_runtime::{BoxFuture, Clock};
 use collective_sim::{HostConfig, HostContext, Simulator};
 use collective_transport::{
@@ -14,7 +14,7 @@ use collective_transport::{
 };
 
 use super::super::{READER_BUDGET, graph::Objects};
-use super::fixture::{BOUNDS, PUBLIC, Read, STAGES, Source, Trial, read};
+use super::fixture::{BOUNDS, Read, STAGES, Source, Trial, read};
 use super::{Error, Json, object};
 use crate::filesystem::ReadLog;
 use crate::read_sim::Links;
@@ -55,6 +55,7 @@ impl PeerHandler for Provider {
 struct Cache {
     ctx: HostContext,
     source: PeerId,
+    policy: FormatPolicy,
     held: Objects,
     lookups: Vec<Cid>,
 }
@@ -66,7 +67,7 @@ impl Cache {
         if self.held.contains_key(cid) {
             return Ok(Vec::new());
         }
-        cid.check_verifiable(PUBLIC)?;
+        cid.check_verifiable(self.policy)?;
         if self.held.len() >= READER_BUDGET as usize / BOUNDS.max_raw_object_bytes {
             return Err("content cache exceeds object budget".into());
         }
@@ -76,7 +77,7 @@ impl Cache {
             .transport()
             .request(&self.source, OP_GET_OBJECT, request, CallOptions::default())
             .await?;
-        let envelope = verify_and_decode_envelope(cid, &raw, &BOUNDS, PUBLIC)?;
+        let envelope = verify_and_decode_envelope(cid, &raw, &BOUNDS, self.policy)?;
         self.held.insert(cid.clone(), Arc::from(raw.as_ref()));
         Ok(envelope.into_parts().1)
     }
@@ -117,8 +118,8 @@ async fn measure(
     let start = client.ctx.clock().now();
     let useful = match step {
         Step::Open { query, .. } => {
-            let bytes = read(&first.root, query, &mut *client).await?;
-            if bytes != trial.expected(0, query) {
+            let bytes = read(trial.arm, &first.root, query, &mut *client).await?;
+            if bytes != trial.workload.expected(0, query) {
                 return Err("incorrect simulated file read".into());
             }
             expected.extend(first.path.objects.keys());
@@ -134,7 +135,7 @@ async fn measure(
             if i == 0 {
                 expected.extend(trial.shared.batch.objects.keys());
             }
-            trial.useful_write_bytes(i)
+            trial.workload.useful_write_bytes(i)
         }
     };
     let elapsed = client.ctx.clock().now().as_nanos() - start.as_nanos();
@@ -187,6 +188,7 @@ pub(super) fn run(
         Ok(Cache {
             ctx: sim.add_host(config.clone())?,
             source: source.peer_id().clone(),
+            policy: trial.arm.policy(),
             held: Objects::new(),
             lookups: Vec::new(),
         })

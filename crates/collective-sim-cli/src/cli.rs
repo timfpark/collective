@@ -313,7 +313,7 @@ pub fn usage_text() -> &'static str {
        storage-experiment         Break down Stage 2 smoke durable byte-time by content and retention\n  \
        traffic-experiment         Attribute Stage 2 smoke traffic by initiating work and charged interface\n  \
        publication-experiment     Compare separate and public-only blog histories (fixed 20 pairs; no --seeds)\n  \
-       content-encryption-experiment  Screen private suites; measure public control only (fixed seeds or --local CPU/RSS)\n  \
+       content-encryption-experiment  Compare experiment-only CTX and AEGIS-256 with public v1 (fixed seeds or --local CPU/RSS)\n  \
        --seeds <list>             Subset of 1000..=1004 (default: all five)\n  \
        --output <json>            Save the fixture and replay-checked observations\n\n\
      Calendar experiment (90 virtual days, outside the scorecard):\n  \

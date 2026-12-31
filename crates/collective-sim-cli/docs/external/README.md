@@ -65,9 +65,9 @@ These commands produce separate reports, never inputs to `compare`:
   approved blog releases with and without a separate history of local saves.
   It checks what readers can see and measures storage, recovery and traffic.
 - [`content-encryption-experiment`](./content-encryption-experiment.md)
-  reports the private suite exclusions and public v1 costs of copying,
-  reading and editing a synthetic file. Use `--local` for processor and
-  memory measurements instead of simulated traffic.
+  pairs experiment-only CTX and AEGIS-256 with public v1 for synthetic
+  imports, reads and edits. Use `--local` for processor and memory costs
+  instead of simulated traffic. Neither crate has passed the audit gate.
 - [`bootstrap-experiment`](./bootstrap-experiment.md) compares how often
   readers verify a page after publisher loss. Its separate
   [acceptance gate](./bootstrap-experiment.md#freeze-and-check-the-candidate)
