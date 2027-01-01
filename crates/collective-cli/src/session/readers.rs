@@ -16,7 +16,7 @@ use super::reader::{Joined, Source};
 use super::status::{ReaderStatus, Reading};
 use super::{
     Action, Confirmation, Error, Handlers, Host, Owner, PublicLink, Rejection, Reply, Response,
-    Role, Sessions, Status, engine, reader, slot_status, status, tor_only,
+    Role, Sessions, Status, engine, reader, status, tor_only,
 };
 use crate::control::Delivery;
 
@@ -305,7 +305,7 @@ impl<F: Handlers> Sessions<F> {
             }
             Ok(_) => {}
         }
-        let mut receipt = vec![slot_status(&self.share)];
+        let mut receipt = vec![self.shares.activity()];
         receipt.extend(proposal.receipt);
         Ok(Ok(receipt))
     }
@@ -326,7 +326,7 @@ impl<F: Handlers> Sessions<F> {
             if let Err(reason) = self.readers.leave(slot, &binding).await {
                 return Ok(Response::Reply(Err(reason)));
             }
-            let share = slot_status(&self.share);
+            let share = self.shares.activity();
             if self.owner == Owner::Host {
                 writeln!(io::stderr(), "Reader left | {}", status::sharing(share))?;
             }

@@ -34,7 +34,7 @@ pub enum LinkError {
 }
 
 /// Only the bare root identifies the snapshot. The name and peer are hints.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublicLink {
     root: Cid,
     name: String,

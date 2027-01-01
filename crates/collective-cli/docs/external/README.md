@@ -272,7 +272,8 @@ This captures the **actual folder**, not a saved edition. Neither
 working-folder exclusions nor ignore files filter it. Check the full
 path, link name, snapshot root, every entry **including hidden files**,
 and the sizes in the calling terminal. If the folder name isn't a valid
-link name, the suggestion is `snapshot`.
+link name, the suggestion is `snapshot`. Capture and review have five
+minutes in all.
 
 **Anyone on this machine could read the snapshot and keep copies.**
 Direct loopback is not anonymous. Press Enter to decline, or type `y`
@@ -281,20 +282,22 @@ chosen by the operating system. Copy the single public link for `join`.
 
 - **Without a host**, keep the `share` terminal open. Ctrl-C there ends
   the share. A separate reader stays open.
-- **With a host**, confirm in the calling tab within five minutes. The
+- **With a host**, confirm in the calling tab. The
   command returns to the shell. **Closing this tab will NOT stop sharing.**
   Keep the foreground host terminal open.
 
-Run `collective unshare` from another shell of the same account. It takes
-no name: the preview allows only one share. It closes the peer listener
-and its connections and discards the snapshot, or reports that there is
-nothing to withdraw. A running host and any readers stay open. This cannot
-remove copies already fetched.
+Run `collective unshare` from another shell of the same account to cancel
+a pending review or withdraw the snapshot. It takes no name: the preview
+allows only one share. It waits for the peer listener and its connections
+to close and discards the snapshot, or reports that there is nothing to
+withdraw. A running host and any readers stay open. This cannot remove
+copies already fetched or recall bytes already sent.
 
 If printing the link fails, **check `collective status` before retrying**.
-A host can still be sharing. Withdraw the share and confirm a new snapshot
-to get a new link or include later edits. Sharing does not save or publish
-an edition, announce holdings, donate space or promise a durable copy.
+A host can still be sharing. Edits never change a running share. Withdraw
+the share and confirm a new snapshot to get a new link or include later
+edits. Sharing does not save or publish an edition, announce holdings,
+donate space or promise a durable copy.
 
 Use a quiet directory of regular files and directories. The preview allows
 up to 256 entries per directory and 4,096 in all. The files together
@@ -304,6 +307,8 @@ also apply. Declining, an unreadable entry, a symbolic link, a detected
 change during import or a limit violation leaves nothing shared (exit `1`).
 A second `share` or `serve` fails without replacing the first share.
 Neither accepts a link, grant, bundle, `--edition` or `--as` in this preview.
+The share allows four simultaneous connections and two reads through
+delivery. Excess connections close rather than waiting for a slow reader.
 
 ## Join a draft public snapshot
 
@@ -350,6 +355,10 @@ One join can verify its root at a time and two joined reads can run
 together across all names. `Busy` means try again later. For
 `Reader limit reached`, leave a snapshot first. Both exit `1` without
 replacing another reader.
+
+An idle reader still uses a slot even if its root leaves the cache.
+[Joining more snapshots without keeping readers running](../../../../docs/adrs/0045-joined-snapshot-membership.md)
+is a design, not an option in this preview.
 
 Use exactly one address: `127.0.0.1` or `[::1]` with a decimal port from
 `1` to `65535` and no leading zeros. Keep the fields in the order shown,

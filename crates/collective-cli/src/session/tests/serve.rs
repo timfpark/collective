@@ -11,6 +11,30 @@ use super::*;
 use crate::control::Attachment;
 use crate::import::{self, import_directory};
 
+impl PrivateDir {
+    pub(super) fn reviewing(&self) -> Running {
+        fs::create_dir_all(self.0.join("fixture")).unwrap();
+        let mut client = self.spawn("serve fixture");
+        client.notice(b"[y/N] ");
+        client
+    }
+
+    pub(super) fn share(&self) -> (Running, PublicLink) {
+        let mut client = self.reviewing();
+        let link = client.approve();
+        (client, link)
+    }
+
+    pub(super) fn start_listener(&self) -> (SocketAddr, TcpStream) {
+        let (client, link) = self.share();
+        client.after_link(0);
+        let mut peer = Peer::connect(&link);
+        let raw = peer.get(link.root(), 200);
+        assert_eq!(Cid::from_draft_sha256(&raw), *link.root());
+        (link.peer(), peer.0.into_inner())
+    }
+}
+
 impl Running {
     fn answer(&mut self, line: &[u8]) {
         let mut input = self.0.as_mut().unwrap().stdin.take().unwrap();
@@ -42,7 +66,7 @@ impl Running {
         link
     }
 
-    fn after_link(self, code: i32) {
+    pub(super) fn after_link(self, code: i32) {
         let (out, err) = self.collect(code);
         assert!(out.is_empty(), "{out}");
         assert!(
@@ -54,10 +78,10 @@ impl Running {
     }
 }
 
-struct Peer(BufReader<TcpStream>);
+pub(in crate::session) struct Peer(BufReader<TcpStream>);
 
 impl Peer {
-    fn connect(link: &PublicLink) -> Self {
+    pub(in crate::session) fn connect(link: &PublicLink) -> Self {
         let stream = TcpStream::connect(link.peer()).unwrap();
         stream.set_read_timeout(Some(WAIT)).unwrap();
         Self(BufReader::new(stream))
@@ -94,13 +118,13 @@ impl Peer {
         bytes
     }
 
-    fn get(&mut self, cid: &Cid, status: u16) -> Vec<u8> {
+    pub(in crate::session) fn get(&mut self, cid: &Cid, status: u16) -> Vec<u8> {
         let payload = GetObjectRequest::new(cid.clone()).encode();
         let body = encode_request_body(&OP_GET_OBJECT, &payload).unwrap();
         self.post(REQUEST_PATH, &body, status)
     }
 
-    fn check_and_stall(link: &PublicLink, snapshot: &Snapshot) -> Self {
+    pub(in crate::session) fn check_and_stall(link: &PublicLink, snapshot: &Snapshot) -> Self {
         assert_eq!(link.root(), snapshot.root().cid());
         let mut peer = Self::connect(link);
         for object in snapshot.objects().iter().rev() {
@@ -113,8 +137,12 @@ impl Peer {
         peer
     }
 
-    fn assert_closed(mut self, link: &PublicLink) {
+    fn assert_closed(self, link: &PublicLink) {
         assert!(TcpStream::connect(link.peer()).is_err());
+        self.assert_disconnected();
+    }
+
+    pub(in crate::session) fn assert_disconnected(mut self) {
         match self.0.read(&mut [0]) {
             Ok(0) => {}
             Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
@@ -569,7 +597,7 @@ async fn a_bare_withdrawal_never_picks_between_two_possible_owners() {
     let dir = PrivateDir::new();
     let host = dir.spawn("host");
     dir.wait_status("Foreground host");
-    let address = dir.start_listener();
+    let (address, _connection) = dir.start_listener();
     let standalone = crate::control::Server::bind(&dir.0.join("a/share")).unwrap();
     for command in ["unshare", "unserve"] {
         unknown(dir.spawn(command));
@@ -592,25 +620,55 @@ async fn mismatched_disconnected_or_withdrawn_offers_do_not_commit() {
         .root()
         .cid()
         .clone();
-    for commit in [false, true] {
+    for changed in [false, true] {
         let reservation = Attachment::connect(&dir.0.join("a/host"))
             .await
             .unwrap()
-            .reserve()
+            .reserve("town")
             .await
             .unwrap()
             .unwrap();
         let mut entries = import::Entries::new();
-        if commit {
+        if changed {
             entries.insert("extra".into(), Some(vec![1]));
         }
-        let prepared = reservation.transfer("town", &root, entries).await.unwrap();
-        assert!(dir.ok("status").contains("Serving: pending"));
-        if commit {
-            assert_eq!(prepared.commit().await.unwrap(), Err(Rejection::Failed));
+        let mut prepared = reservation.transfer(&root, entries).await.unwrap();
+        if changed {
+            assert_eq!(prepared.proposal().await.unwrap(), Err(Rejection::Failed));
         } else {
+            prepared.proposal().await.unwrap().unwrap();
+            assert!(dir.ok("status").contains("Serving: pending"));
             drop(prepared);
         }
+        // An implicit parent gives the same root as the complete review. Do
+        // not silently synthesize the missing directory from its child's path.
+        let incomplete = import::Entries::from([("sub/page".into(), Some(vec![1]))]);
+        let claimed = import::build(&incomplete).unwrap();
+        let owner = dir.0.join("a/host");
+        let reserve = async || {
+            Attachment::connect(&owner)
+                .await
+                .unwrap()
+                .reserve("town")
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let mut partial = reserve()
+            .await
+            .transfer(claimed.root().cid(), incomplete)
+            .await
+            .unwrap();
+        assert_eq!(partial.proposal().await.unwrap(), Err(Rejection::Failed));
+        let mut replaced = reserve().await;
+        replaced.id = crate::control::OfferId::new([0; 16], 1);
+        assert!(
+            replaced
+                .transfer(&root, import::Entries::new())
+                .await
+                .is_err()
+        );
+        dir.wait_status(&idle);
         dir.wait_status(&idle);
     }
     fs::create_dir(dir.0.join("town")).unwrap();
@@ -621,6 +679,92 @@ async fn mismatched_disconnected_or_withdrawn_offers_do_not_commit() {
     assert_eq!(dir.ok("status"), idle);
     dir.ok("stop");
     assert!(!host.finish(0).1.contains("Sharing confirmed"));
+}
+
+#[tokio::test]
+async fn withdrawal_cancels_ready_and_a_delayed_withdrawal_cannot_select_a_replacement() {
+    let dir = PrivateDir::new();
+    let host = dir.spawn("host");
+    dir.wait_status("Foreground host");
+    let owner = dir.0.join("a/host");
+    let reservation = Attachment::connect(&owner)
+        .await
+        .unwrap()
+        .reserve("fixture")
+        .await
+        .unwrap()
+        .unwrap();
+    let id = reservation.id;
+    let entries = import::Entries::new();
+    let snapshot = import::build(&entries).unwrap();
+    let mut ready = reservation
+        .transfer(snapshot.root().cid(), entries)
+        .await
+        .unwrap();
+    assert!(
+        ready
+            .proposal()
+            .await
+            .unwrap()
+            .unwrap()
+            .starts_with(id.bytes())
+    );
+    let mut delayed = Attachment::connect(&owner)
+        .await
+        .unwrap()
+        .prepare(UNSERVE, &[])
+        .await
+        .unwrap();
+    assert_eq!(delayed.proposal().await.unwrap().unwrap(), id.bytes());
+    dir.ok("unserve");
+    assert!(ready.commit().await.is_err());
+    let (client, link) = dir.share();
+    client.after_link(0);
+    assert_eq!(delayed.commit().await.unwrap(), Err(Rejection::Conflict));
+    Peer::connect(&link).get(link.root(), 200);
+    dir.ok("stop");
+    host.finish(0);
+}
+
+#[tokio::test]
+async fn withdrawing_during_capture_waits_for_the_callers_stream_to_drain() {
+    let dir = PrivateDir::new();
+    let host = dir.spawn("host");
+    dir.wait_status("Foreground host");
+    let owner = dir.0.join("a/host");
+    let mut reservation = Attachment::connect(&owner)
+        .await
+        .unwrap()
+        .reserve("town")
+        .await
+        .unwrap()
+        .unwrap();
+    let mut withdraw = Attachment::connect(&owner)
+        .await
+        .unwrap()
+        .prepare(UNSERVE, &[])
+        .await
+        .unwrap();
+    let id = withdraw.proposal().await.unwrap().unwrap();
+    let mut receipt = std::pin::pin!(withdraw.commit());
+    tokio::select! {
+        reply = &mut receipt => panic!("early acknowledgement: {reply:?}"),
+        result = reservation.review(pending::<()>()) => assert!(result.is_err()),
+    }
+    assert!(matches!(
+        Attachment::connect(&owner)
+            .await
+            .unwrap()
+            .reserve("town")
+            .await
+            .unwrap(),
+        Err(Rejection::Conflict)
+    ));
+    drop(reservation);
+    assert_eq!(receipt.await.unwrap().unwrap(), id);
+    assert!(dir.ok("status").contains("Serving: nothing"));
+    dir.ok("stop");
+    host.finish(0);
 }
 
 #[test]

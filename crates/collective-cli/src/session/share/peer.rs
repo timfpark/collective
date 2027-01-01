@@ -1,70 +1,178 @@
-//! The only peer listener in the preview. The share's task owns the socket
-//! and every connection future, so withdrawing the role drops them together.
+//! One accept loop for the owner. Each socket, including on reuse, keeps the
+//! original generation and just its approved index. Never route by port.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use collective_host::{Host, OP_GET_OBJECT};
+use collective_host::{GetObjectRequest, OP_GET_OBJECT, encode_get_object_response_from_arc};
 use collective_http::{LoopbackTcpListener, serve_connection};
-use collective_runtime::{BoxFuture, Semaphore};
+use collective_runtime::{BoxFuture, InstantNs, OwnedSemaphorePermit, Semaphore};
+use collective_tokio::TokioClock;
 use collective_transport::{
-    BoxChunkStream, Bytes, OperationId, PeerContext, PeerHandler, StreamListener, TransportError,
+    AcceptedStream, BoxChunkStream, Bytes, DEFAULT_MAX_REQUEST_BYTES, DEFAULT_MAX_RESPONSE_BYTES,
+    OperationId, PeerContext, PeerHandler, Permission, RequestReply, SessionValidity,
+    StreamListener, TransportError, TransportKind,
 };
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
-use crate::control::Rejection;
+use super::catalog::{SLOTS, Work};
+use super::tree::Tree;
+use crate::control::{Rejection, Reply};
+use crate::link::PublicLink;
+use crate::session::tor_only;
 
-const MAX_CONNECTIONS: usize = 16;
+const CONNECTIONS: usize = 16;
+const PER_LISTENER: usize = 4;
+const READS: usize = 8;
+const PER_GRANT: usize = 2;
 
-pub(super) async fn start(host: &Host) -> Result<SocketAddr, Rejection> {
-    let listener = LoopbackTcpListener::bind(Ipv4Addr::LOCALHOST.into())
-        .await
-        .map_err(|_| Rejection::Failed)?;
-    let address = listener.local_addr();
-    spawn(host, listener)?;
-    Ok(address)
+// The framing layer bounds each incoming payload before allocation and
+// permits one outstanding request per socket, with no response copies.
+const _: () = assert!(
+    DEFAULT_MAX_REQUEST_BYTES <= 64 << 10
+        && DEFAULT_MAX_RESPONSE_BYTES <= 4 << 20
+        && CONNECTIONS * DEFAULT_MAX_REQUEST_BYTES + READS * DEFAULT_MAX_RESPONSE_BYTES <= 33 << 20
+);
+
+pub(super) struct Server {
+    routes: mpsc::Sender<Route>,
+    task: JoinHandle<()>,
+    clock: Arc<TokioClock>,
+    reads: Arc<Semaphore>,
 }
 
-fn spawn<L: StreamListener + 'static>(host: &Host, listener: L) -> Result<(), Rejection> {
-    let reads = Reads(host.peer_handler());
-    let clock = host.clock().clone();
-    let task = host
-        .spawn_background_with_token(move |stop| async move {
-            let connections = Semaphore::new(MAX_CONNECTIONS);
-            let mut active = FuturesUnordered::new();
-            loop {
+impl Server {
+    pub fn new() -> Self {
+        let (routes, incoming) = mpsc::channel(SLOTS);
+        let clock = Arc::new(TokioClock::new());
+        Self {
+            routes,
+            task: tokio::spawn(run(incoming, clock.clone())),
+            clock,
+            reads: Arc::new(Semaphore::new(READS)),
+        }
+    }
+
+    pub fn add(
+        &self,
+        listener: LoopbackTcpListener,
+        link: PublicLink,
+        tree: Arc<Tree>,
+        work: Arc<Work>,
+    ) -> Reply<Arc<Grant>> {
+        let grant = Arc::new(Grant {
+            link,
+            validity: SessionValidity::new(
+                self.clock.clone(),
+                Permission {
+                    until: InstantNs::MAX,
+                    revoked: work.stop.clone(),
+                },
+            ),
+            connections: Arc::new(Semaphore::new(PER_LISTENER)),
+            reads: Arc::new(Semaphore::new(PER_GRANT)),
+            total: self.reads.clone(),
+            tree,
+            work,
+        });
+        self.routes
+            .try_send(Route {
+                listener,
+                grant: grant.clone(),
+            })
+            .map_err(|_| Rejection::Failed)?;
+        Ok(grant)
+    }
+
+    pub async fn shutdown(self) -> io::Result<()> {
+        drop(self.routes);
+        self.task.await.map_err(io::Error::other)
+    }
+}
+
+struct Route {
+    listener: LoopbackTcpListener,
+    grant: Arc<Grant>,
+}
+
+impl Route {
+    async fn accept(self) -> Option<(Self, Option<AcceptedStream>)> {
+        let stop = self.grant.work.stop.clone();
+        let stream = match self.listener.accept(stop.clone()).await {
+            Ok(Some(stream)) if !stop.is_cancelled() => Some(stream),
+            Ok(_) | Err(TransportError::Cancelled) => return None,
+            Err(_) => {
+                eprintln!("Peer connection not accepted.");
                 tokio::select! {
-                    result = listener.accept(stop.clone()), if active.len() < MAX_CONNECTIONS => {
-                        match result {
-                            Ok(Some(stream)) => active.push(serve_connection(
-                                stream, &reads, clock.as_ref(), &connections, &stop,
-                            )),
-                            Ok(None) | Err(TransportError::Cancelled) => return,
-                            Err(_) => {
-                                eprintln!("Peer connection not accepted.");
-                                tokio::time::sleep(Duration::from_millis(100)).await;
-                            }
-                        }
-                    }
-                    Some(result) = active.next(), if !active.is_empty() => {
-                        if result.is_err() {
-                            eprintln!("Peer request rejected or connection lost.");
-                        }
-                    }
+                    () = stop.cancelled() => return None,
+                    () = tokio::time::sleep(Duration::from_millis(100)) => None,
                 }
             }
-        })
-        .map_err(|_| Rejection::Failed)?;
-    drop(task);
-    Ok(())
+        };
+        Some((self, stream))
+    }
 }
 
-/// The host's general handler also supports announcements and inventory
-/// queries. Expose only GetObject against this snapshot's private store.
-struct Reads(Arc<dyn PeerHandler>);
+async fn run(mut incoming: mpsc::Receiver<Route>, clock: Arc<TokioClock>) {
+    let connections = Semaphore::new(CONNECTIONS);
+    let mut accepting = FuturesUnordered::new();
+    let mut active = FuturesUnordered::new();
+    loop {
+        tokio::select! {
+            route = incoming.recv() => match route {
+                Some(route) => accepting.push(route.accept()),
+                None => return,
+            },
+            Some(result) = accepting.next(), if !accepting.is_empty() => {
+                if let Some((route, stream)) = result {
+                    if let Some(stream) = stream
+                        && active.len() < CONNECTIONS
+                        && let Ok(permit) = route.grant.connections.clone().try_acquire_owned()
+                    {
+                        active.push(connection(stream, route.grant.clone(), permit, &connections, &clock));
+                    }
+                    accepting.push(route.accept());
+                }
+            }
+            Some(result) = active.next(), if !active.is_empty() => {
+                if result.is_err() && result != Err(TransportError::Cancelled) {
+                    eprintln!("Peer request rejected or connection lost.");
+                }
+            }
+        }
+    }
+}
 
-impl PeerHandler for Reads {
+async fn connection(
+    stream: AcceptedStream,
+    grant: Arc<Grant>,
+    _permit: OwnedSemaphorePermit,
+    connections: &Semaphore,
+    clock: &TokioClock,
+) -> Result<(), TransportError> {
+    serve_connection(stream, grant.as_ref(), clock, connections, &grant.work.stop).await
+}
+
+pub(super) struct Grant {
+    pub link: PublicLink,
+    validity: SessionValidity,
+    connections: Arc<Semaphore>,
+    reads: Arc<Semaphore>,
+    total: Arc<Semaphore>,
+    tree: Arc<Tree>,
+    work: Arc<Work>,
+}
+
+impl Grant {
+    pub fn encoded_bytes(&self) -> usize {
+        self.tree.claims().iter().map(|o| o.1.len()).sum()
+    }
+}
+
+impl PeerHandler for Grant {
     fn handle_request<'a>(
         &'a self,
         ctx: &'a PeerContext,
@@ -72,12 +180,56 @@ impl PeerHandler for Reads {
         payload: Bytes,
     ) -> BoxFuture<'a, Result<Bytes, TransportError>> {
         Box::pin(async move {
-            if op != OP_GET_OBJECT {
+            self.handle_request_reply(ctx, op, payload)
+                .await?
+                .into_bytes()
+        })
+    }
+
+    fn handle_request_reply<'a>(
+        &'a self,
+        ctx: &'a PeerContext,
+        op: OperationId,
+        payload: Bytes,
+    ) -> BoxFuture<'a, Result<RequestReply, TransportError>> {
+        Box::pin(async move {
+            ctx.check()?;
+            if op != OP_GET_OBJECT
+                || ctx.transport() != TransportKind::DirectTcp
+                || ctx.session().is_some()
+                || tor_only()
+            {
                 return Err(TransportError::Rejected);
             }
-            let bytes = self.0.handle_request(ctx, op, payload).await?;
-            eprintln!("Peer read: {} B", bytes.len());
-            Ok(bytes)
+            let request =
+                GetObjectRequest::decode(&payload).map_err(|_| TransportError::Rejected)?;
+            let validity = self.validity.clone().cancelled_by(ctx.cancel().clone());
+            validity.check()?;
+            if !self.work.active(&self.tree) {
+                return Err(TransportError::Cancelled);
+            }
+            let permit = |slots: &Arc<Semaphore>| {
+                slots
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| TransportError::Overloaded)
+            };
+            let guards = (
+                permit(&self.reads)?,
+                permit(&self.total)?,
+                self.work.clone(),
+            );
+            let raw = self
+                .tree
+                .get(request.cid())
+                .ok_or(TransportError::NotFound)?;
+            validity.check()?;
+            eprintln!("Peer read: {} B", raw.len());
+            Ok(
+                RequestReply::new(encode_get_object_response_from_arc(raw.clone()))
+                    .with_guard(guards)
+                    .with_validity(validity),
+            )
         })
     }
 
@@ -88,74 +240,5 @@ impl PeerHandler for Reads {
         _: Bytes,
     ) -> BoxFuture<'a, Result<BoxChunkStream, TransportError>> {
         Box::pin(async { Err(TransportError::Rejected) })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use collective_runtime::CancellationToken;
-    use collective_transport::{AcceptedStream, EndpointDescriptor, TransportKind};
-
-    use super::*;
-
-    struct TrackedListener {
-        inner: LoopbackTcpListener,
-        dropped: Arc<AtomicBool>,
-    }
-
-    impl Drop for TrackedListener {
-        fn drop(&mut self) {
-            self.dropped.store(true, Ordering::Release);
-        }
-    }
-
-    impl StreamListener for TrackedListener {
-        fn kind(&self) -> TransportKind {
-            self.inner.kind()
-        }
-
-        fn local_endpoints(&self) -> Vec<EndpointDescriptor> {
-            self.inner.local_endpoints()
-        }
-
-        fn accept<'a>(
-            &'a self,
-            cancel: CancellationToken,
-        ) -> BoxFuture<'a, Result<Option<AcceptedStream>, TransportError>> {
-            self.inner.accept(cancel)
-        }
-    }
-
-    #[tokio::test]
-    async fn failed_task_start_releases_the_bound_listener() {
-        let host = crate::session::engine(None, None, None).unwrap();
-        let listener = LoopbackTcpListener::bind(Ipv4Addr::LOCALHOST.into())
-            .await
-            .unwrap();
-        let address = listener.local_addr();
-        let dropped = Arc::new(AtomicBool::new(false));
-        let tracked = TrackedListener {
-            inner: listener,
-            dropped: Arc::clone(&dropped),
-        };
-        host.shutdown();
-        assert_eq!(spawn(&host, tracked), Err(Rejection::Failed));
-        assert!(dropped.load(Ordering::Acquire));
-
-        // Parallel process tests in this binary can briefly inherit the
-        // close-on-exec socket across fork/posix_spawn until exec completes.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            if tokio::net::TcpStream::connect(address).await.is_err() {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "released listener at {address} still accepted connections"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
     }
 }
