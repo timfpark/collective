@@ -17,17 +17,17 @@ use super::{SeedStage2Telemetry, Stage2Observer, Stage2ObserverState, pinned_evi
 use crate::config::{LinkProfileConfig, ScenarioManifest};
 use crate::runner::RunError;
 
-pub(crate) use report::execute;
+pub(crate) use report::{execute, observed_seed};
 
-const MAX_SPANS_PER_HOST: usize = 4096;
+pub(crate) const MAX_SPANS_PER_HOST: usize = 4096;
 
-struct Slot {
-    cohort: String,
-    honest: bool,
-    participating: bool,
-    inbound: bool,
-    uplink_bps: u64,
-    budget_bytes: u64,
+pub(crate) struct Slot {
+    pub(crate) cohort: String,
+    pub(crate) honest: bool,
+    pub(crate) participating: bool,
+    pub(crate) inbound: bool,
+    pub(crate) uplink_bps: u64,
+    pub(crate) budget_bytes: u64,
 }
 
 #[derive(Default)]
@@ -75,45 +75,85 @@ pub(crate) struct Report {
     honest_rx: u64,
 }
 
-struct Load {
-    slot: Slot,
-    activity: HostActivity,
-    end_state: HostState,
-    measured: Window,
-    ingress_bytes: u64,
-    pinned_count: u64,
-    pinned_evictions: u64,
+pub(crate) struct Load {
+    pub(crate) slot: Slot,
+    pub(crate) activity: HostActivity,
+    pub(crate) end_state: HostState,
+    pub(crate) measured: Window,
+    pub(crate) ingress_bytes: u64,
+    pub(crate) pinned_count: u64,
+    pub(crate) pinned_evictions: u64,
 }
 
 impl Load {
-    fn eligible_online_ns(&self) -> u64 {
+    /// Serving eligibility is independent of observed demand. A zero rate
+    /// is the simulator's unlimited link, not measurable upload capacity.
+    pub(crate) fn exclusion(&self) -> Option<&'static str> {
         let slot = &self.slot;
-        if slot.honest
-            && slot.participating
-            && slot.inbound
-            && slot.budget_bytes > 0
-            && slot.uplink_bps > 0
-        {
-            self.measured.online_ns
+        if !slot.honest {
+            Some("not_honest")
+        } else if !slot.participating || slot.budget_bytes == 0 {
+            Some("read_only")
+        } else if self.measured.online_ns == 0 {
+            Some("offline")
+        } else if slot.uplink_bps == 0 {
+            Some("zero_capacity")
+        } else if !slot.inbound {
+            Some("unreachable")
         } else {
-            0
+            None
         }
+    }
+
+    fn eligible_online_ns(&self) -> u64 {
+        if self.exclusion().is_some() {
+            0
+        } else {
+            self.measured.online_ns
+        }
+    }
+
+    pub(crate) fn check_storage(&self, id: HostId) -> Result<(), RunError> {
+        if self.slot.honest
+            && (self.activity.peak_live_bytes > self.slot.budget_bytes
+                || self.activity.peak_durable_bytes > self.slot.budget_bytes
+                || self.pinned_evictions != 0)
+        {
+            return Err(RunError::new(format!(
+                "[INVARIANT_FAIL] storage or pin invariant failed for {id}"
+            )));
+        }
+        Ok(())
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Window {
-    online_ns: u64,
-    egress_bytes: u64,
+pub(crate) struct Window {
+    pub(crate) online_ns: u64,
+    pub(crate) egress_bytes: u64,
     /// Divide by 8,000,000,000 for available bytes. Zero bps means unlimited.
-    capacity_bps_ns: Option<u128>,
+    pub(crate) capacity_bps_ns: Option<u128>,
 }
 
 impl Window {
+    pub(crate) fn online_ns(activity: &HostActivity, start: InstantNs, end: InstantNs) -> u64 {
+        activity
+            .online
+            .iter()
+            .map(|period| {
+                period
+                    .end
+                    .min(end)
+                    .saturating_duration_since(period.start.max(start))
+                    .as_nanos()
+            })
+            .sum()
+    }
+
     /// The same projection works for the whole measurement and any interior
     /// rolling window. Cut *cumulative* integer progress at both ends so a
     /// partially serialized byte is not lost when crossing a boundary.
-    fn measure(
+    pub(crate) fn measure(
         activity: &HostActivity,
         bps: u64,
         start: InstantNs,
@@ -124,17 +164,7 @@ impl Window {
                 "incomplete host activity for requested window",
             ));
         }
-        let online_ns = activity
-            .online
-            .iter()
-            .map(|period| {
-                period
-                    .end
-                    .min(end)
-                    .saturating_duration_since(period.start.max(start))
-                    .as_nanos()
-            })
-            .sum();
+        let online_ns = Self::online_ns(activity, start, end);
         let mut egress_bytes = 0u64;
         for span in &activity.uploads {
             let bytes = if bps == 0 {
@@ -290,27 +320,17 @@ impl Stage2Observer {
 
             let end_state = sim.host_state(id)?;
             let (pinned_count, evictions) = capture.pins(&state, sim, id, end_state)?;
-            if slot.honest
-                && (activity.peak_live_bytes > slot.budget_bytes
-                    || activity.peak_durable_bytes > slot.budget_bytes
-                    || evictions != 0)
-            {
-                return Err(RunError::new(format!(
-                    "storage or pin invariant failed for {id}"
-                )));
-            }
-            report.hosts.insert(
-                id,
-                Load {
-                    slot,
-                    activity,
-                    end_state,
-                    measured,
-                    ingress_bytes: rx,
-                    pinned_count,
-                    pinned_evictions: evictions,
-                },
-            );
+            let load = Load {
+                slot,
+                activity,
+                end_state,
+                measured,
+                ingress_bytes: rx,
+                pinned_count,
+                pinned_evictions: evictions,
+            };
+            load.check_storage(id)?;
+            report.hosts.insert(id, load);
         }
         let community = stage.community_window_wire;
         if end.total_tx_bytes().checked_sub(warm.total_tx_bytes()) != Some(report.sender_bytes)

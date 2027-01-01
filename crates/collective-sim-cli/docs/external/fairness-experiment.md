@@ -66,3 +66,57 @@ No eligible window, no traffic or an empty denominator is not a fairness
 score of zero. Missing observations, mismatched counters or more than
 4,096 combined online intervals and upload spans per host fail collection.
 See the [worked burst across a minute boundary](../../src/stage2/observer/fairness/tests.rs).
+
+## Score fairness by cohort
+
+Can the same traffic bill hide an overloaded home? Collect the separate
+[advisory report](./reports.md#opt-in-product-evidence) from the repository root:
+
+```sh
+dir=$(mktemp -d "$TMPDIR/fairness.XXXXXX")
+cargo run --locked -q -p collective-sim-cli -- product-evidence collect \
+  --case fairness-v1 --suite pr_smoke --output "$dir/load.json"
+cargo run --locked -q -p collective-sim-cli -- product-evidence validate \
+  --case fairness-v1 --suite pr_smoke --candidate "$dir/load.json"
+```
+
+`pr_smoke` offers 16 reads, 15 of the same leaf, to ten simulated hosts.
+The burst crosses the first minute boundary. Five ordered seeds run on
+`direct` and simulated `tor` separately. For the larger case, use
+`--release` after `cargo run`, `--suite nightly` and a fresh file. It
+offers 48 reads in three waves to 20 hosts, with initial announcements
+and shuffled peers. It uses the public Full seeds `10000..=10019` and
+adds a separate `dual` profile. Both use generated data and the ordinary
+host. Neither runs Holdout, changes allocation or sets a fairness floor.
+
+Read `capacity_share_p10`, `capacity_share_p50`, `capacity_share_p90` and
+`busiest_capacity_adjusted_share` as multiples of proportional service.
+A host with 25% of the available upload capacity sending 40% of the
+bytes scores 1.6x. Rank hosts within
+each cohort **after** calculating their shares across all eligible hosts.
+Idle contributors count as zero when others sent bytes. For sustained
+and rolling peak utilization, check **all** honest uplinks, including
+readers and outbound-only hosts.
+
+| Cohort | Direct inbound | Tor inbound | Dual inbound |
+| --- | --- | --- | --- |
+| `fiber`, `broadband` | Yes | Yes | Yes |
+| `mobile` (lossy) | No | Yes | Yes |
+| `nat_broadband` | No | Yes | No |
+| `tor_only` | No route | Yes | Yes |
+
+In the `honest_egress_bytes` row, each observation's `fairness` holds
+the source `run`, `diagnostics` and `read_results`. Check `run.measurement`
+against `run.stage2_wire` by slot. `diagnostics` lists serving exclusions,
+idle counts, per-host peak minutes and remaining live and durable space.
+Zero budget or no participation means read-only. `zero_capacity` denotes
+an unmetered link, not an idle one. Within each class, serve/consume
+percentiles exclude zero receipts and storage percentiles use peak durable
+bytes over positive budgets.
+
+Other rows reference that run by digest. `sample` counts hosts, not read
+attempts. Missing capacity, traffic or qualifying minutes leave `value`
+null with `fairness.unavailable_reason`. Check failed reads and censored
+latency alongside load: failing to deliver a page can save bytes too.
+Replay never adds a sample. Bad bytes accepted, lost pins, budget excess,
+accounting gaps or replay drift fail collection.

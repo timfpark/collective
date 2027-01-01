@@ -109,6 +109,11 @@ the ordinary `compare`, `record` and `history` inputs.
 See [registration and pairing](../internal/scoring.md#register-product-evidence)
 before adding a producer.
 
+For `fairness-v1`, [compare the upload burden](./fairness-experiment.md#score-fairness-by-cohort)
+on different connections. Each seed has one sender bill per profile.
+Utilization rates divide used by available capacity, not completed by
+eligible hosts. A host that served nothing can still be eligible.
+
 For `membership-v1`, [compare a switch between two snapshots](./membership-experiment.md#compare-revisions)
 at fixed population and arm. The separate SCM report compares arms on
 the same build and includes fault costs, contention and stress stops.

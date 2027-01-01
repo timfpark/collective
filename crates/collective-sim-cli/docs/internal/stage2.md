@@ -253,3 +253,10 @@ into a sender bill or use a repair interval to infer purpose.
 `Window::measure` subtracts integer progress at arbitrary cuts. See the
 [boundary and failure tests](../../src/stage2/observer/fairness/tests.rs)
 and [traffic report join](../../tests/sim_cli_e2e/stage2_dag.rs).
+
+The [advisory scorer](../external/fairness-experiment.md#score-fairness-by-cohort)
+uses the same observation path on [generated inputs](../../src/compare/product/fairness/fixture.rs).
+Keep the [rolling search](../../src/compare/product/fairness/rolling.rs)
+outside simulation. Split at changes on either window edge, clip to
+30 online seconds and check fractional byte progress, not just events.
+See [product registration](./scoring.md#register-product-evidence).

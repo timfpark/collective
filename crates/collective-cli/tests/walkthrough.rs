@@ -1,4 +1,4 @@
-//! Installed public snapshot walkthroughs (ADRs 0019 and 0028).
+//! Installed public snapshot walkthroughs (ADRs 0019, 0028 and 0039).
 //! Match the binary's override guard: never exercise the real account registry.
 #![cfg(all(debug_assertions, any(target_os = "linux", target_os = "macos")))]
 
@@ -12,6 +12,8 @@ mod lease;
 mod peer;
 #[path = "support/profile.rs"]
 mod profile;
+#[path = "walkthrough/shares.rs"]
+mod shares;
 #[path = "walkthrough/task/mod.rs"]
 mod task;
 
@@ -489,29 +491,9 @@ fn join_both(
     let notices = account.share("notices", &[("hours.txt", b"9-12\n")], host);
     let mut prompt = None;
     let mut join = |name: &str, source: &Share, route: &peer::Observer| {
-        let link = route.named_link(name, &source.root);
-        let mut client = if let Some(mut reader) = prompt.take() {
-            account.enter(&mut reader, &format!("join {link}"));
-            reader
-        } else {
-            account.run(&["join", &link])
-        };
-        let directory = route.forward(source.address, &source.root);
-        let notice = if attached {
-            let (out, notice) = client.finish();
-            assert!(out.is_empty());
-            notice
-        } else {
-            let (out, notice) = client.prompt();
-            assert!(out.is_empty());
-            prompt = Some(client);
-            notice
-        };
-        assert!(notice.starts_with(&format!(
-            "Joined {name} at {} (root verified).\n",
-            source.root
-        )));
-        assert!(notice.contains("Separate confirmed share") && !notice.contains("collective://"));
+        let (directory, notice) =
+            account.join_observed(attached, &mut prompt, name, &source.link, route);
+        assert!(notice.contains("Separate confirmed share"));
         directory
     };
     let town_directory = join("town", town, town_peer);
@@ -1174,7 +1156,7 @@ impl Account<'_> {
         .unwrap();
     }
 
-    fn share(&mut self, name: &str, files: &[(&str, &[u8])], host: Option<Running>) -> Share {
+    fn review_files(&mut self, name: &str, files: &[(&str, &[u8])]) -> (Running, String) {
         for (path, bytes) in files {
             let file = self.home.join(name).join(path);
             fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1186,8 +1168,13 @@ impl Account<'_> {
             assert!(review.contains(&format!("{path} ({} B)", bytes.len())));
         }
         assert!(review.contains("Anyone on this machine") && review.contains("collective unshare"));
-        assert!(read_available(&mut offer.stdout).is_empty());
+        assert!(!review.contains("collective://") && read_available(&mut offer.stdout).is_empty());
         assert_eq!(peer::network_sockets(offer.child.id()), 0);
+        (offer, review)
+    }
+
+    fn share(&mut self, name: &str, files: &[(&str, &[u8])], host: Option<Running>) -> Share {
+        let (mut offer, review) = self.review_files(name, files);
         if let Some(host) = &host {
             assert_eq!(peer::network_sockets(host.child.id()), 0);
         }
@@ -1209,6 +1196,38 @@ impl Account<'_> {
             root,
             address,
         }
+    }
+
+    fn join_observed(
+        &mut self,
+        attached: bool,
+        prompt: &mut Option<Running>,
+        name: &str,
+        public: &str,
+        route: &peer::Observer,
+    ) -> (Vec<u8>, String) {
+        let (root, address) = named_publication(name, public);
+        let link = route.named_link(name, &root);
+        let mut client = if let Some(mut reader) = prompt.take() {
+            self.enter(&mut reader, &format!("join {link}"));
+            reader
+        } else {
+            self.run(&["join", &link])
+        };
+        let directory = route.forward(address, &root);
+        let notice = if attached {
+            let (out, notice) = client.finish();
+            assert!(out.is_empty());
+            notice
+        } else {
+            let (out, notice) = client.prompt();
+            assert!(out.is_empty());
+            *prompt = Some(client);
+            notice
+        };
+        assert!(notice.starts_with(&format!("Joined {name} at {root} (root verified).\n")));
+        assert!(!notice.contains("collective://"));
+        (directory, notice)
     }
 
     fn run(&mut self, args: &[&str]) -> Running {
@@ -1452,9 +1471,13 @@ impl Running {
     }
 
     #[track_caller]
-    fn verified(self, path: &str, root: &Cid, expected: &[u8], source: &str, mode: &str) {
+    fn verified(mut self, path: &str, root: &Cid, expected: &[u8], source: &str, mode: &str) {
+        // Binary files may exceed the capture socket's buffer. Drain before waiting.
+        let mut bytes = vec![0; expected.len()];
+        self.stdout.read_exact(&mut bytes).unwrap();
+        assert!(bytes == expected, "wrong contents for {path} at {root}");
         let (out, receipt) = self.finish();
-        assert_eq!(out.as_bytes(), expected);
+        assert!(out.is_empty(), "extra output for {path} at {root}");
         assert_eq!(
             receipt,
             format!(

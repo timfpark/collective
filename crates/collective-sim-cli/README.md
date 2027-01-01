@@ -19,8 +19,9 @@ hosting cost, and edit cost against
 [ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md)
 baselines, and records scorecard milestones. The separate
 [product evidence commands](./docs/external/reports.md#opt-in-product-evidence)
-check [retained access after revocation](./docs/external/reports.md#retained-access-and-revocation),
-estimate [reader linkability](./docs/external/reports.md#simulated-reader-linkability)
+measure [upload fairness](./docs/external/fairness-experiment.md#score-fairness-by-cohort),
+check [retained access after revocation](./docs/external/reports.md#retained-access-and-revocation)
+and estimate [reader linkability](./docs/external/reports.md#simulated-reader-linkability)
 in simulation and collect advisory results from the installed CLI walkthrough.
 Opt-in
 [public and keyed library reads](./docs/external/README.md#replay-the-library-fixtures),

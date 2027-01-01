@@ -138,6 +138,16 @@ windows against the fixed [switch schedule](../../src/filesystem/corpus/membersh
 Recompute p95 from all 16 times. Keep [within-build pairing](../external/membership-experiment.md#read-the-report)
 separate from product comparison across revisions.
 
+The [fairness registration](../../src/compare/product/fairness/mod.rs)
+puts the sender bill first for each profile. Collect and replay that
+observation once per seed. On collection **and** validation, the
+[audit](../../src/compare/product/fairness/audit.rs) reconstructs every
+host's capacity, intervals, charges and pin expectations. Derive all
+[cohort ranks](../../src/compare/product/fairness/score.rs) from this one
+checked population. Don't resimulate per metric, pool the profiles or
+divide a cohort's bytes by its own total. See the
+[rolling-minute and allocation tests](../../src/compare/product/fairness/tests.rs).
+
 1. Add a versioned `Case` in the [registry](../../src/compare/product/plan.rs)
    and a fixed Rust adapter like the [synthetic fixture](../../src/compare/product/synthetic.rs).
    For each allowed suite declare the owner, task, input hashes, ordered
