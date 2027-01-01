@@ -5,6 +5,7 @@
 pub(super) mod operations;
 #[cfg(test)]
 mod tests;
+pub(crate) mod trial;
 
 use std::collections::BTreeMap;
 use std::fs;

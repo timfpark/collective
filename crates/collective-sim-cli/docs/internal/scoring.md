@@ -123,6 +123,12 @@ with `cargo test --locked -p collective-sim-cli --bin collective-sim-cli retaine
 Keep the [1,000-member run](../external/reports.md#retained-access-and-revocation)
 opt-in.
 
+The [membership registration](../../src/compare/product/membership.rs)
+checks the cold first two reads, 14 local repeats, wire charges and idle
+windows against the fixed [switch schedule](../../src/filesystem/corpus/membership/operations.rs).
+Recompute p95 from all 16 times. Keep [within-build pairing](../external/membership-experiment.md#read-the-report)
+separate from product comparison across revisions.
+
 1. Add a versioned `Case` in the [registry](../../src/compare/product/plan.rs)
    and a fixed Rust adapter like the [synthetic fixture](../../src/compare/product/synthetic.rs).
    For each allowed suite declare the owner, task, input hashes, ordered

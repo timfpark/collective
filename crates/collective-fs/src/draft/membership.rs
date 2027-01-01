@@ -319,6 +319,14 @@ impl Catalog {
         self.lock().cache.contains(cid)
     }
 
+    /// Establish a cold trial checkpoint without changing membership. Drop
+    /// every claim on this object, but never evict a page in a live walk.
+    pub fn evict(&self, cid: &Cid) -> Result<bool, Error> {
+        let mut state = self.lock();
+        let State { cache, members, .. } = &mut *state;
+        cache.evict(&mut members.rows, cid)
+    }
+
     pub fn aliases<'a>(&'a self, prefix: Option<&'a str>) -> Result<Aliases<'a>, Error> {
         if prefix.is_some_and(|p| !alias_prefix(p)) {
             return Err(Error::InvalidAlias);

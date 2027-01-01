@@ -60,6 +60,151 @@ fn run_report(command: &str, args: &[&str]) -> String {
     fs::read_to_string(&output).unwrap()
 }
 
+#[test]
+fn membership_replays_both_owners_and_charges_faults_without_crediting_failed_reads() {
+    let run = || run_report("membership-experiment", &["smoke"]);
+    let text = run();
+    assert_eq!(text, run());
+    let doc = TestJson::parse_and_assert_canonical_key_order(&text);
+    let populations = doc.obj()["populations"].arr();
+    let by_count = |n| {
+        populations
+            .iter()
+            .map(TestJson::obj)
+            .find(|p| p["requested"].as_u64() == n)
+            .unwrap()
+    };
+    let corpus = run_report("filesystem-corpus", &["--memberships", "8"]);
+    let inputs = TestJson::parse_and_assert_canonical_key_order(&corpus);
+    assert_eq!(
+        by_count(8)["workload"].obj()["fixture_sha256"],
+        inputs.obj()["fixture_sha256"]
+    );
+    let mut cold = Vec::new();
+    for (i, profile) in ["direct", "tor"].into_iter().enumerate() {
+        let at = |count| by_count(count)["profiles"].arr()[i].obj();
+        let first = |count| at(count)["runs"].arr()[0].obj();
+        let pair = first(2);
+        assert_eq!(at(2)["profile"].as_str(), profile);
+        for arm in ["control", "catalog"] {
+            let phases = pair[arm].obj();
+            let switch = phases["switch"].obj();
+            assert_eq!(switch["idle_ns"].as_u64(), 86_400_000_000_000);
+            assert_eq!(switch["idle"].obj()["wire_bytes"].as_u64(), 0);
+            assert_eq!(switch["reads"].obj()["requests"].as_u64(), 4);
+            assert_eq!(switch["completed"].as_u64(), 16);
+            assert_eq!(switch["hits"].as_u64(), 28);
+            let burst = phases["burst"].obj();
+            assert_eq!(burst["peak_reads"].as_u64(), 2);
+            assert_eq!(burst["peak_waiting"].as_u64(), 2);
+            assert_eq!(burst["outcomes"].obj()["open:busy"].as_u64(), 1);
+            assert!(burst["p95_ns"].is_null());
+            let progress = burst["reader_progress"].arr();
+            assert!(progress[0].obj()["verified_ns"].is_null());
+            assert_eq!(progress[1].obj()["alias"].as_str(), "music");
+            assert!(progress[2].obj()["held_reply_ns"].as_u64() >= 100_000_000);
+            let churn = phases["churn"].obj();
+            assert_eq!(
+                churn["outcomes"].obj()["release_late_reply:discarded"].as_u64(),
+                1
+            );
+            assert_eq!(churn["local_control"].obj()["requests"].as_u64(), 0);
+            let generations: BTreeSet<_> = churn["reader_progress"]
+                .arr()
+                .iter()
+                .map(TestJson::obj)
+                .filter(|r| r["alias"].as_str() == "town")
+                .map(|r| r["generation"].as_u64())
+                .collect();
+            assert_eq!(generations.len(), 3);
+            let walk = phases["walkthrough"].obj();
+            assert_eq!(
+                walk["outcomes"].obj()["corrupt_last_reply:integrity_failure"].as_u64(),
+                1
+            );
+            assert_eq!(walk["reads"].obj()["transport_failures"].as_u64(), 2);
+            assert!(walk["reads"].obj()["reply_bytes"].as_u64() > 1 << 20);
+            assert_eq!(walk["independent_share"].obj()["requests"].as_u64(), 2);
+            let shared = phases["shared"].obj();
+            assert_eq!(
+                shared["independent_share"].obj()["transport_failures"].as_u64(),
+                1
+            );
+            assert_eq!(shared["refetches"].as_u64(), 1);
+            assert_eq!(shared["evictions"].as_u64(), 1);
+            let pressure = phases["pressure"].obj();
+            assert_eq!(pressure["finally_joined"].as_u64(), 2);
+            assert!(pressure["evictions"].as_u64() > 0 && pressure["bypasses"].as_u64() > 0);
+        }
+        let ninth = first(8);
+        assert_eq!(
+            ninth["control"].obj()["control"].obj()["finally_joined"].as_u64(),
+            8
+        );
+        assert_eq!(
+            ninth["catalog"].obj()["catalog_with_space"].obj()["finally_joined"].as_u64(),
+            9
+        );
+        let metric = at(8)["analysis"].obj()["switch"].obj()["cold_page_p95_ns"].obj();
+        cold.push(metric["catalog"].obj()["median"].as_u64());
+        let paired = metric["paired_delta"].obj();
+        assert_eq!(paired["n"].as_u64(), 5);
+        assert_eq!(paired["ci95_low"].as_f64(), 0.);
+        assert_eq!(paired["ci95_high"].as_f64(), 0.);
+        assert!(first(9)["control"].is_null());
+        assert!(
+            at(9)["analysis"].obj()["switch"].obj()["requests"].obj()["paired_delta"].is_null()
+        );
+        assert_eq!(
+            first(9)["catalog"].obj()["catalog"].obj()["verified_joins"].as_u64(),
+            9
+        );
+    }
+    assert!(cold[1] > cold[0]);
+    for args in [
+        &["membership-experiment", "holdout"][..],
+        &[
+            "membership-experiment",
+            "full",
+            "--output=x",
+            "--seeds=1000",
+        ],
+    ] {
+        assert_eq!(run_cli(args).status.code(), Some(2));
+    }
+}
+
+#[test]
+fn membership_companion_recounts_switches_and_rejects_traffic_during_idle() {
+    let report = run_report(
+        "product-evidence",
+        &["collect", "--suite=pr_smoke", "--case=membership-v1"],
+    );
+    let dir = TempTestDir::new("membership-evidence");
+    let validate = |name, text: &str| {
+        Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args([
+                "product-evidence",
+                "validate",
+                "--suite=pr_smoke",
+                "--case=membership-v1",
+                "--candidate",
+            ])
+            .arg(dir.write_file(name, text))
+            .output()
+            .unwrap()
+    };
+    let valid = validate("original.json", &report);
+    assert_compare_succeeded("membership-v1", &valid);
+    let output = String::from_utf8(valid.stdout).unwrap();
+    assert!(output.contains("eight_slot_limit") && output.contains("nightly_scale_only"));
+    let tampered = report.replacen("\"idle_requests\": 0", "\"idle_requests\": 1", 1);
+    let invalid = validate("extra-call.json", &tampered);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("membership audit: idle_requests"));
+}
+
 fn benchmark(case: &str, layout: &str) -> TestJson {
     let report = run_report(
         "filesystem-benchmark",

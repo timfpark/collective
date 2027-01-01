@@ -105,6 +105,19 @@ impl Cache {
         self.find(cid).is_ok()
     }
 
+    pub fn evict(&mut self, bindings: &mut Slots<Binding>, cid: &Cid) -> Result<bool, Error> {
+        let Ok(at) = self.find(cid) else {
+            return Ok(false);
+        };
+        let slot = self.by_cid[at];
+        if self.objects[slot].in_use != 0 {
+            return Err(Error::Busy);
+        }
+        self.remove(bindings, slot);
+        self.evictions += 1;
+        Ok(true)
+    }
+
     // A provisional join must not take a claim or change recency.
     pub fn lookup(&mut self, cid: &Cid) -> Option<Arc<[u8]>> {
         let at = self.find(cid).ok()?;

@@ -385,6 +385,7 @@ fn an_in_use_root_prevents_eviction_and_unfit_reads_finish_uncached() {
             .run(),
     );
     assert!(poll(read.as_mut()).is_pending());
+    assert_eq!(catalog.evict(a.root()), Err(Error::Busy));
     let proposal = ready(catalog.prepare(&net, &b, None)).unwrap();
     assert_eq!(proposal.commit(), Err(Error::Busy));
     assert_eq!(catalog.status().cache.evictions, 0);
@@ -423,6 +424,13 @@ fn shared_claims_overlap_but_evicted_roots_refetch_only_on_the_original_route() 
             catalog.detail(name).unwrap().cached_bytes,
             root_bytes + file_bytes
         );
+    }
+    assert_eq!(net.take(), [(a.peer(), shared.clone())]);
+    assert_eq!(catalog.evict(&shared), Ok(true));
+    assert_eq!(catalog.evict(&shared), Ok(false));
+    for name in ["town", "music"] {
+        assert_eq!(catalog.detail(name).unwrap().cached_bytes, root_bytes);
+        assert_eq!(file(net.read(&catalog, name, "shared").unwrap()), b"same");
     }
     assert_eq!(net.take(), [(a.peer(), shared.clone())]);
     let full = catalog.status().cache;

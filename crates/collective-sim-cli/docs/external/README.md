@@ -51,8 +51,9 @@ ledger, see [`record` and `history`](./milestones.md).
 
 To inspect a measure before it has a floor, use the separate
 [`product-evidence` commands](./reports.md#opt-in-product-evidence).
-Choose the synthetic example, [retained access after revocation](./reports.md#retained-access-and-revocation)
-or the installed public CLI walkthrough. None runs a scorecard suite.
+Choose the synthetic example, [retained access after revocation](./reports.md#retained-access-and-revocation),
+[snapshot switching](./membership-experiment.md#compare-revisions) or the
+installed public CLI walkthrough. None runs a scorecard suite.
 
 ## Supplemental runs
 
@@ -94,6 +95,9 @@ These commands produce separate reports, never inputs to `compare`:
   check every attempt and test several roles sharing one machine.
 - [`filesystem-read`](./filesystem-read.md) measures listing a directory,
   opening a file and reading it again from cache.
+- [`membership-experiment`](./membership-experiment.md) compares eight
+  slots with a temporary catalog under idle, concurrent and faulted reads.
+  Use `full` for 20 seeds through 10,000 verified joins.
 - [`filesystem-corpus`](./filesystem-corpus.md) generates public archives,
   edit histories and expected answers. Use [`--memberships`](./filesystem-corpus.md#many-snapshots-few-active-reads)
   for many independent snapshots, not many names in one directory.

@@ -24,6 +24,7 @@ comparison nor official milestones.
 | [Explain an adaptive filesystem verdict (FSX-18)](./scoring.md#adaptive-filesystem-verdict) | [`Task::Verdict`](../../src/filesystem/corpus/gate/adaptive.rs) passes sealed evidence to [`verdict::render`](../../src/filesystem/corpus/gate/adaptive/verdict.rs). | [Decision rules](../../src/filesystem/corpus/gate/adaptive/tests.rs), [incomplete evidence and opt-in Smoke](../../tests/sim_cli_e2e/filesystem_adaptive.rs) |
 | [Check a filesystem read](#follow-a-filesystem-read) | [`filesystem::execute`](../../src/filesystem.rs) | [Verified paths and replay](../../tests/sim_cli_e2e/filesystem_read.rs) |
 | [Change the public archive inputs](#reuse-the-public-archive-inputs) | [Corpus generator](../../src/filesystem/corpus.rs) and [logical model](../../src/filesystem/corpus/logical.rs) | [Edit histories and identity](../../tests/sim_cli_e2e/filesystem_corpus.rs) |
+| [Simulate snapshot membership](#replay-membership-under-load) | [Membership driver](../../src/filesystem/corpus/membership/trial/driver.rs) and [report](../../src/filesystem/corpus/membership/trial/report.rs) | [Cross-process replay and companion checks](../../tests/sim_cli_e2e/filesystem_read.rs) |
 | [Register product evidence](./scoring.md#register-product-evidence) | [Case registry](../../src/compare/product/plan.rs) and [comparison](../../src/compare/product/analysis.rs) | [Validation and rollback](../../src/compare/product/tests.rs) |
 
 ## Follow a simulation seed
@@ -172,6 +173,27 @@ outside the scenario runner. Only the publisher registers a handler. The
 by a pass-through simulator hook. With one reader and no background work,
 reader telemetry deltas isolate each operation. The [process test](../../tests/sim_cli_e2e/filesystem_read.rs)
 rebuilds the snapshot from the report and checks both profiles against it.
+
+## Replay membership under load
+
+The [SCM-5 workload](../../src/filesystem/corpus/membership/trial/workload.rs)
+freezes the [shared inputs](#reuse-the-public-archive-inputs) before
+either arm. Keep [fixed slots](../../src/filesystem/corpus/membership/trial/control.rs)
+independent of the real catalog. Both use the draft path reader and
+the same [simulated GetObject routes](../../src/filesystem/corpus/membership/trial/network.rs).
+Only providers have handlers. Match decoded calls to the oracle, reconcile
+both interfaces and start each access wave on fresh links.
+
+[Pending work](../../src/filesystem/corpus/membership/trial/driver/pending.rs)
+holds actual replies on bounded channels. Start both tasks before waiting.
+The old receiver must be gone before alias reuse; the other task stays
+live. Check [the report](../external/membership-experiment.md) and
+[product projection](./scoring.md#register-product-evidence) with:
+
+```sh
+cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
+  --test sim_cli_e2e membership
+```
 
 ## Reuse the public archive inputs
 

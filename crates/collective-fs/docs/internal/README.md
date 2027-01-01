@@ -93,6 +93,7 @@ separate from the directory layout experiments and the CLI's eight slots.
   bookkeeping separately. Plan all least-recently-used victims before
   eviction. Update both orders of the sparse claims and all overlapping
   byte counts together. A provisional lookup must not change recency.
+  Explicit cold checkpoints use the same removal path and respect pins.
 - [Work](../../src/draft/membership/work.rs) borrows one verifier or one
   of two read permits. Keep the lock out of waits. Recheck the generation
   after waits, pin objects through the walk, and retain the permit through
