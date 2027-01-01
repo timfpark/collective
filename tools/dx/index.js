@@ -212,7 +212,8 @@ function render(document) {
 }
 
 module.exports = {
-  MAX_BYTES, MAX_FAILURES, MAX_SAMPLES, id, label, version, actionsId, revision, validateSample, validate, deduplicate, read,
+  MAX_BYTES, MAX_FAILURES, MAX_SAMPLES, id, label, version, actionsId, revision, digest, fields,
+  validateSample, validate, deduplicate, read,
   render, coverageRatio, rankings, compare: (...args) => require("./trends").compare(...args),
 };
 

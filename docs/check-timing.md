@@ -258,6 +258,69 @@ of percentages. Round `100 * hits / total` to the nearest hundredth,
 ties up. Never supply a missing denominator, infer child hits or trend
 `coverage.changed_lines` across different diffs.
 
+## Explore the daily dashboard
+
+The [dashboard](../tools/dx/dashboard/index.js) turns one
+[daily history](#daily-history-v1) into a single offline HTML file.
+To try it without an Actions account or any downloads, run the
+[synthetic preview](../tools/tests/dashboard/preview.js) from the root:
+
+```sh
+node tools/tests/dashboard/preview.js
+```
+
+Open <http://127.0.0.1:8080/collective/>. The preview serves only
+examples on this computer. The run and revision links are illustrative.
+Append `single/` for one day or `empty/` for a week without measurements.
+Stop the preview with Ctrl-C.
+
+- Choose **7 days**, **30 days**, **90 days** or **All history**. The
+  preview ends on December 31, 2026, inclusive. The four views start on
+  December 25, December 2, October 3 and September 23 respectively.
+  Each window ends on the history's last UTC day, even if no one ran a
+  check then. Short histories stop at their first day.
+- Pick **Inspect day** or click a plot. **Compare with** subtracts the
+  reference day from that day. By default each chart looks back to its
+  previous comparable measurement in view. A hollow dot starts a new
+  set of conditions. Try comparing December 31 with December 27: the
+  check recipe and runner changed on December 28. Even returning to old
+  conditions starts a new comparison window.
+- Choose a crate under **Coverage scope** to see it beside the workspace.
+  December 29 has no coverage. From December 30 to 31 workspace lines
+  rose from 1,696/2,000 to 1,698/2,000, or **+0.10 percentage points**.
+  These daily differences are not [regression decisions](#investigate-a-change)
+  or the [product scorecard](../scorecard/README.md).
+- Use Tab and Enter to open **Daily table** on Test execution. On
+  December 31 expect **7.6505 s** from two revisions. Follow a run for
+  diagnostics or its adjacent hash for the measured revision. Tab into
+  the table and use the arrow keys to scroll, including on narrow screens.
+
+**Last updated** is when the page was generated. **Last measured** is
+the latest day with a qualifying point. A source is **stale** if it
+trails the end of the history or the last complete UTC day when you
+open the page. A skipped night can explain this. Gap counts include
+unsuccessful runs on days with other valid measurements.
+
+To generate a page yourself, substitute your own history for this
+two-day fixture and open `target/dx-dashboard/index.html` in a browser:
+
+```sh
+mkdir -p target/dx-dashboard
+node tools/dx/dashboard tools/tests/fixtures/daily/history.json \
+  > target/dx-dashboard/index.html
+```
+
+Use a trusted checkout. The generator checks the v1 fields, counts,
+run IDs and commit hashes before emitting HTML. It accepts up to 32 MiB
+and 36,600 calendar days. The page needs JavaScript but no external
+assets or credentials. Only following a source link contacts GitHub.
+Keep generated reports out of Git. Nothing here collects or publishes data.
+
+Run `node --test tools/tests/dashboard/dashboard.test.js` for the offline
+tests. With the preview running, open
+<http://127.0.0.1:8080/collective/checks.html> for the 320-pixel browser
+checks. Both are optional and outside PR checks.
+
 ## Investigate a change
 
 The Linux check and build benchmark append an advisory table to the
