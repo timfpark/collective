@@ -4,7 +4,7 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { MAX_BYTES, MAX_SAMPLES, read, revision, validate, validateSample } = require("./index");
+const { MAX_BYTES, MAX_SAMPLES, actionsId, read, revision, validate, validateSample } = require("./index");
 const { shouldMeasure } = require("./benchmark/plan");
 const { completeCoverage } = require("./coverage/report");
 const { WINDOW, BLOCK, advance, ineligible, table } = require("./trends");
@@ -12,7 +12,6 @@ const { WINDOW, BLOCK, advance, ineligible, table } = require("./trends");
 const LIMIT = 2 ** 21;
 const snapshotName = "comparison.dx";
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
-const actionsId = (s) => typeof s === "string" && /^[1-9]\d{0,19}$/.test(s);
 const recordName = (s) => /^(check|coverage|build\.[\w.-]+)\.json$/.test(s);
 const workflows = {
   check: { file: "ci", job: "Repository checks" },
