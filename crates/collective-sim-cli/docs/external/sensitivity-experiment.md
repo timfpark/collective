@@ -49,6 +49,10 @@ Less storage can mean **failed work**. At seed 1000 after permanent
 loss, the short timeout left all 15 objects below target at the
 deadline and none of the 35 reads succeeded.
 
+**Follow-up:** [HE-06](../../../../scorecard/records/he-06/README.md#what-counts)
+extends the storage question to longer windows. It counts the cost after
+a return separately from the transfer that restored access during sleep.
+
 ## Follow one bill
 
 In `runs[].result`, `controls.direct` and `controls.tor` use the two

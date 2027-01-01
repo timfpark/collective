@@ -88,6 +88,19 @@ impl Report {
         (actual.deficit, actual.surplus)
     }
 
+    /// Distinct required objects, pins above target and additional volunteer
+    /// copies, in byte-nanoseconds. Never charge a pin to both surplus bins.
+    pub(crate) fn commitments(&self, start: u64, end: u64) -> (u128, u128, u128) {
+        let mut totals = (0, 0, 0);
+        for (sample, dt) in self.intervals(start, end) {
+            let dt = u128::from(dt);
+            totals.0 += u128::from(sample.required_bytes) * dt;
+            totals.1 += u128::from(sample.pinned_surplus) * dt;
+            totals.2 += u128::from(sample.voluntary_surplus) * dt;
+        }
+        totals
+    }
+
     /// Count a time interval once even when multiple objects, editions
     /// or overlapping departure waves are short at the same time.
     pub(crate) fn risk_times(&self, start: u64, end: u64) -> BTreeMap<&'static str, u64> {
@@ -133,15 +146,11 @@ impl Report {
                 .map(|(s, dt)| u128::from(value(s)) * dt)
                 .sum()
         };
-        let pinned = integral(|s| s.pinned_surplus);
-        let voluntary = integral(|s| s.voluntary_surplus);
+        let (required, pinned, voluntary) = self.commitments(start, end);
         object([
             ("start_ns", Json::uint(start)),
             ("end_ns", Json::uint(end)),
-            (
-                "required_byte_ns",
-                Json::uint128(integral(|s| s.required_bytes)),
-            ),
+            ("required_byte_ns", Json::uint128(required)),
             ("actual", actual.json(k)),
             ("reachable", reachable.json(k)),
             ("independent_domains", domains.json(k)),

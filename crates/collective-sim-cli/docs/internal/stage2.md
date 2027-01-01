@@ -179,6 +179,17 @@ not receipt, and reassign surplus when a copy disappears. The
 of the totals. See the [fault and missing-charge tests](../../src/traffic/repair/tests.rs)
 and [independent report join](../../tests/sim_cli_e2e/stage2_dag.rs).
 
+## Check the hosting breakdown
+
+[`hosting-breakdown`](../../../../scorecard/records/he-06/README.md#run-the-comparison)
+freezes the [whole matrix](../../src/traffic/repair/breakdown/fixture.rs)
+before any replay. In the [repair scorer](../../src/traffic/repair/score.rs),
+close a retiring object's residence without opening a loss clock. Keep
+its physical cost in storage. The [join](../../src/traffic/repair/breakdown/charges.rs)
+checks each bill before the [screen](../../src/traffic/repair/breakdown/report.rs)
+pairs seeds. Keep failures and zeroes in the series. See the
+[retirement and overlap tests](../../src/traffic/repair/breakdown/tests.rs).
+
 ## Trace competing repairs
 
 The [fixture](../../src/traffic/repair/coordination/fixture.rs) projects

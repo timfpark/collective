@@ -239,6 +239,9 @@ pub(super) struct Assessment {
     pub cancelled_ns: Option<u64>,
     pub unresolved: bool,
     pub surplus: [u128; 2],
+    /// Measured surplus with the target still accessible on at least two
+    /// sites without the extra copies. For a sleeper, start only on return.
+    pub discretionary: u128,
     pub cost: Bill,
     pub wasted: Bill,
     pub wasted_calls: usize,
@@ -342,6 +345,7 @@ impl Assessment {
             cancelled_ns: cancelled.map(|at| at.0),
             unresolved,
             surplus: [0; 2],
+            discretionary: 0,
             cost: Bill::default(),
             wasted: Bill::default(),
             wasted_calls: 0,
@@ -410,17 +414,46 @@ impl Score {
         let mut exposure = [Exposure::default(), Exposure::default()];
         let mut rows = BTreeMap::<usize, Assessment>::new();
         let mut gaps = Vec::new();
+        // One contiguous requirement per CID. Retirement removes the
+        // inventory from HE-03; that last transition is not a disk loss.
+        let mut until = BTreeMap::new();
+        for (&(at, ref cid), &required) in &replicas.requirements {
+            if required {
+                if until.insert(cid, None).is_some() {
+                    return Err(RunError::new("reactivated repair requirement"));
+                }
+            } else if let Some(last @ None) = until.get_mut(cid) {
+                *last = Some(at);
+            } else {
+                return Err(RunError::new("unmatched repair retirement"));
+            }
+        }
         for ((_, cid), required) in &replicas.requirements {
             if !required {
-                return Err(RunError::new("repair control requires retained editions"));
+                continue;
             }
-            let history = history(replicas, cid);
+            let retirement = until[cid];
+            let mut history = history(replicas, cid);
+            if let Some(at) = retirement {
+                history.remove(&at);
+            }
+            let stop_ns = retirement.map_or(end, |at| at.0);
             let first = gaps.len();
-            gaps.extend(opportunities(stage, replicas, cid, &history)?);
+            let opportunities = opportunities(stage, replicas, cid, &history)?;
+            if retirement.is_some() && opportunities.iter().any(|g| g.restored.is_none()) {
+                return Err(RunError::new("open repair gap at retirement"));
+            }
+            gaps.extend(opportunities);
             let mut credited = BTreeMap::new();
             let mut pending = Vec::<usize>::new();
             for (i, p) in work.pulls.iter().enumerate().filter(|(_, p)| &p.cid == cid) {
+                if retirement.is_some_and(|at| p.decision >= at) {
+                    return Err(RunError::new("pull after retirement"));
+                }
                 let mut row = Assessment::new(p, k, &history, replicas, stage, ledger)?;
+                if retirement.is_some_and(|at| row.end >= at) {
+                    return Err(RunError::new("unsettled pull at retirement"));
+                }
                 if let Some(at) = row.flush
                     && credited.insert((at, p.host), i).is_some()
                 {
@@ -461,7 +494,7 @@ impl Score {
             let bytes = u128::from(replicas.sizes[cid]);
             let mut points = history.iter().peekable();
             while let Some((&at, state)) = points.next() {
-                let next = points.peek().map_or(end, |(t, _)| t.0);
+                let next = points.peek().map_or(stop_ns, |(t, _)| t.0);
                 let mut copies: Vec<_> = state.iter().collect();
                 copies.sort_by_key(|(id, h)| {
                     let rank = if h.pinned {
@@ -473,6 +506,13 @@ impl Score {
                     };
                     (rank, h.since, **id)
                 });
+                let protected = copies.len() > k
+                    && copies[..k]
+                        .iter()
+                        .all(|(id, h)| !h.sleeping && !h.isolated && replicas.sites[id].dialable)
+                    && copies[..k].iter().any(|(id, _)| {
+                        replicas.sites[id].domain() != replicas.sites[copies[0].0].domain()
+                    });
                 for (w, (start, stop)) in windows.into_iter().enumerate() {
                     let dt = next.min(stop).saturating_sub(at.0.max(start));
                     let weight = bytes * u128::from(dt);
@@ -482,7 +522,16 @@ impl Score {
                     for (id, h) in copies.iter().skip(k) {
                         e.surplus += weight;
                         if let Some(i) = credited.get(&(h.since, **id)) {
-                            rows.get_mut(i).expect("credited pull").surplus[w] += weight;
+                            let row = rows.get_mut(i).expect("credited pull");
+                            row.surplus[w] += weight;
+                            if w == 1
+                                && protected
+                                && !h.pinned
+                                && !replicas.sites[id].volunteer
+                                && row.returns.iter().all(|(_, wake)| *wake <= at.0)
+                            {
+                                row.discretionary += weight;
+                            }
                         } else {
                             e.other_surplus += weight;
                         }
