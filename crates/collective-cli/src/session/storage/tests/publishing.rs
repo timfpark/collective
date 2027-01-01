@@ -1066,7 +1066,7 @@ async fn attached_first_use_is_exclusive_disconnect_cancels_and_only_the_owner_h
         assert!(client.signers.items.lock().unwrap().is_empty());
         let current = status(&root).await;
         assert!(current.host && current.storage && current.readers.joined.is_empty());
-        assert_eq!(current.share, 0);
+        assert!(!current.shares.occupied());
         stop(&root).await;
         let after = status(&root).await;
         assert!(!after.host && !after.storage);

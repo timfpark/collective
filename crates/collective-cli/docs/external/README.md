@@ -29,7 +29,7 @@ Private and Tor-only inputs are unsupported.
 
 **For publishers already sharing `town`:** Edit `town/page-07.txt` in
 your original folder. Open another terminal under the same account in
-the folder containing `town`. Run `collective unshare` to withdraw the
+the folder containing `town`. Run `collective unshare town` to withdraw the
 old share, then `collective share ./town`. Review the new snapshot and
 type `y` to confirm. Send the new link. Old links do not follow changes.
 Sharing again is not a commit and saves no earlier versions to restore.
@@ -73,9 +73,9 @@ without starting either session. The recorded walkthrough uses `serve`,
 the original spelling of `share`.
 
 **Trying both roles on one account?** You can read up to eight snapshots
-but share only one. `Separate confirmed share` means `collective share`
-in another terminal or the same foreground host is already offering a
-snapshot. It may be a different one. Leaving a reader doesn't withdraw it.
+and separately share up to four. A share called `town` can offer different
+files than the reader called `town`. Leaving a reader doesn't withdraw
+any share.
 [Check ownership and stop each role separately](#check-participation-and-stop-just-what-you-intend).
 
 **For contributors:** Reproduce the walkthrough from the repository root:
@@ -167,10 +167,13 @@ mkdir "$HOME/collective-preview" &&
 - `open <public-link> <path>` (Linux and macOS): read once without joining.
 - `open <alias>/<path>` (Linux and macOS): read from a joined snapshot.
 - `leave <alias>` (Linux and macOS): close only the named reader.
-- `share <directory>` (Linux and macOS): review one snapshot and decide
-  whether to share it. `serve <directory>` is an alias.
-- `unshare` (Linux and macOS): withdraw the share, not readers or the host.
-  `unserve` is an alias.
+- `share [--as <name>] <directory>` (Linux and macOS): review and confirm
+  one snapshot. `serve` accepts the same options.
+- `shares` (Linux and macOS): list active offers in name order.
+- `link [--share] <name>` (Linux and macOS): copy one active offer's
+  existing link. Use `--share` if a reader has the same name.
+- `unshare [name]` (Linux and macOS): cancel one review or withdraw one
+  share. `unserve` is an alias. Name the target when there's more than one.
 - `status` (Linux and macOS): see who owns each session and what is shared.
 - `stop` (Linux and macOS): close this account's sessions.
 - `stop --recover-stale` (Linux and macOS): close all sessions and
@@ -185,7 +188,7 @@ confirms a share. To open a file named `--verbose`, use its joined path,
 for example `open town/--verbose` at `[/] reader>`.
 
 Shell help, version, listings, status, rename, leave, unshare and stop write
-results to standard output. `share` writes only the public link there,
+results to standard output. `share` and `link` write only one public link there,
 and `open` writes only file bytes there. Prompts, reader help, join details
 and all extra diagnostics go to standard error. Normal completion exits `0`.
 Invalid input and unavailable commands exit `2`. If writing a result
@@ -214,14 +217,15 @@ to open protected storage.
 ## Check participation and stop just what you intend
 
 Run `collective status` in a shell or type `status` at `reader>`. An idle
-foreground host is still running. Without a host, `join` and `share` each
-own their session in a separate terminal. `Stopped` means neither a host
+foreground host is still running. Without a host, `join` and the first
+`share` own separate sessions. `Stopped` means neither a host
 nor a standalone session is running for this account. `status` also shows
 an active storage owner without unlocking or verifying the store. Help
 and status never contact peers.
 
 `Serving: pending` means a separate `share` request is not yet active.
-Joining cannot approve it. For an active share, compare the root on the
+Joining cannot approve it. A **draining** share is closing its connections
+and cannot accept new reads. For an active share, compare the root on the
 `Joined` line with the one on the `Snapshot` line. Only the separately
 confirmed snapshot is available to others, even if you joined a different
 one under the same name.
@@ -229,19 +233,20 @@ one under the same name.
 `status` separates readers, sharing and resources. It lists active readers
 in name order with their verified roots, not their peer addresses. It counts
 joins and leaves in progress separately. `status --verbose` keeps the same
-report and adds occupied slots and cache use on standard error.
+report and adds occupied slots, cache use, serving costs and active
+listening addresses on standard error.
 Each reader's count includes the objects it used that are still in
 memory. These counts can overlap: if
 two readers use the same object, the **shared 16 MiB cache** counts it
 only once. A read can evict another reader's data, even its root. The
 name still works, but the reader may need its peer again. The cache
-excludes one-shot reads and the separately confirmed share. This preview
+excludes one-shot reads and the separately confirmed shares. This preview
 keeps no offline copies, donates 0 B and makes no announcements.
 
 | Action | What ends |
 | --- | --- |
 | `collective leave town` or `leave town` at `reader>` | Cancel that reader's reads. Discard its name, peer hint and any cached objects no other reader uses. The last leave ends standalone `join`, not a host or share. |
-| `collective unshare` from a shell | Close the public listener and discard the snapshot. Readers and a foreground host stay open. Other people may keep copies. |
+| `collective unshare town` from a shell | Close that offer's listener and connections. Readers, other shares and a foreground host stay open. Other people may keep copies. |
 | Ctrl-C, termination (`SIGTERM`), terminal loss (`SIGHUP`) or owner exit | End just that standalone session, or all roles and key access if this is the foreground host. Interruption exits `130`. Closing a client tab does not stop a host. |
 | `collective stop` | End this account's host or all its standalone sessions. Wait for work to end and connections to close. Already stopped is a successful no-op. |
 
@@ -294,34 +299,65 @@ Direct loopback is not anonymous. Press Enter to decline, or type `y`
 to confirm. Only then does the owner listen on `127.0.0.1` with a port
 chosen by the operating system. Copy the single public link for `join`.
 
-- **Without a host**, keep the `share` terminal open. Ctrl-C there ends
-  the share. A separate reader stays open.
+- **Without a host**, the **first** `share` terminal owns all offers.
+  Add another from a second shell. Closing that second tab after
+  confirmation doesn't stop sharing. Ctrl-C in the first terminal ends
+  all shares but not a separate reader.
 - **With a host**, confirm in the calling tab. The
   command returns to the shell. **Closing this tab will NOT stop sharing.**
   Keep the foreground host terminal open.
 
-Run `collective unshare` from another shell of the same account to cancel
-a pending review or withdraw the snapshot. It takes no name: the preview
-allows only one share. It waits for the peer listener and its connections
-to close and discards the snapshot, or reports that there is nothing to
-withdraw. A running host and any readers stay open. This cannot remove
-copies already fetched or recall bytes already sent.
+For example, run these commands under one account. Without a host, run
+all but the first command in a second shell. Review and confirm **each**
+folder separately:
+
+```sh
+collective share ./blog
+collective share --as album ./photos
+collective shares
+collective link album
+collective unshare album
+```
+
+`--as` chooses the name **visible in the public link**. Use 1 to 32 ASCII
+letters, digits, hyphens or underscores. Start with a letter or digit
+and avoid device names such as `CON`. Names differing only in ASCII case
+conflict even during review or withdrawal. Choose another name; Collective
+never replaces or renumbers a share.
+
+`shares` lists only active offers, in byte order, with directory roots,
+audience, owner and lifetime. `shares --verbose` adds costs and listening
+addresses. `ls` lists only readers. If you also joined `album`, use
+`collective link --share album`. A reader alone cannot supply a share
+link. These lookups never ask peers, open another listener or extend
+permission. Use the exact spelling shown.
+
+`unshare album` stops only that offer. It waits for its listener and
+transfers to close. Anyone who fetched bytes can keep them, and bytes
+already sent may still arrive. Other confirmed shares can still serve
+their own copies. Use the name shown during review to cancel a pending
+offer. With only one entry, `unshare` or `unserve` alone works. With
+none, it reports nothing to withdraw. A missing target among several
+entries, an unknown name or a request for an old or closing offer fails
+without changing anything (exit `1`). The first share terminal stays
+open until the last offer **and** any pending work end.
 
 If printing the link fails, **check `collective status` before retrying**.
-A host can still be sharing. Edits never change a running share. Withdraw
-the share and confirm a new snapshot to get a new link or include later
-edits. Sharing does not save or publish an edition, announce holdings,
-donate space or promise a durable copy.
+The owner can still be sharing. Edits never change a running share.
+Confirm a new snapshot to include later edits. Sharing does not save or
+publish an edition, announce holdings, donate space or promise a durable
+copy.
 
 Use a quiet directory of regular files and directories. The preview allows
 up to 256 entries per directory and 4,096 in all. The files together
-must fit in 16 MiB before deduplication. The encoded snapshot must also
-fit in 16 MiB. [Draft name and path limits](../../../../docs/adrs/0018-read-only-filesystem.md#limits-for-the-first-draft)
-also apply. Declining, an unreadable entry, a symbolic link, a detected
-change during import or a limit violation leaves nothing shared (exit `1`).
-A second `share` or `serve` fails without replacing the first share.
-Neither accepts a link, grant, bundle, `--edition` or `--as` in this preview.
-The share allows four simultaneous connections and two reads through
+must fit in 16 MiB before deduplication. [Draft name and path limits](../../../../docs/adrs/0018-read-only-filesystem.md#limits-for-the-first-draft)
+also apply. All four slots together have **16 MiB for distinct encoded
+objects**, separate from the reader cache. Pending and closing offers
+count toward the limit. Only one capture and review can run at a time.
+Declining, a busy or full owner, an unsafe entry or a change detected
+during capture leaves existing shares alone (exit `1`). Neither `share`
+nor `serve` accepts a link, grant, bundle, `--edition` or `--publication`.
+Each share allows four simultaneous connections and two reads through
 delivery. Excess connections close rather than waiting for a slow reader.
 
 ## Join a draft public snapshot

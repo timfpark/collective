@@ -1,7 +1,7 @@
 # Inside `collective-cli`
 
 The [public preview](../external/README.md#commands-and-exit-codes) keeps
-readers and one separately confirmed share in memory on loopback.
+readers and up to four separately confirmed shares in memory on loopback.
 [Protected storage](../external/storage.md) is independent of the preview.
 **Working-folder review is internal only.** No command registers a folder
 or saves an edition.
@@ -115,10 +115,15 @@ opens namespaced draft commits and their filesystem roots offline.
   For every bare CID return `local.fetch_object_bytes(cid).await?.raw_bytes`.
   The filesystem checks each reference, codec, schema and required link.
   A fetch failure is not an absent name or a reason to try a newer edition.
-- `share --edition <n>`: use the same source to verify **every** reachable
-  directory, file and data part before offering confirmation. Stop on any
-  error without opening a listener. Share only the verified data tree,
-  never the commit, notes, parents or working files.
+- For [#361](https://github.com/timfpark/collective/issues/361),
+  `share --edition <n>` will be another **source** for the
+  [same catalog](#sharing-and-withdrawal), not a second list of grants.
+  The protected store owner must resolve that public edition locally
+  and verify **every** directory, file and data part before review.
+  Reject private or incomplete trees. Reuse reservation, confirmation,
+  exact membership and withdrawal with the authenticated durable route,
+  never the draft listener. A commit grants no permission. Exclude the
+  commit, notes, parents and working files.
 
 ## Local directory import
 
@@ -303,7 +308,7 @@ release.
   bypass admission; a new root must fit. Count each resident CID once
   globally and once for each reader that used it.
 - The [status reply](../../src/session/status.rs) reports counts, active
-  aliases, roots and live cache usage separately from the share. Never
+  aliases, roots and live cache usage separately from the shares. Never
   expose reader endpoints. Treat inconsistent details as unknown. Shell
   and prompt show the same account report, separate from working-folder
   review. Only `--verbose` prints slot and cache accounting to stderr.
@@ -321,32 +326,45 @@ release.
 ## Sharing and withdrawal
 
 - [Parse](../../src/main.rs) `share` and `serve` as the same operation,
-  likewise `unshare` and `unserve`. Keep the **one-share command limit**
-  and bare withdrawal in [selection](../../src/session/registry.rs) and
-  [`reserve_share`](../../src/session/share.rs)
-  [until named controls ship](../../../../docs/adrs/0039-independent-snapshot-shares.md#compatibility-and-verification).
-  The [catalog](../../src/session/share/catalog.rs) implements the
+  likewise `unshare` and `unserve`. [Select](../../src/session/registry.rs)
+  the foreground host or the first standalone share terminal under the
+  account gate. Later callers attach there, never to a reader. The
+  [catalog](../../src/session/share/catalog.rs) implements the
   [four-slot bounds](../../../../docs/adrs/0039-independent-snapshot-shares.md#limits-for-one-account).
-  Reserve a case-insensitive name and the one 128 MiB preparation budget
-  before scanning. Never hold the catalog lock across an await.
+  Reserve `--as` or the suggested public label and the one 128 MiB
+  preparation budget before scanning. Reject collisions ignoring ASCII
+  case. Look up the exact displayed spelling. Never hold the catalog
+  lock across an await.
 - Only the caller reads the directory and asks for consent. Show the
   root and unfiltered scope even without `--verbose`. The
   [private exchange](../../src/control/offer.rs) binds the owner instance
   and generation through review (five minutes), transfer (30 seconds),
   `COMMIT` and receipt. Rebuild from frozen names and bytes, never a path.
   [Verify](../../src/session/share/tree.rs) every child against the review.
-  A failed link write does not undo consent in an attached host. Check
-  `status`.
+  A failed link write does not undo consent at a separate owner.
+- The [sharing report](../../src/session/status/shares.rs) checks the
+  bounded, byte-sorted links and aggregate charges from the status frame.
+  `shares` and `link` use this local snapshot without reopening the
+  folder or asking peers. A same-named reader, even in another terminal, requires
+  `link --share`. Only active offers disclose names and endpoints.
+  Count pending and draining work separately.
 - The [peer loop](../../src/session/share/peer.rs) accepts on a distinct
   numeric loopback listener per active grant only after confirmation. Each
   request checks the same generation and can only `GetObject` from its own
   sorted index. Pool identical bytes within 16 MiB, but charge each grant's
   index separately within 4 MiB. Never consult the reader cache.
-- `unshare` refuses ambiguous owners and selects once. Revocation closes
+- `unshare` refuses ambiguous owners and selects once. Bind the name
+  and generation through `COMMIT` and the receipt. For a bare withdrawal
+  require a sole entry at both selection and commit. Revocation closes
   admission and interrupts delivery, including writes on reused
   connections. The last worker releases the claims and name before
-  acknowledgement, even if the waiting client disconnects. Only standalone
-  `share` also releases its control endpoint. See the
+  acknowledgement, even if the waiting client disconnects. Only the final
+  standalone retirement also closes the control endpoint before replying.
+  A disconnected last reviewer can trigger the same shutdown without
+  a reply. Reject incompatible IPC: an older standalone `unserve` sent
+  a whole-owner stop. Keep `serve <directory>` and bare `unserve` for
+  the [single-offer controls](../../../../docs/adrs/0039-independent-snapshot-shares.md#compatibility-and-verification)
+  in #483 and #499. See the
   [catalog races](../../src/session/share/catalog/tests.rs) and
   [process tests](../../src/session/tests/serve.rs).
 

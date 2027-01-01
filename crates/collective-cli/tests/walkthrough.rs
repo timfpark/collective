@@ -169,11 +169,11 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
     visitor.stop("reader", join);
     let (stopped, _) = visitor.run(&["status"]).finish();
     assert!(stopped.starts_with(STOPPED));
-    let (status, _) = librarian.run(&["status"]).finish();
+    let (status, details) = librarian.run(&["status", "--verbose"]).finish();
     assert!(status.contains("Owner: Standalone share"), "{status}");
     assert!(
-        status.contains(&format!("Peer listener: {address}")),
-        "{status}"
+        details.contains(&format!("Peer listener: {address}")),
+        "{details}"
     );
     for (action, text) in [
         ("join", joined),
@@ -292,7 +292,7 @@ fn host_requires_consent_and_withdraws_the_share_before_stopping() {
     owner.enter(&mut declined, "n");
     declined.fails(
         1,
-        "Sharing declined. Nothing shared. Foreground host still running.",
+        "Sharing declined. Nothing shared by this request. Foreground host still running.",
     );
     owner.idle(&host);
 
@@ -301,7 +301,7 @@ fn host_requires_consent_and_withdraws_the_share_before_stopping() {
     let (out, notice) = offer.finish();
     assert_eq!(
         notice,
-        "Serving town. No live updates. To withdraw: collective unshare\n"
+        "Serving town. No live updates. To withdraw: collective unshare town\n"
     );
     let (root, address) = published_link(out.strip_suffix('\n').unwrap());
     assert_eq!(root.to_text(), task::town_root().unwrap());
@@ -312,7 +312,7 @@ fn host_requires_consent_and_withdraws_the_share_before_stopping() {
         "Owner: Foreground host | Readers: 0 joined",
         "Serving: 1 snapshot until 'collective unshare' or the host exits.",
         &format!("Snapshot: town at {root}"),
-        &format!("Peer listener: {address} (anyone on this machine)"),
+        "Peer listener: 1 (anyone on this machine)",
         "Donated: 0 B",
         "Announcing: no",
     ] {
@@ -420,10 +420,25 @@ fn joining_a_different_snapshot_with_the_same_name_keeps_only_the_confirmed_shar
         ] {
             assert!(!notice.contains(hidden), "{notice}");
         }
-        let (status, _) = account.run(&["status"]).finish();
+        let (status, details) = account.run(&["status", "--verbose"]).finish();
         assert!(status.contains(&format!("Joined town at {root}")));
         assert!(status.contains(&format!("Snapshot: town at {shared}")));
-        assert!(status.contains(&format!("Peer listener: {address}")));
+        assert!(details.contains(&format!("Peer listener: {address}")));
+        assert!(status.contains("also a joined reader"));
+        assert!(
+            account
+                .run(&["shares"])
+                .finish()
+                .0
+                .contains("also a joined reader")
+        );
+        account
+            .run(&["link", "town"])
+            .fails(1, "share and a reader");
+        assert_eq!(
+            account.run(&["link", "--share", "town"]).finish(),
+            (format!("{link}\n"), String::new())
+        );
         assert_eq!(peer::network_sockets(owner.child.id()), 1);
         owner.expect_reads(0);
         observer.expect_no_dials();
@@ -525,7 +540,7 @@ fn join_both(
         &format!("Joined music at {} (root verified).", music.root),
         &format!("Joined town at {} (root verified).", town.root),
         &format!("Snapshot: notices at {}", notices.root),
-        &format!("Peer listener: {}", notices.address),
+        "Peer listener: 1 (anyone on this machine)",
         "Donated: 0 B",
     ] {
         assert!(status.contains(field), "{status}");
@@ -1395,7 +1410,7 @@ impl Running {
         assert_eq!(peer::network_sockets(self.child.id()), 1);
         assert_eq!(
             read_available(&mut self.stderr),
-            format!("Serving {name}. No live updates. To withdraw: collective unshare\n")
+            format!("Serving {name}. No live updates. To withdraw: collective unshare {name}\n")
                 .as_bytes()
         );
         line.strip_suffix('\n').unwrap().to_owned()

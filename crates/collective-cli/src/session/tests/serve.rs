@@ -33,6 +33,283 @@ impl PrivateDir {
         assert_eq!(Cid::from_draft_sha256(&raw), *link.root());
         (link.peer(), peer.0.into_inner())
     }
+
+    fn expect_link(&self, command: &str, expected: &PublicLink) {
+        let (out, err) = self.spawn(command).finish_bytes(0);
+        assert_eq!(out, format!("{expected}\n").as_bytes());
+        assert!(err.is_empty(), "{err}");
+    }
+}
+
+#[test]
+fn named_shares_and_a_same_named_reader_are_independent_in_both_modes() {
+    for attached in [false, true] {
+        let dir = PrivateDir::new();
+        let site = dir.0.join("site");
+        let photos = dir.0.join("photos");
+        fs::create_dir(&site).unwrap();
+        fs::create_dir(&photos).unwrap();
+        fs::write(site.join("post"), b"blog").unwrap();
+        fs::write(photos.join("beach"), b"photo").unwrap();
+        let original = import_directory(&photos).unwrap();
+        let host = attached.then(|| dir.spawn("host"));
+        if attached {
+            dir.wait_status("Foreground host");
+        }
+        let mut first = dir.spawn("share --as blog site");
+        let review = first.notice(b"[y/N] ");
+        assert_eq!(review.contains("This terminal owns all shares"), !attached);
+        assert!(review.contains("collective unshare blog"));
+        let blog = first.approve();
+        let mut owner = if let Some(host) = host {
+            first.after_link(0);
+            host
+        } else {
+            first
+        };
+        dir.expect_link("link blog", &blog);
+        let before = dir.ok("shares");
+        dir.conflict("share --as BLOG photos");
+
+        let mut second = dir.spawn("serve photos --as Album");
+        let review = second.notice(b"[y/N] ");
+        assert!(review.contains("Link name: Album") && review.contains("collective unshare Album"));
+        assert!(review.contains("Closing this tab will NOT stop sharing"));
+        assert_eq!(review.contains("first share terminal exits"), !attached);
+        assert_eq!(dir.ok("shares"), before);
+        assert!(dir.ok("status").contains("Serving: pending"));
+        dir.conflict("share --as album site");
+        assert!(
+            dir.spawn("share --as extra site")
+                .finish(1)
+                .1
+                .contains("Busy")
+        );
+        assert!(
+            dir.spawn("link Album")
+                .finish(1)
+                .1
+                .contains("No active share")
+        );
+        assert!(dir.spawn("unserve").finish(1).1.contains("Nothing changed"));
+        assert!(dir.ok("unshare Album").contains("Pending share cancelled"));
+        unknown(second);
+        assert_eq!(dir.ok("shares"), before);
+
+        let mut declined = dir.spawn("share --as Album photos");
+        declined.notice(b"[y/N] ");
+        declined.answer(b"n\n");
+        assert!(declined.finish(1).0.is_empty());
+        assert_eq!(dir.ok("shares"), before);
+        let mut second = dir.spawn("share --as Album photos");
+        let album = second.approve();
+        second.after_link(0);
+        assert_ne!(blog.peer(), album.peer());
+        assert_eq!(album.root(), original.root().cid());
+        fs::write(photos.join("beach"), b"new").unwrap();
+        dir.spawn("commit").finish(2);
+        let lifetime = if attached {
+            "foreground host"
+        } else {
+            "first share terminal"
+        };
+        let listing = dir.ok("shares");
+        assert_eq!(
+            listing,
+            format!(
+                "Album  directory {}  anyone on this machine  {lifetime} until withdrawn or exit\n\
+             blog  directory {}  anyone on this machine  {lifetime} until withdrawn or exit\n",
+                album.root(),
+                blog.root()
+            )
+        );
+        assert!(dir.spawn("ls").finish(0).0.is_empty());
+        let (out, details) = dir.spawn("shares --verbose").finish(0);
+        assert_eq!(out, listing);
+        assert!(details.contains("Share slots: 2/4 occupied"));
+        for link in [&album, &blog] {
+            assert!(details.contains(&format!(
+                "Peer listener: {} | {}:",
+                link.peer(),
+                link.name()
+            )));
+        }
+        for cmd in ["unshare", "unserve", "unshare album", "unserve missing"] {
+            let (out, err) = dir.spawn(cmd).finish(1);
+            assert!(
+                out.is_empty()
+                    && err.contains("collective shares")
+                    && err.contains("Nothing changed")
+            );
+        }
+        assert_eq!(dir.ok("shares"), listing);
+        dir.expect_link("link Album --verbose", &album);
+        assert!(
+            dir.spawn_with_policy("link Album", true)
+                .finish(2)
+                .0
+                .is_empty()
+        );
+        let mut join = dir.spawn(&format!("join {blog}"));
+        let reader = if attached {
+            join.finish(0);
+            None
+        } else {
+            join.prompt();
+            Some(join)
+        };
+        assert_eq!(dir.ok("ls"), "blog\n");
+        assert!(dir.ok("shares").contains("also a joined reader"));
+        let status = dir.ok("status");
+        assert!(status.contains("Serving: 2 snapshots until 'collective unshare <name>'"));
+        assert!(status.contains("Peer listeners: 2 (anyone on this machine)"));
+        assert!(dir.spawn("link blog").finish(1).1.contains("--share"));
+        dir.expect_link("link --share blog", &blog);
+        dir.expect_link("link Album", &album);
+        let edited = import_directory(&photos).unwrap();
+        Peer::connect(&album).get(edited.root().cid(), 404);
+        Peer::connect(&album).get(blog.root(), 404);
+        let stalled = Peer::check_and_stall(&album, &original);
+        let mut survivor = Peer::connect(&blog);
+        let raw = survivor.get(blog.root(), 200);
+        let result = dir.ok("unshare Album");
+        assert!(result.contains("Stopped sharing Album") && result.contains("cannot be recalled"));
+        assert!(result.contains(ONE_READER) && result.contains("collective unshare blog"));
+        stalled.assert_closed(&album);
+        assert!(!owner.exited());
+        assert_eq!(survivor.get(blog.root(), 200), raw);
+        assert!(
+            dir.spawn("unshare Album")
+                .finish(1)
+                .1
+                .contains("Nothing changed")
+        );
+        assert!(dir.spawn("link Album").finish(1).0.is_empty());
+        assert_eq!(dir.spawn("open blog/post").finish(0).0, "blog");
+        assert!(dir.ok("leave blog").contains("Still serving 1 snapshot"));
+        if let Some(reader) = reader {
+            reader.finish(0);
+        }
+        assert_eq!(dir.ok("shares"), before);
+        dir.expect_link("link blog", &blog);
+        dir.ok("unserve blog");
+        survivor.assert_closed(&blog);
+        if attached {
+            assert!(dir.ok("status").contains("Foreground host (idle)"));
+            dir.ok("stop");
+            let (_, log) = owner.finish(0);
+            assert!(!log.contains("blog") && !log.contains("Album") && !log.contains("beach"));
+        } else {
+            assert!(!dir.0.join("a/share/control.sock").exists());
+            owner.after_link(0);
+        }
+    }
+}
+
+#[test]
+fn a_second_review_keeps_the_first_terminal_until_the_last_entry_retires() {
+    for end in ["decline", "disconnect", "confirm"] {
+        let dir = PrivateDir::new();
+        let (mut first, link) = dir.share();
+        let mut other = dir.spawn("share --as other fixture");
+        other.notice(b"[y/N] ");
+        let remaining = dir.ok("unshare fixture");
+        assert!(remaining.contains("Serving: pending"));
+        assert!(TcpStream::connect(link.peer()).is_err());
+        assert!(!first.exited());
+        dir.conflict("host");
+        match end {
+            "decline" => {
+                other.answer(b"n\n");
+                assert!(other.finish(1).1.contains("Sharing declined"));
+            }
+            "disconnect" => {
+                other.signal(Signal::INT);
+                other.finish(130);
+            }
+            _ => {
+                let active = other.approve();
+                other.after_link(0);
+                dir.expect_link("link other", &active);
+                dir.ok("unshare other");
+                assert!(TcpStream::connect(active.peer()).is_err());
+            }
+        }
+        first.after_link(0);
+        assert!(!dir.0.join("a/share/control.sock").exists());
+        assert!(dir.ok("status").starts_with("Stopped."));
+    }
+}
+
+#[tokio::test]
+async fn four_independent_offers_end_with_the_owner_and_never_resume() {
+    for attached in [false, true] {
+        let dir = PrivateDir::new();
+        let host = attached.then(|| dir.spawn("host"));
+        if attached {
+            dir.wait_status("Foreground host");
+        }
+        let (first, link) = dir.share();
+        let mut owner = if let Some(host) = host {
+            first.after_link(0);
+            host
+        } else {
+            first
+        };
+        let mut links = vec![link];
+        for name in ["next", "again", "fourth"] {
+            let mut client = dir.spawn(&format!("serve --as {name} fixture"));
+            links.push(client.approve());
+            client.after_link(0);
+        }
+        let (out, err) = dir.spawn("share --as fifth missing").finish(1);
+        assert!(out.is_empty() && err.contains("Share limit") && !err.contains("[y/N]"));
+        assert_eq!(dir.ok("shares").lines().count(), 4);
+        if !attached {
+            // A prior single-offer client used STOP for bare unserve.
+            assert!(
+                crate::control::request(&dir.0.join("a/share"), 2, &[2])
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+        }
+        let mut peers = Vec::new();
+        for link in &links {
+            assert_eq!(link.root(), links[0].root());
+            let mut peer = Peer::connect(link);
+            peer.get(link.root(), 200);
+            peers.push(peer);
+        }
+        dir.ok("unshare fixture");
+        peers.remove(0).assert_closed(&links.remove(0));
+        assert!(!owner.exited());
+        assert_eq!(dir.ok("shares").lines().count(), 3);
+        for (peer, link) in peers.iter_mut().zip(&links) {
+            peer.get(link.root(), 200);
+        }
+        if attached {
+            dir.ok("stop");
+            owner.finish(0);
+        } else {
+            owner.signal(Signal::HUP);
+            owner.after_link(130);
+        }
+        for (peer, link) in peers.into_iter().zip(&links) {
+            peer.assert_closed(link);
+        }
+        let restarted = dir.spawn("host");
+        dir.wait_status("Foreground host (idle)");
+        assert!(dir.spawn("shares").finish(0).0.is_empty());
+        assert!(
+            dir.spawn("link next")
+                .finish(1)
+                .1
+                .contains("No active share")
+        );
+        dir.ok("stop");
+        restarted.finish(0);
+    }
 }
 
 impl Running {
@@ -200,9 +477,9 @@ fn only_the_confirmed_capture_is_readable_until_withdrawal_in_either_mode() {
         let (out, conflict) = dir.spawn("serve --verbose town").finish(1);
         assert!(out.is_empty() && !conflict.contains("[y/N]"));
         assert!(
-            conflict.contains("Only one share per account")
+            conflict.contains("name conflict")
                 && conflict.contains("collective status")
-                && conflict.contains("collective unshare")
+                && conflict.contains("--as")
         );
 
         fs::write(town.join("map.bin"), b"changed during confirmation").unwrap();
@@ -222,8 +499,8 @@ fn only_the_confirmed_capture_is_readable_until_withdrawal_in_either_mode() {
             assert!(out.is_empty() && !err.contains("[y/N]"));
         }
         for invalid in [
-            "unshare town",
-            "unserve town",
+            "unshare town extra",
+            "unserve town extra",
             "unshare --all",
             "unserve --all",
         ] {
@@ -238,10 +515,11 @@ fn only_the_confirmed_capture_is_readable_until_withdrawal_in_either_mode() {
             "Donated: 0 B",
             "Announcing: no",
             &link.root().to_text(),
-            &link.peer().to_string(),
+            "Peer listener: 1 (anyone on this machine)",
         ] {
             assert!(status.contains(field), "{status}");
         }
+        assert!(dir.cache_report().contains(&link.peer().to_string()));
         let stalled = Peer::check_and_stall(&link, &original);
         let payload = GetObjectRequest::new(link.root().clone()).encode();
         let has = encode_request_body(&OP_HAS_OBJECT, &payload).unwrap();
@@ -285,6 +563,10 @@ fn only_the_confirmed_capture_is_readable_until_withdrawal_in_either_mode() {
         assert!(status.contains(ONE_READER) && status.contains("Peer listener: none"));
         assert!(status.contains(&format!("Joined town at {}", link.root())));
         assert!(!status.contains("Snapshot:") && !status.contains(&link.peer().to_string()));
+        for command in ["link town", "link --share town"] {
+            let (out, err) = dir.spawn(command).finish(1);
+            assert!(out.is_empty() && err.contains("No active share"));
+        }
         let (listed, notice) = dir.spawn("ls town").finish(0);
         assert_eq!(listed, ".gitignore\n.notes/\nmap.bin\n");
         assert!(notice.contains("Local cache; 0 peer requests"), "{notice}");
@@ -366,7 +648,7 @@ fn leaving_the_same_snapshot_keeps_the_confirmed_share_fetchable() {
         let serving = dir.ok("status");
         assert!(serving.contains(NO_READERS) && serving.contains("Serving: 1 snapshot"));
         assert!(serving.contains(&format!("Snapshot: town at {}", link.root())));
-        assert!(serving.contains(&link.peer().to_string()));
+        assert!(dir.cache_report().contains(&link.peer().to_string()));
         assert!(dir.cache_report().contains("0 B used /"));
 
         let mut client = dir.spawn(&format!("join {link}"));
@@ -599,11 +881,11 @@ async fn a_bare_withdrawal_never_picks_between_two_possible_owners() {
     dir.wait_status("Foreground host");
     let (address, _connection) = dir.start_listener();
     let standalone = crate::control::Server::bind(&dir.0.join("a/share")).unwrap();
-    for command in ["unshare", "unserve"] {
+    for command in ["unshare", "unserve", "unshare fixture", "unserve fixture"] {
         unknown(dir.spawn(command));
     }
     standalone.close().unwrap();
-    assert!(dir.ok("status").contains(&address.to_string()));
+    assert!(dir.cache_report().contains(&address.to_string()));
     assert!(dir.ok("unserve").contains("Sharing withdrawn"));
     dir.ok("stop");
     host.finish(0);
@@ -639,6 +921,8 @@ async fn mismatched_disconnected_or_withdrawn_offers_do_not_commit() {
             prepared.proposal().await.unwrap().unwrap();
             assert!(dir.ok("status").contains("Serving: pending"));
             drop(prepared);
+            // The owner must observe EOF and retire the name before reuse.
+            dir.wait_status(&idle);
         }
         // An implicit parent gives the same root as the complete review. Do
         // not silently synthesize the missing directory from its child's path.
@@ -668,7 +952,6 @@ async fn mismatched_disconnected_or_withdrawn_offers_do_not_commit() {
                 .await
                 .is_err()
         );
-        dir.wait_status(&idle);
         dir.wait_status(&idle);
     }
     fs::create_dir(dir.0.join("town")).unwrap();
@@ -712,10 +995,13 @@ async fn withdrawal_cancels_ready_and_a_delayed_withdrawal_cannot_select_a_repla
     let mut delayed = Attachment::connect(&owner)
         .await
         .unwrap()
-        .prepare(UNSERVE, &[])
+        .prepare(UNSERVE, b"fixture")
         .await
         .unwrap();
-    assert_eq!(delayed.proposal().await.unwrap().unwrap(), id.bytes());
+    assert_eq!(
+        delayed.proposal().await.unwrap().unwrap(),
+        [id.bytes(), b"fixture"].concat()
+    );
     dir.ok("unserve");
     assert!(ready.commit().await.is_err());
     let (client, link) = dir.share();
@@ -728,43 +1014,61 @@ async fn withdrawal_cancels_ready_and_a_delayed_withdrawal_cannot_select_a_repla
 
 #[tokio::test]
 async fn withdrawing_during_capture_waits_for_the_callers_stream_to_drain() {
-    let dir = PrivateDir::new();
-    let host = dir.spawn("host");
-    dir.wait_status("Foreground host");
-    let owner = dir.0.join("a/host");
-    let mut reservation = Attachment::connect(&owner)
-        .await
-        .unwrap()
-        .reserve("town")
-        .await
-        .unwrap()
-        .unwrap();
-    let mut withdraw = Attachment::connect(&owner)
-        .await
-        .unwrap()
-        .prepare(UNSERVE, &[])
-        .await
-        .unwrap();
-    let id = withdraw.proposal().await.unwrap().unwrap();
-    let mut receipt = std::pin::pin!(withdraw.commit());
-    tokio::select! {
-        reply = &mut receipt => panic!("early acknowledgement: {reply:?}"),
-        result = reservation.review(pending::<()>()) => assert!(result.is_err()),
-    }
-    assert!(matches!(
-        Attachment::connect(&owner)
+    for attached in [false, true] {
+        let dir = PrivateDir::new();
+        let (owner, process) = if attached {
+            let host = dir.spawn("host");
+            dir.wait_status("Foreground host");
+            (dir.0.join("a/host"), host)
+        } else {
+            (dir.0.join("a/share"), dir.share().0)
+        };
+        let mut reservation = Attachment::connect(&owner)
             .await
             .unwrap()
             .reserve("town")
             .await
-            .unwrap(),
-        Err(Rejection::Conflict)
-    ));
-    drop(reservation);
-    assert_eq!(receipt.await.unwrap().unwrap(), id);
-    assert!(dir.ok("status").contains("Serving: nothing"));
-    dir.ok("stop");
-    host.finish(0);
+            .unwrap()
+            .unwrap();
+        if !attached {
+            dir.ok("unshare fixture");
+        }
+        let mut withdraw = Attachment::connect(&owner)
+            .await
+            .unwrap()
+            .prepare(UNSERVE, &[])
+            .await
+            .unwrap();
+        let id = withdraw.proposal().await.unwrap().unwrap();
+        let mut receipt = std::pin::pin!(withdraw.commit());
+        tokio::select! {
+            reply = &mut receipt => panic!("early acknowledgement: {reply:?}"),
+            result = reservation.review(pending::<()>()) => assert!(result.is_err()),
+        }
+        assert!(matches!(
+            Attachment::connect(&owner)
+                .await
+                .unwrap()
+                .reserve("town")
+                .await
+                .unwrap(),
+            Err(Rejection::Conflict)
+        ));
+        assert!(dir.ok("status").contains("Shares draining: 1"));
+        drop(reservation);
+        assert_eq!(
+            receipt.await.unwrap().unwrap(),
+            [id.as_slice(), &[0, u8::from(!attached)]].concat()
+        );
+        if attached {
+            assert!(dir.ok("status").contains("Serving: nothing"));
+            dir.ok("stop");
+            process.finish(0);
+        } else {
+            assert!(!owner.join("control.sock").exists());
+            process.after_link(0);
+        }
+    }
 }
 
 #[test]
@@ -795,6 +1099,12 @@ fn interrupting_or_stopping_pending_standalone_serve_reports_nothing_shared() {
         assert_eq!(err.contains("Sessions discarded: 0."), verbose, "{err}");
         assert!(dir.ok("status").starts_with("Stopped."));
     }
+
+    let mut pending = dir.spawn("serve town");
+    pending.notice(b"[y/N] ");
+    assert!(dir.ok("unshare town").contains("Pending share cancelled"));
+    assert!(!dir.0.join("a/share/control.sock").exists());
+    assert!(pending.finish(0).0.is_empty());
 
     let mut pending = dir.spawn("serve town");
     pending.notice(b"[y/N] ");

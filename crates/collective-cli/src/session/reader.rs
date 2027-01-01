@@ -251,7 +251,7 @@ pub(super) fn check<'a>(
 }
 
 pub(super) struct Prompt {
-    pub(super) share: u8,
+    pub(super) share: status::Sharing,
     pub(super) at_root: bool,
 }
 
@@ -261,14 +261,14 @@ pub(super) fn report(
     prompt: Option<Prompt>,
     verbose: bool,
 ) -> Result<(), Error> {
-    let [share @ 0..=2, body @ ..] = receipt else {
+    let [share, body @ ..] = receipt else {
         return Err(Error::Unknown);
     };
+    let share = status::Sharing::decode(*share)?;
     let (alias, first_file, existing) = check(join, body)?;
     let (prefix, sharing) = match &prompt {
-        Some(state) if state.share <= 2 => ("", state.share),
-        Some(_) => return Err(Error::Unknown),
-        None => ("collective ", *share),
+        Some(state) => ("", state.share),
+        None => ("collective ", share),
     };
     let mut err = io::stderr().lock();
     let joined = if existing { "Already joined" } else { "Joined" };
@@ -306,19 +306,28 @@ pub(super) fn report(
         )?;
     }
     writeln!(err, "{} | Donated: 0 B", status::DIRECT)?;
-    if sharing == 1 {
+    if matches!(sharing, status::Sharing::Single | status::Sharing::Multiple) {
         let owner = if prompt.is_some() {
             "'collective share' in another terminal"
         } else {
             "the same foreground host"
         };
-        writeln!(
-            err,
-            "Separate confirmed share for anyone on this machine. It may differ; check '{prefix}status'.\n\
-             Share owner: {owner}. Leaving does not withdraw it.\n\
-             Ends on owner exit or 'collective unshare' in a shell."
-        )?;
-    } else if sharing == 0 {
+        if sharing == status::Sharing::Single {
+            writeln!(
+                err,
+                "Separate confirmed share for anyone on this machine. It may differ; check '{prefix}status'.\n\
+                 Share owner: {owner}. Leaving does not withdraw it.\n\
+                 Ends on owner exit or 'collective unshare' in a shell."
+            )?;
+        } else {
+            writeln!(
+                err,
+                "Separate public shares for anyone on this machine. Check '{prefix}status'.\n\
+                 Share owner: {owner}. Leaving does not withdraw any share.\n\
+                 Each ends on owner exit or 'collective unshare <name>' in a shell."
+            )?;
+        }
+    } else if sharing == status::Sharing::Idle {
         writeln!(err, "No listener. Sharing nothing.")?;
     } else {
         writeln!(err, "{}", status::sharing(sharing))?;

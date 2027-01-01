@@ -10,7 +10,9 @@ use tokio::time::{sleep, timeout};
 
 use super::{
     Action, Error, Handlers, Operation, Owner, READER_ACTION, Role, STATUS, STOP, Sessions, Status,
-    UNSERVE, reader, share, status::STOPPED, storage::Failure,
+    UNSERVE, reader, share,
+    status::{STOPPED, Sharing},
+    storage::Failure,
 };
 use crate::control::{self, Attachment, Endpoint, Lease, Rejection, Server};
 
@@ -178,23 +180,29 @@ pub(super) async fn select(
 ) -> Result<Selection, Error> {
     let starting = matches!(
         operation,
-        Operation::Start(..) | Operation::Join(_) | Operation::Serve(_)
+        Operation::Start(..) | Operation::Join(_) | Operation::Serve { .. }
     );
     let Some(gate) = account_lock(root, starting).await? else {
         return match operation {
             Operation::OneShot(..) => Ok(Selection::Open(None)),
             Operation::Reader(_) => Err(Rejection::NotJoined.into()),
-            Operation::Unserve => Ok(Selection::Output(
+            Operation::Unserve(Some(_)) => Err(Error::WithdrawTarget),
+            Operation::Unserve(None) => Ok(Selection::Output(
                 format!("{NOT_SERVING} No sessions running.\n").into_bytes(),
             )),
-            Operation::Status | Operation::Aliases => Ok(Selection::Status(Status::default())),
+            Operation::Status | Operation::Aliases | Operation::Shares | Operation::Link { .. } => {
+                Ok(Selection::Status(Status::default()))
+            }
             Operation::Stop { .. } => Ok(Selection::Output(format!("{STOPPED}\n").into_bytes())),
             _ => Err(Error::Unknown),
         };
     };
 
-    if matches!(operation, Operation::Unserve) {
-        return unserve(root).await;
+    gate.verify(root)?;
+    if let Operation::Unserve(name) = operation {
+        let result = unserve(root, name.as_deref()).await?;
+        gate.verify(root)?;
+        return Ok(result);
     }
     if let Operation::Stop { recover_stale } = operation {
         // A stale reader must not prevent withdrawal of a reachable share.
@@ -217,6 +225,7 @@ pub(super) async fn select(
     }
 
     let status = Status::load(root).await?;
+    gate.verify(root)?;
 
     let (owner, input) = match operation {
         Operation::Start(owner, input) => (*owner, input.to_vec()),
@@ -226,18 +235,17 @@ pub(super) async fn select(
             }
             (Owner::Standalone(Role::Reader), join.encode())
         }
-        Operation::Serve(path) => {
-            if status.share != 0 {
-                return Err(Error::ShareConflict);
-            }
-            if status.host {
-                let client = Attachment::connect(&root.join(Owner::Host.directory())).await?;
+        Operation::Serve { path, name } => {
+            let standalone = Owner::Standalone(Role::Share);
+            if status.host || status.shares.occupied() {
+                let owner = if status.host { Owner::Host } else { standalone };
+                let client = Attachment::connect(&root.join(owner.directory())).await?;
                 drop(gate);
                 return Ok(Selection::Share(
-                    share::attach(client, path, verbose).await?,
+                    share::attach(client, path, name.as_deref(), status.host, verbose).await?,
                 ));
             }
-            (Owner::Standalone(Role::Share), Vec::new())
+            (standalone, Vec::new())
         }
         Operation::OneShot(..) => {
             if !status.host {
@@ -277,8 +285,10 @@ pub(super) async fn select(
             let listing = client.listing(READER_ACTION, &action.encode()).await??;
             return Ok(Selection::Output(listing.output(verbose)?));
         }
-        Operation::Status | Operation::Aliases => return Ok(Selection::Status(status)),
-        Operation::Stop { .. } | Operation::Unserve | Operation::Storage(_) => unreachable!(),
+        Operation::Status | Operation::Aliases | Operation::Shares | Operation::Link { .. } => {
+            return Ok(Selection::Status(status));
+        }
+        Operation::Stop { .. } | Operation::Unserve(_) | Operation::Storage(_) => unreachable!(),
     };
     if owner == Owner::Standalone(Role::Reader) && status.host {
         let client = Attachment::connect(&root.join(Owner::Host.directory())).await?;
@@ -290,11 +300,11 @@ pub(super) async fn select(
     }
     let conflict = match owner {
         Owner::Host => {
-            status.host || status.storage || status.readers.occupied() || status.share != 0
+            status.host || status.storage || status.readers.occupied() || status.shares.occupied()
         }
         Owner::Storage => return Err(Error::Unknown),
         Owner::Standalone(Role::Reader) => status.readers.occupied(),
-        Owner::Standalone(Role::Share) => status.share != 0,
+        Owner::Standalone(Role::Share) => status.shares.occupied(),
     };
     if conflict {
         return Err(Rejection::Conflict.into());
@@ -324,7 +334,10 @@ async fn stop(dir: &Path, owner: Owner, recovery: Option<&Lease>) -> Result<bool
 async fn leave(root: &Path, dir: &Path, host: bool, action: &Action) -> Result<Selection, Error> {
     let reply = control::request(dir, READER_ACTION, &action.encode()).await?;
     match (host, reply.as_deref()) {
-        (true, Ok([0..=2])) | (false, Ok([0])) if control::occupied(dir)? => {}
+        (true, Ok([state])) if control::occupied(dir)? => {
+            Sharing::decode(*state)?;
+        }
+        (false, Ok([0])) if control::occupied(dir)? => {}
         (false, Ok([])) if !control::occupied(dir)? => {}
         (_, Err(Rejection::NotJoined)) => return Err(Rejection::NotJoined.into()),
         _ => return Err(Error::Unknown),
@@ -333,35 +346,35 @@ async fn leave(root: &Path, dir: &Path, host: bool, action: &Action) -> Result<S
     Ok(Selection::Output(format!("{left}\n").into_bytes()))
 }
 
-async fn unserve(root: &Path) -> Result<Selection, Error> {
+enum Withdrawal {
+    NoOffer,
+    CancelledReview,
+    Withdrawn,
+}
+
+async fn unserve(root: &Path, name: Option<&str>) -> Result<Selection, Error> {
     let host = root.join(Owner::Host.directory());
-    let owner = Owner::Standalone(Role::Share);
-    let standalone = root.join(owner.directory());
-    let withdrawn = if control::occupied(&host)? {
-        // A bare withdrawal must identify exactly one possible share owner.
-        if control::occupied(&standalone)? {
-            return Err(Error::Unknown);
-        }
-        let mut client = Attachment::connect(&host)
-            .await?
-            .prepare(UNSERVE, &[])
-            .await?;
-        let target = client.proposal().await??;
-        if !target.is_empty() {
-            control::OfferId::parse(&target)?;
-        }
-        if client.commit().await?? != target {
-            return Err(Error::Unknown);
-        }
-        !target.is_empty()
-    } else {
-        // Withdraw first, even if the independent reader cannot be reached.
-        stop(&standalone, owner, None).await?
+    let standalone = root.join(Owner::Standalone(Role::Share).directory());
+    // Withdraw first, even if the independent reader cannot be reached.
+    // A name never resolves ambiguity about the owner.
+    let withdrawn = match (control::occupied(&host)?, control::occupied(&standalone)?) {
+        (true, true) => return Err(Error::Unknown),
+        (true, false) => withdraw(&host, true, name).await?,
+        (false, true) => withdraw(&standalone, false, name).await?,
+        (false, false) if name.is_some() => return Err(Error::WithdrawTarget),
+        (false, false) => Withdrawal::NoOffer,
     };
-    let message = if withdrawn {
-        "Sharing withdrawn. Peer listener closed. Others may still have copies."
-    } else {
-        NOT_SERVING
+    let message = match (withdrawn, name) {
+        (Withdrawal::Withdrawn, Some(name)) => format!(
+            "Stopped sharing {name}. Bytes already sent cannot be recalled. Others may still have copies."
+        ),
+        (Withdrawal::Withdrawn, None) => {
+            "Sharing withdrawn. Peer listener closed. Others may still have copies.".into()
+        }
+        (Withdrawal::CancelledReview, _) => {
+            "Pending share cancelled. No permission granted.".into()
+        }
+        (Withdrawal::NoOffer, _) => NOT_SERVING.into(),
     };
     let status = Status::load(root).await?;
     let remaining = status.remaining();
@@ -373,6 +386,45 @@ async fn unserve(root: &Path) -> Result<Selection, Error> {
     Ok(Selection::Output(
         format!("{message}\n{remaining}{next}\n").into_bytes(),
     ))
+}
+
+/// Keep the account gate and the selected stream through the stamped
+/// receipt. Only a final standalone withdrawal can release the endpoint.
+async fn withdraw(dir: &Path, host: bool, name: Option<&str>) -> Result<Withdrawal, Error> {
+    let input = name.unwrap_or_default().as_bytes();
+    let mut client = Attachment::connect(dir)
+        .await?
+        .prepare(UNSERVE, input)
+        .await?;
+    let rejected = |reason| match reason {
+        Rejection::Conflict if name.is_none() => Error::NameRequired,
+        Rejection::Conflict => Error::WithdrawTarget,
+        _ => Error::Unknown,
+    };
+    let binding = client.proposal().await?.map_err(rejected)?;
+    if binding.is_empty() {
+        if !host
+            || name.is_some()
+            || !client.commit().await?.map_err(rejected)?.is_empty()
+            || !control::occupied(dir)?
+        {
+            return Err(Error::Unknown);
+        }
+        return Ok(Withdrawal::NoOffer);
+    }
+    control::OfferId::parse(binding.strip_suffix(input).ok_or(Error::Unknown)?)?;
+    let receipt = client.commit().await?.map_err(rejected)?;
+    let Some([active @ 0..=1, released @ 0..=1]) = receipt.strip_prefix(binding.as_slice()) else {
+        return Err(Error::Unknown);
+    };
+    if (host && *released == 1) || control::occupied(dir)? != (*released == 0) {
+        return Err(Error::Unknown);
+    }
+    Ok(if *active == 1 {
+        Withdrawal::Withdrawn
+    } else {
+        Withdrawal::CancelledReview
+    })
 }
 
 impl Status {

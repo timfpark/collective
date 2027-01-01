@@ -71,22 +71,20 @@ async fn local_listings_and_status_use_active_aliases_in_byte_order_without_read
                 "Owner: Foreground host | Readers: 2 joined\n\
                  Joined Zed at {z} (root verified).\nJoined alpha at {a} (root verified).\n\n\
                  Serving: 1 snapshot until 'collective unshare' or the host exits.\n\
-                 Snapshot: fixture at {}\nPeer listener: {} (anyone on this machine)\n\n\
+                 Snapshot: fixture at {}\nPeer listener: 1 (anyone on this machine)\n\n\
                  DRAFT PUBLIC | Network: Direct (loopback only; not anonymous) | Donated: 0 B\n\
                  Evictable RAM cache, never served | Offline copies: none | Announcing: no\n\
                  Close one reader: collective leave <alias> | End all: collective stop\n",
-                share.root(),
-                share.peer()
+                share.root()
             )
         );
-        assert_eq!(
-            details,
-            format!(
+        assert!(details.starts_with(&format!(
                 "Control: this account only | Reader slots: 2/8 occupied\n\
-                 Cache: {} B used / {STORE_BYTES} B limit (16 MiB shared; counts can overlap)\n  Zed: {z_bytes} B cached\n  alpha: {a_bytes} B cached\n",
+                 Cache: {} B used / {STORE_BYTES} B limit (16 MiB shared; counts can overlap)\n  Zed: {z_bytes} B cached\n  alpha: {a_bytes} B cached\nShare slots: 1/4 occupied",
                 z_bytes + a_bytes
-            )
-        );
+        )));
+        assert!(details.contains(&format!("Peer listener: {} | fixture:", share.peer())));
+        assert!(!details.contains(&peer.to_string()));
         dir.ok("leave Zed");
         assert_eq!(dir.ok("ls"), "alpha\n");
         dir.ok("leave alpha");

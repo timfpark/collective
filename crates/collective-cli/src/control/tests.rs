@@ -319,7 +319,7 @@ async fn stop_cancels_an_active_exchange_and_releases_the_endpoint() {
             stop.take().unwrap().send(()).unwrap();
             return std::future::pending().await;
         }
-        Ok(Response::Stop)
+        Ok(Response::Stop(Ok(Vec::new())))
     };
     let ((), reply, stopped) = timeout(DEADLINE, async {
         tokio::join!(

@@ -159,10 +159,13 @@ without administrator access. The separate
 human signing and real platform checks. On Linux and macOS,
 [open a page in four steps](./crates/collective-cli/docs/external/README.md#four-step-quickstart)
 using one public link.
-`collective share <directory>` asks before sharing one frozen public snapshot
-with anyone on this machine. Review every file, including hidden ones.
-`collective unshare` withdraws it without closing readers or the host.
-`serve` and `unserve` still work as aliases.
+`collective share --as blog <directory>` asks before sharing a frozen
+public snapshot with anyone on this machine. Review every file, including
+hidden ones. [Share up to four snapshots](./crates/collective-cli/docs/external/README.md#share-a-directory-and-withdraw-it),
+each confirmed separately. `collective shares` lists them,
+`collective link --share blog` repeats the blog link and
+`collective unshare blog` withdraws only that offer. `serve` and
+`unserve` still work as aliases.
 `collective open <link> <path>` reads one verified file from a public snapshot
 on this machine. For repeated browsing and reads, `collective join <link>`
 verifies the snapshot's root directory over loopback. Keep up to eight
@@ -171,9 +174,10 @@ foreground `collective host`. Choose a local name with
 `collective join --as sam-blog '<link>'` or change it later with
 `collective rename blog sam-blog`. Use `collective ls <alias>` to list a
 directory without fetching its files and `collective open <alias>/<path>`
-to read from that snapshot. `join` and `share` stay in the foreground
-unless you already started `collective host`. `collective status` shows
-who owns each session and what others can fetch.
+to read from that snapshot. Without a host, keep the `join` terminal
+and the first `share` terminal open separately. Closing the first
+`share` terminal ends **all** its offers. `collective status` shows who
+owns each session and what others can fetch.
 `collective leave <alias>` closes just that reader, even if
 you are sharing the same snapshot. Ctrl-C ends what that terminal owns;
 `collective stop` ends all sessions for your account. Reading donates no

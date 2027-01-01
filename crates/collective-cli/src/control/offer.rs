@@ -3,7 +3,8 @@
 //! bounded, frozen snapshot inputs, never a path for the host to reopen.
 //! The ordinary READY / COMMIT + EOF barrier still precedes listening.
 //!
-//! Version 2 reserves the name and returns an owner instance and generation.
+//! Version 3 allows attached clients of either foreground owner. Reserve
+//! the name and return an owner instance and generation.
 //! Then 0 + EOF declines. A 1 precedes that ID, root CID and u16 entry count.
 //! Each entry is a path and u32 byte length followed by the bytes (all ones
 //! denotes a directory).
@@ -16,7 +17,7 @@ use super::*;
 use crate::import::{Entries, LIMITS};
 use crate::link::{is_preview_cid, safe_alias};
 
-pub(super) const HEADER: [u8; 4] = [b'S', 2, 0, 0];
+pub(super) const HEADER: [u8; 4] = [b'S', 3, 0, 0];
 pub(crate) const REVIEW: Duration = Duration::from_secs(300);
 const TRANSFER: Duration = Duration::from_secs(30);
 pub(super) const WINDOW: Duration = REVIEW.saturating_add(TRANSFER);
