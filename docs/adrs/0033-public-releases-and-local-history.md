@@ -19,6 +19,12 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amends
+[ADR 0013](./0013-commit-history-edition-chaining-and-mutable-heads.md);
+amends [ADR 0023](./0023-working-folders-and-local-editions.md);
+amends [ADR 0025](./0025-local-storage-and-crash-consistency.md);
+amended 2027-01-01 by [ADR 0046](./0046-adaptive-public-filesystem.md)
+
 **Publish a separate chain of public commits.** Sam saves four editions
 but releases only the first and fourth. The second publication names the
 first as its parent. Nothing in either publication says how many times
@@ -36,11 +42,6 @@ covers one author releasing one saved selection at a time to a public,
 plaintext collection. Signing does not start a share, donate space or
 prove delivery. This design requires human merge. It assigns no format
 identifiers, changes no protocol or command and authorizes no deployment.
-
-Status: Accepted; amends
-[ADR 0013](./0013-commit-history-edition-chaining-and-mutable-heads.md);
-amends [ADR 0023](./0023-working-folders-and-local-editions.md);
-amends [ADR 0025](./0025-local-storage-and-crash-consistency.md)
 
 ## Four saves, two publications
 
@@ -431,8 +432,9 @@ readers, vectors and old citations. The
 are simulation drafts. Never promote a draft, import a preview cache,
 reinterpret a citation or fall back to another profile.
 
-- **Files and protection.** [#218](https://github.com/timfpark/collective/issues/218)
-  remains on human hold. Require layout approval, specification and
+- **Files and protection.** [ADR 0046](./0046-adaptive-public-filesystem.md)
+  resolves the layout choice in [#218](https://github.com/timfpark/collective/issues/218)
+  only. Still require specification and
   vectors (#350), implementation (#351) and independent freeze (#352).
   [#330](https://github.com/timfpark/collective/issues/330) supplies the
   expected-base save, not publication. Require the protected account
