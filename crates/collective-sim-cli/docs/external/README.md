@@ -95,7 +95,8 @@ These commands produce separate reports, never inputs to `compare`:
 - [`reconnect-experiment`](./reconnect-experiment.md) measures whether a
   returning laptop verifies the intended service after a move or key change.
   Add [`--audit`](./reconnect-experiment.md#audit-every-scoped-emission) to
-  check every attempt and test several roles sharing one machine.
+  check every attempt and run the [bounded privacy fixture](./reconnect-experiment.md#bounded-privacy-fixture)
+  for several roles sharing one machine.
 - [`filesystem-read`](./filesystem-read.md) measures listing a directory,
   opening a file and reading it again from cache.
 - [`membership-experiment`](./membership-experiment.md) compares eight

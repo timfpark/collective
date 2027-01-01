@@ -2,6 +2,7 @@
 //! boundaries and sensitive markers. Neither routing nor admission sees them.
 
 mod events;
+mod hygiene;
 mod roles;
 #[cfg(test)]
 mod tests;
@@ -22,6 +23,7 @@ use collective_transport::{
 use super::{Case, Channels, Error, Network, Notice, Observation, Plan, Statements};
 use crate::experiment::object;
 use crate::json::JsonValue as Json;
+use hygiene::Checks;
 
 const IDENTITY: &str = "identity_or_endpoint_overlap_count";
 const PRIVATE: &str = "outsider_private_leak_count";
@@ -260,17 +262,22 @@ pub(super) struct Coverage {
     dials: usize,
     handshakes: usize,
     established: usize,
+    closed: usize,
     connection_reuses: usize,
+    reused_streams: usize,
     publications: usize,
     advertisements: usize,
     requests: usize,
+    dropped_requests: usize,
     replies: usize,
     chunks: usize,
+    visible_links: usize,
     retries: usize,
     circuits: usize,
     circuit_reuses: usize,
     sent: u64,
     received: u64,
+    checks: Checks,
     // Compare exact offers during replay, without publishing a payload digest.
     digest: [u8; 32],
 }
@@ -289,31 +296,37 @@ impl Coverage {
             ("failed_dials", n(self.dials - self.established)),
             ("handshakes", n(self.handshakes)),
             ("connections", n(self.established)),
+            ("closed_sessions", n(self.closed)),
             ("connection_reuses", n(self.connection_reuses)),
+            ("reused_streams", n(self.reused_streams)),
             ("publication_windows", n(self.publications)),
             ("advertisements", n(self.advertisements)),
             ("requests", n(self.requests)),
+            ("dropped_requests", n(self.dropped_requests)),
             ("replies", n(self.replies)),
             ("chunks", n(self.chunks)),
+            ("visible_links", n(self.visible_links)),
             ("retries", n(self.retries)),
             ("circuits", n(self.circuits)),
             ("circuit_reuses", n(self.circuit_reuses)),
             ("tx_bytes", Json::uint(self.sent)),
             ("rx_bytes", Json::uint(self.received)),
-            // No report is produced on the first breach of any invariant.
-            (IDENTITY, n(0)),
-            (PRIVATE, n(0)),
-            (KEY, n(0)),
-            (ISOLATION, n(0)),
-            (DIRECT, n(0)),
+            (IDENTITY, self.checks.count(IDENTITY)),
+            (PRIVATE, self.checks.count(PRIVATE)),
+            (KEY, self.checks.count(KEY)),
+            (ISOLATION, self.checks.count(ISOLATION)),
+            (DIRECT, self.checks.count(DIRECT)),
+            ("coverage", self.checks.coverage()),
         ])
     }
 }
 
-pub(super) fn shared_roles(network: &Network, seed: u64) -> Result<Json, Error> {
+pub(super) fn shared_roles(network: &Network, seed: u64, moved: &Coverage) -> Result<Json, Error> {
     let run = || {
         let (rules, evidence, trace) = roles::exercise(network, seed)?;
-        Ok::<_, Error>((evidence.inspect(&rules)?, trace))
+        let coverage = evidence.inspect(&rules)?;
+        let fixture = hygiene::fixture(&rules, &coverage, moved)?;
+        Ok::<_, Error>((coverage, trace, fixture))
     };
     let sample = run()?;
     if sample != run()? {
@@ -323,5 +336,6 @@ pub(super) fn shared_roles(network: &Network, seed: u64) -> Result<Json, Error> 
         ("seed", Json::uint(seed)),
         ("trace_fingerprint", Json::string(sample.1.to_hex())),
         ("audit", sample.0.json()),
+        ("privacy_hygiene", sample.2),
     ]))
 }
