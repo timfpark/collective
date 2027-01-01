@@ -334,6 +334,11 @@ addresses. `ls` lists only readers. If you also joined `album`, use
 link. These lookups never ask peers, open another listener or extend
 permission. Use the exact spelling shown.
 
+To see the difference from another account, try
+[withdrawing photos while the blog stays available](./independent-shares.md).
+The exercise uses disposable accounts and different files under the same
+reader and share names.
+
 `unshare album` stops only that offer. It waits for its listener and
 transfers to close. Anyone who fetched bytes can keep them, and bytes
 already sent may still arrive. Other confirmed shares can still serve

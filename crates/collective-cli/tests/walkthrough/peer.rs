@@ -7,10 +7,10 @@ use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 
 use collective_host::{GetObjectRequest, OP_GET_OBJECT};
 use collective_http::wire::{MAX_HEADER_BYTES, MEDIA_TYPE, REQUEST_PATH, encode_request_body};
-use collective_object::Cid;
+use collective_object::{Cid, EncodedObject};
 use collective_transport::DEFAULT_MAX_RESPONSE_BYTES;
 
-use super::{WAIT, wait_for};
+use super::{Running, WAIT, read_available, wait_for};
 
 pub struct Observer {
     listener: TcpListener,
@@ -83,13 +83,7 @@ impl Observer {
 
     pub fn reply(&self, cid: &Cid, raw: &[u8], connection: &str) -> TcpStream {
         let mut reader = self.expect_get(cid);
-        write!(
-            reader,
-            "HTTP/1.1 200 OK\r\nContent-Type: {MEDIA_TYPE}\r\nContent-Length: {}\r\n\
-             Connection: {connection}\r\n\r\n",
-            raw.len()
-        )
-        .unwrap();
+        reader.write_all(&header(raw.len(), connection)).unwrap();
         reader.write_all(raw).unwrap();
         reader
     }
@@ -102,10 +96,23 @@ impl Observer {
     }
 }
 
+fn header(size: usize, connection: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {MEDIA_TYPE}\r\nContent-Length: {size}\r\n\
+         Connection: {connection}\r\n\r\n"
+    )
+    .into_bytes()
+}
+
+pub fn connect(publisher: SocketAddr) -> TcpStream {
+    let stream = TcpStream::connect_timeout(&publisher, WAIT).unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    stream.set_write_timeout(Some(WAIT)).unwrap();
+    stream
+}
+
 fn fetch(publisher: SocketAddr, cid: &Cid) -> (Vec<u8>, usize) {
-    let mut upstream = TcpStream::connect_timeout(&publisher, WAIT).unwrap();
-    upstream.set_read_timeout(Some(WAIT)).unwrap();
-    upstream.set_write_timeout(Some(WAIT)).unwrap();
+    let mut upstream = connect(publisher);
     upstream.write_all(&get(cid, "close")).unwrap();
     let mut reply = Vec::new();
     upstream
@@ -123,6 +130,130 @@ pub fn assert_not_held(publisher: SocketAddr, cid: &Cid) {
         "expected 404 for {cid}"
     );
     assert_eq!(reply.len(), start, "unexpected response body for {cid}");
+}
+
+fn frame(object: &EncodedObject) -> Vec<u8> {
+    let mut bytes = header(object.raw_bytes().len(), "keep-alive");
+    bytes.extend_from_slice(object.raw_bytes());
+    bytes
+}
+
+pub fn read_object(stream: &mut TcpStream, object: &EncodedObject) {
+    stream.write_all(&get(object.cid(), "keep-alive")).unwrap();
+    let expected = frame(object);
+    let mut reply = vec![0; expected.len()];
+    stream.read_exact(&mut reply).unwrap();
+    assert!(reply == expected, "wrong response for {}", object.cid());
+}
+
+pub fn try_late(mut stream: TcpStream, bytes: &[u8]) {
+    // A write can succeed locally even after the remote socket has closed.
+    if let Err(error) = stream.write_all(bytes) {
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::NotConnected
+        ));
+    }
+    expect_no_reply(stream);
+}
+
+pub fn late_reply(stream: TcpStream, raw: &[u8]) {
+    let mut response = header(raw.len(), "close");
+    response.extend_from_slice(raw);
+    try_late(stream, &response);
+}
+
+pub struct Stalled<'a> {
+    stream: TcpStream,
+    part: &'a EncodedObject,
+    received: Vec<u8>,
+    sent: usize,
+    started: usize,
+}
+
+/// A small receive window alone doesn't prove the *sender* blocked. Stop
+/// draining two distinct replies and check that a third valid read gets 429.
+/// On systems that buffer whole objects, queue at most one more request per
+/// connection, and only after the owner has dispatched the previous one.
+pub fn stall_writes<'a>(
+    owner: &mut Running,
+    publisher: SocketAddr,
+    root: &Cid,
+    parts: [&'a EncodedObject; 2],
+) -> [Stalled<'a>; 2] {
+    assert_ne!(parts[0].raw_bytes().len(), parts[1].raw_bytes().len());
+    let mut readers = parts.map(|part| {
+        let mut stream = connect(publisher);
+        rustix::net::sockopt::set_socket_recv_buffer_size(&stream, 32 * 1024).unwrap();
+        stream.write_all(&get(part.cid(), "keep-alive")).unwrap();
+        let head = header(part.raw_bytes().len(), "keep-alive");
+        let mut received = vec![0; head.len() + 1];
+        stream.read_exact(&mut received).unwrap();
+        assert_eq!(received[..head.len()], head);
+        assert_eq!(received[head.len()], part.raw_bytes()[0]);
+        Stalled {
+            stream,
+            part,
+            received,
+            sent: 1,
+            started: 0,
+        }
+    });
+    let mut activity = String::new();
+    let mut previous = None;
+    wait_for(|| {
+        let blocked = overloaded(publisher, root);
+        activity.push_str(str::from_utf8(&read_available(&mut owner.stderr)).unwrap());
+        for reader in &mut readers {
+            let size = reader.part.raw_bytes().len();
+            reader.started = activity.matches(&format!("Peer read: {size} B\n")).count();
+            assert!((1..=reader.sent).contains(&reader.started));
+            if !blocked && reader.started == reader.sent {
+                assert!(reader.sent < 63, "could not backpressure the sender");
+                reader
+                    .stream
+                    .write_all(&get(reader.part.cid(), "keep-alive"))
+                    .unwrap();
+                reader.sent += 1;
+            }
+        }
+        // A single overload can also occur while the kernel is still
+        // accepting bytes. Require the same two dispatches to stay blocked.
+        let dispatches = readers.each_ref().map(|reader| reader.started);
+        let stable = blocked && previous == Some(dispatches);
+        previous = blocked.then_some(dispatches);
+        stable.then_some(())
+    });
+    readers
+}
+
+pub fn overloaded(publisher: SocketAddr, root: &Cid) -> bool {
+    let (reply, start) = fetch(publisher, root);
+    if reply.starts_with(b"HTTP/1.1 429 ") {
+        assert_eq!(reply.len(), start);
+        return true;
+    }
+    assert!(reply.starts_with(b"HTTP/1.1 200 "));
+    root.verify_raw_bytes(&reply[start..]).unwrap();
+    false
+}
+
+impl Stalled<'_> {
+    pub fn drain_after_withdrawal(self) {
+        // The OS may still deliver an already queued prefix (ADR 0039).
+        // Releasing backpressure must not finish the last dispatched reply.
+        let expected = frame(self.part);
+        let limit = self.started * expected.len();
+        let mut bytes = self.received;
+        let remaining = limit - bytes.len();
+        if let Err(error) = self.stream.take(remaining as u64).read_to_end(&mut bytes) {
+            assert_eq!(error.kind(), ErrorKind::ConnectionReset);
+        }
+        assert!(bytes.len() < limit, "completed a revoked delivery");
+        for chunk in bytes.chunks(expected.len()) {
+            assert!(expected.starts_with(chunk), "unexpected late response");
+        }
+    }
 }
 
 pub fn get(cid: &Cid, connection: &str) -> Vec<u8> {

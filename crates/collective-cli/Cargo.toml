@@ -47,6 +47,7 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signa
 zeroize.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+rustix = { workspace = true, features = ["net"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
