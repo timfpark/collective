@@ -167,7 +167,9 @@ each confirmed separately. `collective shares` lists them,
 on this machine. For repeated browsing and reads, `collective join <link>`
 verifies the snapshot's root directory over loopback. Keep up to eight
 readers in memory at one `reader>` prompt or in an explicitly started
-foreground `collective host`. Use `collective ls <alias>` to list a
+foreground `collective host`. Choose a local name with
+`collective join --as sam-blog '<link>'` or change it later with
+`collective rename blog sam-blog`. Use `collective ls <alias>` to list a
 directory without fetching its files and `collective open <alias>/<path>`
 to read from that snapshot. Without a host, keep the `join` terminal
 and the first `share` terminal open separately. Closing the first

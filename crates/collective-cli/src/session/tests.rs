@@ -34,9 +34,20 @@ const NO_READERS: &str = "Readers: 0 joined";
 const PRIVATE: &[u8] = b"not-for-display/path collective://public/cid?peer=127.0.0.1:1234";
 const REJECT: &[u8] = b"not-for-display: unconfirmed";
 
-// As in tests/cli.rs, don't let a concurrent fork keep the read end of
-// the link-output failure test's pipe alive until exec.
+// Hold the read lock around every child spawn and the write lock while
+// dropping a pipe's read end so concurrent spawns cannot briefly inherit
+// that descriptor between descriptor copy and CLOEXEC teardown.
 static SPAWN_LOCK: RwLock<()> = RwLock::new(());
+
+fn spawn_child(command: &mut Command) -> Child {
+    let _guard = SPAWN_LOCK.read().unwrap_or_else(PoisonError::into_inner);
+    command.spawn().unwrap()
+}
+
+fn close_pipe<T>(pipe: T) {
+    let _guard = SPAWN_LOCK.write().unwrap_or_else(PoisonError::into_inner);
+    drop(pipe);
+}
 
 struct Fixtures;
 
@@ -249,22 +260,21 @@ impl PrivateDir {
         if tor_only {
             command.env("COLLECTIVE_TOR_ONLY", "1");
         }
-        let _guard = SPAWN_LOCK.read().unwrap_or_else(PoisonError::into_inner);
-        let child = command
-            .args([
-                "--ignored",
-                "--exact",
-                "session::tests::process_entry",
-                "--nocapture",
-            ])
-            .env("COLLECTIVE_TEST_OPERATION", operation)
-            .env("COLLECTIVE_TEST_ROOT", self.0.join("a"))
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stderr(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let child = spawn_child(
+            command
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "session::tests::process_entry",
+                    "--nocapture",
+                ])
+                .env("COLLECTIVE_TEST_OPERATION", operation)
+                .env("COLLECTIVE_TEST_ROOT", self.0.join("a"))
+                .current_dir(cwd)
+                .stdin(Stdio::piped())
+                .stderr(Stdio::piped())
+                .stdout(Stdio::piped()),
+        );
         Running(Some(child))
     }
 
@@ -662,14 +672,7 @@ fn recovery_records_only_the_live_child_it_killed() {
     use std::os::unix::process::ExitStatusExt;
 
     let dir = PrivateDir::new();
-    let spawn = || {
-        let _guard = SPAWN_LOCK.read().unwrap_or_else(PoisonError::into_inner);
-        Command::new("/bin/cat")
-            .env_clear()
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap()
-    };
+    let spawn = || spawn_child(Command::new("/bin/cat").env_clear().stdin(Stdio::piped()));
     let mut lost = spawn();
     lost.kill().unwrap();
     assert_eq!(lost.wait().unwrap().signal(), Some(Signal::KILL.as_raw()));
@@ -732,6 +735,7 @@ fn stale_unsafe_and_missing_leased_endpoints_never_imply_absence() {
             "status",
             "status --verbose",
             "leave fixture",
+            "rename fixture other",
             "stop",
             "reader",
             "share town",

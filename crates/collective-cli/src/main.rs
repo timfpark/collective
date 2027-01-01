@@ -17,7 +17,7 @@ use std::process::ExitCode;
 
 use link::{LinkError, PublicLink};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use session::{Action, Operation, Owner};
+use session::{Action, Join, Operation, Owner};
 
 const HELP: &str = "\
 collective - DRAFT PUBLIC | Direct (loopback only; not anonymous)
@@ -25,6 +25,8 @@ Usage: collective <command> [--verbose] [arguments]
 
 Read or share a frozen public snapshot on Linux or macOS:
   join <public-link>        Browse a snapshot. At [/] reader>, type 'help'.
+  join --as <alias> <public-link>  Choose a local reader name
+  rename <old> <new>        Change only a joined reader's local name
   ls                        List joined names without contacting peers
   ls <alias[/path]>         List a joined directory, e.g. collective ls town
   open <alias>/<path>       Read a file, e.g. collective open town/page-07.txt
@@ -59,7 +61,8 @@ Use the whole quoted link: collective join '<public-link>'
 Without a host, the first share terminal owns all shares, separate from join.
 Closing an attached tab does NOT end a confirmed share or reader.
 Up to eight readers share a 16 MiB temporary cache. Use the exact name
-shown by join. Open writes only verified file bytes to stdout.
+shown by 'collective ls'. A link's name is a suggestion, not proof of identity.
+Open writes only verified file bytes to stdout.
 
 Share captures the actual folder, including hidden files, not a saved edition.
 Working-folder exclusions and ignore rules do not apply. Press Enter to decline.
@@ -109,8 +112,13 @@ const TOR_ONLY: CommandError = CommandError::Usage(
 const INVALID_LINK: CommandError = CommandError::Usage(
     "Invalid link. Private or Tor-only input unsupported. No connection attempted. Copy the whole quoted public link or use a compatible client.",
 );
-const JOIN_USAGE: CommandError =
-    CommandError::Usage("Expected 'collective join <public-link>'. No connection attempted.");
+const JOIN_USAGE: CommandError = CommandError::Usage(
+    "Expected 'collective join [--as <alias>] <public-link>'. No connection attempted.",
+);
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const RENAME_USAGE: CommandError = CommandError::Usage("Expected 'collective rename <old> <new>'.");
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const INVALID_ALIAS: &str = "Invalid reader alias. Use 1-32 ASCII letters, digits, '-' or '_', starting with a letter or digit. Avoid device names. No connection attempted.";
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const LEAVE_USAGE: CommandError = CommandError::Usage("Expected 'collective leave <alias>'.");
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -237,7 +245,7 @@ fn parse_command(args: impl Iterator<Item = OsString>) -> Result<(Command, bool)
             return Err(UNAVAILABLE);
         }
         Some("--tor-only") => return Err(TOR_ONLY),
-        Some(action @ ("join" | "open" | "ls" | "leave")) => {
+        Some(action @ ("join" | "rename" | "open" | "ls" | "leave")) => {
             return Ok((parse_reader(action, args)?, verbose));
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -266,6 +274,8 @@ fn parse_reader(
     let usage = match action {
         "join" => JOIN_USAGE,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        "rename" => RENAME_USAGE,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         "ls" => CommandError::Usage(LS_USAGE),
         "open" => OPEN_USAGE,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -279,6 +289,18 @@ fn parse_reader(
         }
         return Err(usage);
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let (target, requested) = if action == "join" && target == "--as" {
+        let alias = args.next().ok_or(JOIN_USAGE)?;
+        let alias = alias
+            .into_string()
+            .ok()
+            .filter(|name| link::safe_alias(name))
+            .ok_or(CommandError::Usage(INVALID_ALIAS))?;
+        (args.next().ok_or(JOIN_USAGE)?, Some(alias))
+    } else {
+        (target, None)
+    };
     let remaining = args.len();
     let path = args.next();
     if target == "--tor-only"
@@ -288,7 +310,7 @@ fn parse_reader(
         return Err(TOR_ONLY);
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if action != "leave" && session::tor_only() {
+    if !matches!(action, "leave" | "rename") && session::tor_only() {
         return Err(TOR_ONLY);
     }
     match (action, remaining) {
@@ -298,7 +320,9 @@ fn parse_reader(
                 Err(LinkError::Invalid) => Err(INVALID_LINK),
                 Err(LinkError::UnsupportedCid) => Err(CommandError::UnsupportedCid),
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                Ok(link) if action == "join" => Ok(Command::Local(Operation::Join(link))),
+                Ok(link) if action == "join" => {
+                    Ok(Command::Local(Operation::Join(Join { link, requested })))
+                }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 Ok(link) => {
                     let path = path
@@ -313,7 +337,16 @@ fn parse_reader(
                 Ok(_) => Err(UNAVAILABLE),
             }
         }
-        ("join", _) => Err(usage),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        ("rename", 1) => {
+            let action = target
+                .to_str()
+                .zip(path.as_deref().and_then(OsStr::to_str))
+                .and_then(|(old, new)| Action::rename(old, new))
+                .ok_or(CommandError::Usage(INVALID_ALIAS))?;
+            Ok(Command::Local(Operation::Reader(action)))
+        }
+        ("join" | "rename", _) => Err(usage),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         (_, 0) => {
             let invalid = match action {

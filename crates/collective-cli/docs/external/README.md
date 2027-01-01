@@ -156,8 +156,9 @@ mkdir "$HOME/collective-preview" &&
   [finish pending cleanup](./storage.md#change-the-storage-key).
 - `storage retire` (Linux and macOS): [confirm permanent loss](./storage.md#retire-one-account-store)
   of the selected local store and its storage keys.
-- `join <public-link>` (Linux and macOS): verify the root directory and
-  keep a temporary reader.
+- `join [--as <alias>] <public-link>` (Linux and macOS): verify the root
+  directory and keep a temporary reader.
+- `rename <old> <new>` (Linux and macOS): change a joined reader's local name.
 - `ls` (Linux and macOS): list joined names without contacting peers.
 - `ls <alias[/path]>` (Linux and macOS): list a directory in a joined snapshot.
 - `open <public-link> <path>` (Linux and macOS): read once without joining.
@@ -183,7 +184,7 @@ host doesn't change what other terminals print. The option never
 confirms a share. To open a file named `--verbose`, use its joined path,
 for example `open town/--verbose` at `[/] reader>`.
 
-Shell help, version, listings, status, leave, unshare and stop write
+Shell help, version, listings, status, rename, leave, unshare and stop write
 results to standard output. `share` and `link` write only one public link there,
 and `open` writes only file bytes there. Prompts, reader help, join details
 and all extra diagnostics go to standard error. Normal completion exits `0`.
@@ -374,8 +375,8 @@ only the root. No files, subdirectories or peer addresses are saved to disk.
 - **Without a host**, `join` starts at `[/] reader>`. Type `help` to see the
   [reader commands](#reader-commands) or go straight to the suggested file.
   To add another snapshot, type `join <link>` at that same prompt without
-  shell quotes. A second shell can list, read, check status and leave, but
-  can't add a join to this prompt.
+  shell quotes. A second shell can list, read, rename, check status and
+  leave, but can't add a join to this prompt.
 - **With a host**, `join` returns to your shell. The host keeps the
   reader until `collective leave town` or host exit. Closing the calling
   tab does not end it. Run `collective join '<link>'` again for each
@@ -388,13 +389,30 @@ contents have been read yet. Joining never opens a peer listener,
 serves cached bytes, donates space, announces holdings or changes a separate
 share.
 
-`town` is a temporary local name, not a path. Names start with an ASCII
-letter or digit and allow only those characters, `-` and `_` (32 characters
-maximum). Device names such as `CON` are invalid. Use the exact spelling
-shown by `join`. For a different root with a name already taken, even
-with different capitalization, expect `town-2`, `town-3` and so on.
-The stem may get shorter to fit. `Already joined` means the same root
-is open. Its name and peer stay unchanged. Leave and rejoin to change peers.
+### Choose a local name
+
+The name in a link is a suggestion, not proof of who sent it. If two
+different snapshots suggest `blog`, you get `blog` and `blog-2`. To choose
+the name yourself, run `collective join --as sam-blog '<link>'`. Already
+joined? Run `collective rename blog sam-blog`, then
+`collective open sam-blog/posts/hello-world.html`. Only the local reader
+name changes, not the publisher's link, your folders or any share.
+Renaming contacts no peer. Reads in progress finish on the original root.
+
+Use the exact spelling shown by `collective ls`. Names start with an
+ASCII letter or digit and allow only those characters, `-` and `_`
+(32 characters maximum). Device names such as `CON` are invalid (exit `2`).
+Automatic names use the first free suffix from `-2`, shortening the stem
+to fit. An explicit name taken by another reader, even with different
+capitalization, fails instead (exit `1`). Choose another name. You can
+change the capitalization of your own reader; only the new spelling works.
+
+`Already joined` means the same root is open. Once the name passes the
+checks above, even `--as` or a different peer hint leaves the name, peer
+and cache unchanged. Use `rename` to change the name. Leave and rejoin to
+change peers.
+
+### Reader limits and link checks
 
 The account has eight slots, including joins and leaves in progress.
 One join can verify its root at a time and two joined reads can run
@@ -429,7 +447,8 @@ These examples use `town` as a snapshot's local name (alias).
 | Command | Examples and results |
 | --- | --- |
 | `help` | Show commands and examples for this location. |
-| `join <link>` | Paste another public link without quotes. Joining doesn't move you. |
+| `join [--as <alias>] <link>` | Paste another public link without quotes. `join --as sam-blog <link>` adds a reader without moving you. |
+| `rename <old> <new>` | `rename blog sam-blog` changes the local name from anywhere in the prompt. |
 | `ls [path]` | At `/`, `ls` lists joined names. `ls town` lists the snapshot's root directory. |
 | `cd <directory>` | `cd town` moves to `[/town] reader>` only after verifying the directory. Now try `ls` or `cd archive`. |
 | `cd /` | Return to the joined names without contacting peers. |
@@ -441,6 +460,9 @@ These examples use `town` as a snapshot's local name (alias).
 At `[/town] reader>`, `open music/page-07.txt` looks only inside `town`,
 even if you also joined `music`. For the other snapshot, use `cd /` first.
 Neither `ls` nor `open` moves you. A failed `cd` leaves you where you were.
+If another shell runs `collective rename town books` while you're in
+`[/town/archive]`, the prompt changes to `[/books/archive]`. You're
+still in the same directory, even if another reader takes the name `town`.
 
 Leaving another reader keeps your location. Leaving the current reader
 discards pending input and returns you to `/`, never to a remaining reader.

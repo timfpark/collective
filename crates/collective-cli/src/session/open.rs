@@ -63,7 +63,7 @@ impl<F: Handlers> Sessions<F> {
             let Some(parent) = &self.foreground else {
                 return Ok(Response::Reply(Err(Rejection::Unsupported)));
             };
-            let link = match reader::parse_link(link.as_bytes()) {
+            let link = match reader::parse_link(link) {
                 Ok(link) => link,
                 Err(reason) => return Ok(Response::Reply(Err(reason))),
             };

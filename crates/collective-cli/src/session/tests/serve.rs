@@ -855,10 +855,7 @@ fn a_failed_link_write_reports_how_to_check_the_confirmed_share() {
         for (command, withdraw) in [("share town", "unserve"), ("serve town", "unshare")] {
             let mut client = dir.spawn(command);
             client.notice(b"[y/N] ");
-            {
-                let _guard = SPAWN_LOCK.write().unwrap_or_else(PoisonError::into_inner);
-                drop(client.0.as_mut().unwrap().stdout.take());
-            }
+            close_pipe(client.0.as_mut().unwrap().stdout.take());
             client.answer(b"y\n");
             let err = client.wait(1);
             assert!(err.contains("destination") && err.contains("collective status"));

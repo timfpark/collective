@@ -6,7 +6,6 @@ use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
 
 use collective_fs::draft::MAX_PATH_BYTES;
-use collective_runtime::CancellationToken;
 use tokio::sync::oneshot;
 
 use super::{
@@ -60,36 +59,44 @@ pub(super) async fn confirmed() -> Result<bool, Error> {
 }
 
 struct Directory {
-    target: String,
+    suffix: String,
     reader: readers::Watch,
 }
 
 impl Directory {
     fn verified(
-        readers: &readers::Readers,
+        reader: readers::Watch,
         action: &Action,
         listing: Listing,
         verbose: bool,
     ) -> Result<Self, Error> {
-        // The listing still holds the read guard, so the name cannot be reused.
-        let reader = readers.watch(action.alias())?;
         listing.output(verbose)?;
         Ok(Self {
-            target: action.target().into(),
+            suffix: action.target()[action.alias().len()..].into(),
             reader,
         })
     }
 }
 
+fn draw(directory: &str) -> io::Result<()> {
+    write!(io::stderr(), "[/{directory}] reader> ")?;
+    io::stderr().flush()
+}
+
 fn help(directory: &str, readers: &readers::Readers, verbose: bool) -> io::Result<()> {
     let mut err = io::stderr().lock();
-    writeln!(err, "join <link>      Add a snapshot without moving.")?;
+    writeln!(
+        err,
+        "join <link>      Add a snapshot without moving.\n\
+         join --as <alias> <link>  Choose a local reader name.\n\
+         rename <old> <new>  Change only a reader's local name."
+    )?;
     if directory.is_empty() {
         let single = readers.single_reader();
-        let name = single.as_ref().map_or("<alias>", |r| r.alias.as_str());
+        let name = single.as_ref().map_or("<alias>", |(name, _)| name.as_str());
         let path = single
             .as_ref()
-            .and_then(|r| r.first_file.as_deref())
+            .and_then(|(_, first)| first.as_deref())
             .unwrap_or("<path>");
         writeln!(
             err,
@@ -125,16 +132,17 @@ fn help(directory: &str, readers: &readers::Readers, verbose: bool) -> io::Resul
 
 fn usage(directory: &str, readers: &readers::Readers, words: &[&str]) -> io::Result<()> {
     let message: &str = match words {
-        ["join", ..] => "Usage: join <link>",
+        ["join", ..] => "Usage: join [--as <alias>] <link>",
+        ["rename", _, _] => crate::INVALID_ALIAS,
+        ["rename", ..] => "Usage: rename <old> <new>",
         ["ls", ..] => "Usage: ls [path]",
         ["cd", ..] => "Usage: cd <directory>. Use 'cd /' to return to the joined names.",
         ["open", ..] => "Usage: open <path>. Use 'ls' to find a file.",
         ["leave", _] => "Invalid reader alias. Expected 'leave <alias>'.",
         ["leave", ..] if !directory.is_empty() => "Usage: leave [alias].",
-        ["leave", ..] if let Some(reader) = readers.single_reader() => &format!(
-            "Usage: leave <alias>. Type 'leave {}' or press Ctrl-D.",
-            reader.alias
-        ),
+        ["leave", ..] if let Some((name, _)) = readers.single_reader() => {
+            &format!("Usage: leave <alias>. Type 'leave {name}' or press Ctrl-D.")
+        }
         ["leave", ..] => "Usage: leave <alias>.",
         ["status", ..] => "Usage: status",
         ["help", ..] => "Usage: help",
@@ -147,6 +155,7 @@ fn usage(directory: &str, readers: &readers::Readers, words: &[&str]) -> io::Res
 /// Even a child named like another reader is relative to this directory.
 fn parse_action(directory: &str, words: &[&str]) -> Option<Action> {
     match words {
+        ["rename", old, new] => Action::rename(old, new),
         ["leave"] => Action::parse("leave", reader::alias(directory)),
         ["leave", name] => Action::parse("leave", name),
         ["ls"] => Action::parse("ls", directory),
@@ -166,29 +175,37 @@ pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Resu
     let mut lines = input::Lines::start()?;
     let mut current: Option<Directory> = None;
     loop {
-        let (directory, closing) = match &current {
-            None => ("", CancellationToken::new()),
+        let (directory, line) = match &mut current {
+            None => {
+                draw("")?;
+                (String::new(), lines.next().await?)
+            }
             Some(dir) => {
                 let Some(cancel) = dir.reader.active().await else {
                     lines.discard()?;
                     writeln!(
                         io::stderr(),
                         "\nLeft {}. Returned to /.",
-                        reader::alias(&dir.target)
+                        *dir.reader.alias.borrow()
                     )?;
                     current = None;
                     continue;
                 };
-                (dir.target.as_str(), cancel)
+                let directory = format!("{}{}", *dir.reader.alias.borrow_and_update(), dir.suffix);
+                draw(&directory)?;
+                let line = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => continue,
+                    _ = dir.reader.alias.changed() => {
+                        writeln!(io::stderr())?;
+                        continue;
+                    }
+                    line = lines.next() => line?,
+                };
+                (directory, line)
             }
         };
-        write!(io::stderr(), "[/{directory}] reader> ")?;
-        io::stderr().flush()?;
-        let line = tokio::select! {
-            biased;
-            () = closing.cancelled() => continue,
-            line = lines.next() => line?,
-        };
+        let directory = directory.as_str();
         if line.is_empty() {
             return Ok(End::Eof);
         }
@@ -207,7 +224,8 @@ pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Resu
             Error::from(Rejection::TorOnly).report(true, sessions.verbose)?;
             continue;
         }
-        let mut command: Vec<_> = words.take(4).collect();
+        // Longest command, optional --verbose and one extra word to reject.
+        let mut command: Vec<_> = words.take(6).collect();
         let verbose = match crate::take_verbose(&mut command) {
             Ok(false) if command.is_empty() => continue,
             Ok(detailed) => detailed || sessions.verbose,
@@ -221,9 +239,14 @@ pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Resu
                 help(directory, &sessions.readers, verbose)?;
                 continue;
             }
-            ["join", input] => {
+            ["join", input] if *input != "--as" => {
                 sessions
-                    .prompt_join(root, input, directory.is_empty(), verbose)
+                    .prompt_join(root, input, None, directory.is_empty(), verbose)
+                    .await
+            }
+            ["join", "--as", alias, input] => {
+                sessions
+                    .prompt_join(root, input, Some(alias), directory.is_empty(), verbose)
                     .await
             }
             ["ls"] if directory.is_empty() => sessions.readers.status().await.list(),
@@ -235,7 +258,16 @@ pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Resu
                 .await
                 .and_then(|status| status.output(verbose)),
             words if let Some(action) = parse_action(directory, words) => {
-                match sessions.dispatch(&action).await? {
+                let selected = match sessions.readers.select(&action) {
+                    Ok(selected) => selected,
+                    Err(reason) => {
+                        Error::from(reason).report(true, verbose)?;
+                        continue;
+                    }
+                };
+                // The spelling can change or be reused while cd verifies its target.
+                let moving = (words[0] == "cd").then(|| selected.watch());
+                match sessions.dispatch_selected(selected).await? {
                     Response::Stop(Ok(_)) => {
                         return Ok(End::Leave {
                             alias: action.alias().to_owned(),
@@ -258,6 +290,10 @@ pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Resu
                             Err(error) => Err(error),
                         }
                     }
+                    Response::Reply(Ok(_)) if let Action::Rename { old, new } = &action => {
+                        writeln!(io::stderr(), "{}", reader::renamed(old, new))?;
+                        Ok(())
+                    }
                     Response::File(read) => {
                         open::output(read, action.target(), "Standalone reader", verbose).await
                     }
@@ -265,8 +301,8 @@ pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Resu
                     | Response::Listing(Err(reason))
                     | Response::Stop(Err(reason)) => Err(reason.into()),
                     Response::Reply(Ok(_)) => Err(Error::Unknown),
-                    Response::Listing(Ok(listing)) if words[0] == "cd" => {
-                        Directory::verified(&sessions.readers, &action, listing, verbose)
+                    Response::Listing(Ok(listing)) if let Some(reader) = moving => {
+                        Directory::verified(reader, &action, listing, verbose)
                             .map(|dir| current = Some(dir))
                     }
                     Response::Listing(Ok(listing)) => listing
