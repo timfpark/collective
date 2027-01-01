@@ -66,8 +66,8 @@ async fn each_socket_sees_only_its_verified_tree_even_on_reuse() {
     let trip = other.objects()[1].clone();
     let (a, first) = offer(&catalog, "blog", &blog).await;
     let (b, second) = offer(&catalog, "photos", &photos).await;
-    let expected = first.encoded_bytes() + second.encoded_bytes() - banner.raw_bytes().len();
-    assert_eq!(usage(&catalog).stored, expected as u64);
+    let expected = first.encoded_bytes() + second.encoded_bytes() - banner.raw_bytes().len() as u64;
+    assert_eq!(usage(&catalog).stored, expected);
     let shared_bytes = {
         let table = catalog.table.lock().unwrap();
         let lookup = |i: usize| {
@@ -150,14 +150,14 @@ async fn each_socket_sees_only_its_verified_tree_even_on_reuse() {
     })
     .await
     .unwrap();
-    timeout(Duration::from_secs(2), catalog.withdraw(a))
+    timeout(Duration::from_secs(2), catalog.withdraw(a, false))
         .await
         .unwrap()
         .unwrap();
     assert!(shared_bytes.upgrade().is_some());
     let (replacement, grant) = offer(&catalog, "blog", &blog).await;
     assert_ne!(a, replacement);
-    assert_eq!(catalog.withdraw(a).await, Err(Rejection::Conflict));
+    assert_eq!(catalog.withdraw(a, false).await, Err(Rejection::Conflict));
     let fresh = grant.link.clone();
     drop(grant);
     let banner = build(&blog).unwrap().objects()[0].clone();
@@ -172,9 +172,9 @@ async fn each_socket_sees_only_its_verified_tree_even_on_reuse() {
     })
     .await
     .unwrap();
-    catalog.withdraw(b).await.unwrap();
+    catalog.withdraw(b, false).await.unwrap();
     assert!(shared_bytes.upgrade().is_some());
-    catalog.withdraw(replacement).await.unwrap();
+    catalog.withdraw(replacement, true).await.unwrap();
     assert!(shared_bytes.upgrade().is_none());
     assert_eq!(usage(&catalog).stored, 0);
     assert_eq!(cache.usage().await.total, object.raw_bytes().len() as u64);
@@ -196,13 +196,19 @@ async fn preparation_and_drain_hold_the_name_and_never_transfer_consent() {
     let (slot, stale) = prepare(&catalog, "album", &entries);
     assert!(matches!(catalog.reserve("Album"), Err(Rejection::Conflict)));
     assert!(matches!(catalog.reserve("extra"), Err(Rejection::Busy)));
-    assert_eq!(catalog.sole(), Err(Rejection::Conflict));
+    assert_eq!(catalog.select(None), Err(Rejection::Conflict));
+    assert_eq!(catalog.withdraw(id, true).await, Err(Rejection::Conflict));
+    assert_eq!(catalog.select(Some("Album")), Err(Rejection::Conflict));
     assert_eq!(usage(&catalog).stored, before.stored);
     assert!(usage(&catalog).metadata > before.metadata);
     let worker = slot.work.clone();
-    let cancel = catalog.withdraw(worker.id);
+    assert_eq!(catalog.select(Some("album")), Ok(Some(worker.id)));
+    let cancel = catalog.withdraw(worker.id, false);
     assert!(cancel.now_or_never().is_none()); // lost acknowledgement
     assert!(worker.stop.is_cancelled());
+    assert_eq!(catalog.select(Some("album")), Err(Rejection::Conflict));
+    assert_eq!(catalog.select(None), Err(Rejection::Conflict));
+    assert_eq!(catalog.status().unwrap().draining, 1);
     drop(slot);
     assert!(matches!(catalog.reserve("album"), Err(Rejection::Conflict)));
     assert!(matches!(catalog.reserve("extra"), Err(Rejection::Busy)));
@@ -224,14 +230,14 @@ async fn preparation_and_drain_hold_the_name_and_never_transfer_consent() {
     let race = slot
         .activate(consent, async |ip| {
             let listener = LoopbackTcpListener::bind(ip).await?;
-            assert!(catalog.withdraw(closing).now_or_never().is_none());
+            assert!(catalog.withdraw(closing, false).now_or_never().is_none());
             Ok(listener)
         })
         .await;
     assert!(matches!(race, Err(Rejection::Conflict)));
-    assert_eq!(catalog.sole(), Ok(Some(id)));
+    assert_eq!(catalog.select(None), Ok(Some(id)));
     assert_eq!(usage(&catalog).metadata, before.metadata);
-    assert_eq!(catalog.status().unwrap().1.as_ref(), Some(&grant.link));
+    assert_eq!(catalog.status().unwrap().active[0].link, grant.link);
     drop(grant);
     assert_eq!(catalog.shutdown().await.unwrap(), 1);
 }
@@ -290,7 +296,7 @@ async fn only_live_gets_hold_read_capacity_until_delivery_or_cancellation() {
         Err(Rejection::ShareLimit)
     ));
     let (id, grant, [first, late]) = active.pop().unwrap();
-    let mut withdraw = Box::pin(catalog.withdraw(id));
+    let mut withdraw = Box::pin(catalog.withdraw(id, false));
     assert!(withdraw.as_mut().now_or_never().is_none());
     assert_eq!(first.check(), Err(TransportError::Cancelled));
     assert!(matches!(
@@ -363,10 +369,13 @@ async fn idle_connections_are_bounded_per_listener_and_die_with_the_owner() {
     .await
     .unwrap();
     let restarted = Catalog::new().unwrap();
-    assert_eq!(restarted.status().unwrap(), (0, None));
+    assert!(!restarted.status().unwrap().occupied());
     let new = restarted.reserve("a").unwrap();
     assert_ne!(old, new.work.id);
-    assert_eq!(restarted.withdraw(old).await, Err(Rejection::Conflict));
+    assert_eq!(
+        restarted.withdraw(old, true).await,
+        Err(Rejection::Conflict)
+    );
 }
 
 #[tokio::test]
@@ -402,7 +411,7 @@ async fn exact_store_fit_includes_reservations_and_rejects_one_more_byte_atomica
     assert_eq!(usage(&catalog).stored, before);
     let (slot, consent) = prepare(&catalog, "extra", &last);
     assert_eq!(usage(&catalog).stored, STORE_BYTES);
-    catalog.withdraw(first).await.unwrap();
+    catalog.withdraw(first, false).await.unwrap();
     assert_eq!(usage(&catalog).stored, last_size as u64);
     drop(
         slot.activate(consent, LoopbackTcpListener::bind)
@@ -470,5 +479,5 @@ fn inclusive_metadata_work_and_generation_bounds_do_not_wrap() {
         catalog.reserve("last"),
         Err(Rejection::ShareLimit)
     ));
-    assert_eq!(catalog.sole(), Ok(None));
+    assert_eq!(catalog.select(None), Ok(None));
 }

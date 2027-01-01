@@ -116,7 +116,7 @@ fn help(directory: &str, readers: &readers::Readers, verbose: bool) -> io::Resul
     if verbose {
         writeln!(
             err,
-            "Use a shell for redirection, 'collective unshare' to withdraw a share,\n\
+            "Use a shell for redirection, 'collective unshare <name>' to withdraw a share,\n\
              or 'collective stop' to end all sessions for this account."
         )?;
     }
@@ -236,7 +236,7 @@ pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Resu
                 .and_then(|status| status.output(verbose)),
             words if let Some(action) = parse_action(directory, words) => {
                 match sessions.dispatch(&action).await? {
-                    Response::Stop => {
+                    Response::Stop(Ok(_)) => {
                         return Ok(End::Leave {
                             alias: action.alias().to_owned(),
                             verbose,
@@ -261,9 +261,9 @@ pub(super) async fn run(root: &Path, sessions: &Sessions<impl Handlers>) -> Resu
                     Response::File(read) => {
                         open::output(read, action.target(), "Standalone reader", verbose).await
                     }
-                    Response::Reply(Err(reason)) | Response::Listing(Err(reason)) => {
-                        Err(reason.into())
-                    }
+                    Response::Reply(Err(reason))
+                    | Response::Listing(Err(reason))
+                    | Response::Stop(Err(reason)) => Err(reason.into()),
                     Response::Reply(Ok(_)) => Err(Error::Unknown),
                     Response::Listing(Ok(listing)) if words[0] == "cd" => {
                         Directory::verified(&sessions.readers, &action, listing, verbose)

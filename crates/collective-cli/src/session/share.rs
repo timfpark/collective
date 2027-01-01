@@ -13,12 +13,12 @@ use collective_object::Cid;
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, timeout, timeout_at};
 
-use super::{Error, Handlers, Owner, Sessions, prompt, status};
+use super::{Error, Handlers, Response, Sessions, prompt, status};
 use crate::control::{Attachment, Confirmation, OfferId, Prepared, REVIEW, Rejection, Reply};
 use crate::import::{self, Entries};
 use crate::link::{PublicLink, safe_alias};
-pub(super) use catalog::Catalog;
 use catalog::Reservation;
+pub(super) use catalog::{Catalog, METADATA, SLOTS};
 use tree::Tree;
 
 /// The offer protocol fixes the scope (one draft directory), audience
@@ -49,6 +49,13 @@ struct Frozen {
     tree: Tree,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Terminal {
+    Here,
+    Host,
+    FirstShare,
+}
+
 fn label(path: &Path) -> &str {
     path.file_name()
         .and_then(|part| part.to_str())
@@ -58,7 +65,10 @@ fn label(path: &Path) -> &str {
 
 // Suggest a label without walking the source. The importer must still open
 // the *original* path without following links, even through a/../b.
-fn suggestion(path: &Path) -> Result<String, Error> {
+fn share_name(path: &Path, explicit: Option<&str>) -> Result<String, Error> {
+    if let Some(name) = explicit {
+        return Ok(name.to_owned());
+    }
     let mut location = PathBuf::new();
     for part in std::path::absolute(path)
         .map_err(|_| Error::Import)?
@@ -101,18 +111,19 @@ async fn capture<T: Send + 'static>(
 async fn review(
     capture: Result<Frozen, Error>,
     name: String,
+    suggested: bool,
     id: OfferId,
-    owner: Owner,
+    owner: Terminal,
     verbose: bool,
 ) -> Result<(Consent, Entries, Tree), Error> {
     let frozen = capture?;
-    if label(&frozen.path) != name {
+    if suggested && label(&frozen.path) != name {
         return Err(Error::Import);
     }
     show(&frozen, &name, owner, verbose).map_err(|_| Error::Output)?;
     if !prompt::confirmed().await? {
         return Err(Error::Declined {
-            attached: owner == Owner::Host,
+            host: owner == Terminal::Host,
         });
     }
     let review = Review {
@@ -123,17 +134,17 @@ async fn review(
     Ok((Consent(review), frozen.entries, frozen.tree))
 }
 
-fn show(frozen: &Frozen, name: &str, owner: Owner, verbose: bool) -> io::Result<()> {
+fn show(frozen: &Frozen, name: &str, owner: Terminal, verbose: bool) -> io::Result<()> {
     let Frozen {
         path,
         entries,
         tree,
     } = frozen;
     let mut err = io::stderr().lock();
-    let mode = if owner == Owner::Host {
-        "Attached to host"
-    } else {
-        "Standalone share"
+    let mode = match owner {
+        Terminal::Here => "Standalone share. This terminal owns all shares.",
+        Terminal::Host => "Attached to host",
+        Terminal::FirstShare => "Attached to the first share terminal",
     };
     writeln!(
         err,
@@ -166,20 +177,28 @@ fn show(frozen: &Frozen, name: &str, owner: Owner, verbose: bool) -> io::Result<
         "{} | Donated: 0 B\nAnyone on this machine could read it and keep copies.",
         status::DIRECT
     )?;
-    if owner == Owner::Host {
+    if owner == Terminal::Here {
+        writeln!(
+            err,
+            "Capture and review expire after 5 minutes. Closing this terminal ends all shares."
+        )?;
+        write!(
+            err,
+            "Share until 'collective unshare {name}', Ctrl-C here or this terminal closes? [y/N] "
+        )?;
+    } else {
+        let terminal = if owner == Terminal::Host {
+            "foreground host"
+        } else {
+            "first share terminal"
+        };
         writeln!(
             err,
             "Confirm within 5 minutes. Closing this tab will NOT stop sharing."
         )?;
         write!(
             err,
-            "Share until 'collective unshare' or the foreground host exits? [y/N] "
-        )?;
-    } else {
-        writeln!(err, "Capture and review expire after 5 minutes.")?;
-        write!(
-            err,
-            "Share until 'collective unshare', Ctrl-C here or this terminal closes? [y/N] "
+            "Share until 'collective unshare {name}' or the {terminal} exits? [y/N] "
         )?;
     }
     err.flush()
@@ -193,14 +212,21 @@ pub(super) struct Pending {
 pub(super) async fn attach(
     client: Attachment,
     path: &Path,
+    explicit: Option<&str>,
+    host: bool,
     verbose: bool,
 ) -> Result<Pending, Error> {
-    let name = suggestion(path)?;
-    let reservation = client.reserve(&name).await??;
+    let name = share_name(path, explicit)?;
+    let reservation = client.reserve(&name).await?.map_err(reservation_error)?;
     let (frozen, mut reservation) = capture(path, reservation).await?;
     let id = reservation.id;
+    let owner = if host {
+        Terminal::Host
+    } else {
+        Terminal::FirstShare
+    };
     let (Consent(review), entries, tree) = match reservation
-        .review(review(frozen, name, id, Owner::Host, verbose))
+        .review(review(frozen, name, explicit.is_none(), id, owner, verbose))
         .await?
     {
         Ok(approved) => approved,
@@ -228,7 +254,7 @@ impl Pending {
         .ok()
         .and_then(|text| text.parse().ok())
         .ok_or(Error::Unknown)?;
-        if link.root() != &self.review.root || link.available_alias(&[]) != self.review.name {
+        if link.root() != &self.review.root || link.name() != self.review.name {
             return Err(Error::Unknown);
         }
         output(&link).map_err(|_| Error::Output)
@@ -238,28 +264,49 @@ impl Pending {
 fn output(link: &PublicLink) -> io::Result<Vec<u8>> {
     writeln!(
         io::stderr(),
-        "Serving {}. No live updates. To withdraw: collective unshare",
-        link.available_alias(&[])
+        "Serving {0}. No live updates. To withdraw: collective unshare {0}",
+        link.name()
     )?;
     Ok(format!("{link}\n").into_bytes())
 }
 
+fn reservation_error(reason: Rejection) -> Error {
+    match reason {
+        Rejection::Conflict => Error::ShareConflict,
+        _ => reason.into(),
+    }
+}
+
 impl<F: Handlers> Sessions<F> {
-    // Keep the unnamed commands atomic even for two clients that both saw
-    // an idle host. Only the catalog, not the command surface, admits four.
-    fn reserve_share(&self, name: &str) -> Reply<Reservation<'_>> {
-        if self.shares.sole()?.is_some() {
-            return Err(Rejection::Conflict);
+    pub(super) async fn serve(&self, path: &Path, explicit: Option<&str>) -> Result<(), Error> {
+        let name = share_name(path, explicit)?;
+        let slot = self.shares.reserve(&name).map_err(reservation_error)?;
+        let stop = slot.work.stop.clone();
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => Ok(()),
+            result = self.serve_local(path, name, explicit.is_none(), slot) => result,
         }
-        self.shares.reserve(name)
     }
 
-    pub(super) async fn serve(&self, path: &Path) -> Result<(), Error> {
-        let name = suggestion(path)?;
-        let slot = self.reserve_share(&name)?;
+    async fn serve_local(
+        &self,
+        path: &Path,
+        name: String,
+        suggested: bool,
+        slot: Reservation<'_>,
+    ) -> Result<(), Error> {
         let (consent, entries, tree) = timeout(REVIEW, async {
             let (frozen, _worker) = capture(path, slot.work.clone()).await?;
-            review(frozen, name, slot.work.id, self.owner, self.verbose).await
+            review(
+                frozen,
+                name,
+                suggested,
+                slot.work.id,
+                Terminal::Here,
+                self.verbose,
+            )
+            .await
         })
         .await
         .map_err(|_| Error::Import)??;
@@ -271,7 +318,7 @@ impl<F: Handlers> Sessions<F> {
 
     pub(super) async fn accept_share(&self, mut confirm: Confirmation<'_>) -> io::Result<Reply> {
         let name = confirm.offer_name().await?;
-        let slot = match self.reserve_share(&name) {
+        let slot = match self.shares.reserve(&name) {
             Ok(slot) => slot,
             Err(reason) => return Ok(Err(reason)),
         };
@@ -320,9 +367,10 @@ impl<F: Handlers> Sessions<F> {
             Ok(grant) => grant,
             Err(reason) => return Ok(Err(reason)),
         };
+        let (active, occupied) = self.shares.counts();
         writeln!(
             io::stderr(),
-            "Sharing confirmed: 1 snapshot | {}",
+            "Sharing confirmed: {active} active | {occupied} slots occupied | {}",
             status::DIRECT
         )?;
         if self.verbose {
@@ -333,24 +381,46 @@ impl<F: Handlers> Sessions<F> {
         Ok(Ok(receipt))
     }
 
-    pub(super) async fn unserve(&self, confirm: Confirmation<'_>) -> io::Result<Reply> {
+    pub(super) async fn unserve(
+        &self,
+        input: &[u8],
+        confirm: Confirmation<'_>,
+    ) -> io::Result<Response> {
+        let name = match str::from_utf8(input) {
+            Ok("") => None,
+            Ok(name) if safe_alias(name) => Some(name),
+            _ => return Ok(Response::Reply(Err(Rejection::Malformed))),
+        };
+        let proposal = self
+            .shares
+            .select(name)
+            .map(|target| target.map(|id| (id, [id.bytes(), input].concat())));
         let selected = confirm
-            .propose(std::future::ready(self.shares.sole()), |target| {
-                target.as_ref().map_or(&[][..], OfferId::bytes)
+            .propose(std::future::ready(proposal), |target| {
+                target
+                    .as_ref()
+                    .map_or(&[][..], |(_, binding)| binding.as_slice())
             })
             .await?;
-        let id = match selected {
-            Ok(Some(id)) => id,
-            Ok(None) => return Ok(Ok(Vec::new())),
-            Err(reason) => return Ok(Err(reason)),
+        let (id, mut receipt) = match selected {
+            Ok(Some(target)) => target,
+            Ok(None) => return Ok(Response::Reply(Ok(Vec::new()))),
+            Err(reason) => return Ok(Response::Reply(Err(reason))),
         };
-        if let Err(reason) = self.shares.withdraw(id).await {
-            return Ok(Err(reason));
+        let active = match self.shares.withdraw(id, name.is_none()).await {
+            Ok(active) => active,
+            Err(reason) => return Ok(Response::Reply(Err(reason))),
+        };
+        let closing = self.share_owner_done.is_cancelled();
+        receipt.extend([u8::from(active), u8::from(closing)]);
+        if closing {
+            return Ok(Response::Stop(Ok(receipt)));
         }
+        let (active, occupied) = self.shares.counts();
         writeln!(
             io::stderr(),
-            "Sharing withdrawn | Peer listener and connections closed."
+            "Sharing withdrawn | {active} active | {occupied} slots occupied."
         )?;
-        Ok(Ok(id.bytes().to_vec()))
+        Ok(Response::Reply(Ok(receipt)))
     }
 }

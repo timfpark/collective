@@ -288,7 +288,7 @@ impl<F: Handlers> Sessions<F> {
         let status = Status::for_reader(root, self).await?;
         let receipt = self.accept_join(proposal).await??;
         let prompt = reader::Prompt {
-            share: status.share,
+            share: status.shares.activity(),
             at_root,
         };
         reader::report(&link, &receipt, Some(prompt), verbose)
@@ -305,7 +305,7 @@ impl<F: Handlers> Sessions<F> {
             }
             Ok(_) => {}
         }
-        let mut receipt = vec![self.shares.activity()];
+        let mut receipt = vec![self.shares.activity() as u8];
         receipt.extend(proposal.receipt);
         Ok(Ok(receipt))
     }
@@ -321,7 +321,7 @@ impl<F: Handlers> Sessions<F> {
             if self.owner == Owner::Standalone(Role::Reader) && self.readers.last_active() {
                 // Owner shutdown drops every exchange (including a pending
                 // addition) and releases the control socket before the ack.
-                return Ok(Response::Stop);
+                return Ok(Response::Stop(Ok(Vec::new())));
             }
             if let Err(reason) = self.readers.leave(slot, &binding).await {
                 return Ok(Response::Reply(Err(reason)));
@@ -330,7 +330,7 @@ impl<F: Handlers> Sessions<F> {
             if self.owner == Owner::Host {
                 writeln!(io::stderr(), "Reader left | {}", status::sharing(share))?;
             }
-            return Ok(Response::Reply(Ok(vec![share])));
+            return Ok(Response::Reply(Ok(vec![share as u8])));
         }
         let Ok(permit) = self.readers.reads.clone().try_acquire_owned() else {
             return Ok(Response::Reply(Err(Rejection::Busy)));

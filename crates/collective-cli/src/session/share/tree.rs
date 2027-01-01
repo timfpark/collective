@@ -46,6 +46,13 @@ impl Tree {
         &self.objects
     }
 
+    pub fn encoded_bytes(&self) -> u64 {
+        self.objects
+            .iter()
+            .map(|(_, bytes)| bytes.len() as u64)
+            .sum()
+    }
+
     /// Pool storage without ever adding a CID to a verified index.
     pub fn deduplicate<'a>(&mut self, find: impl Fn(&Cid) -> Option<&'a Arc<[u8]>>) -> Reply<()> {
         for (cid, raw) in &mut self.objects {

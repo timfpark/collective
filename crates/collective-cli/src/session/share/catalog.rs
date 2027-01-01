@@ -10,7 +10,7 @@ use collective_fs::draft::MAX_PATH_BYTES;
 use collective_fs::draft::snapshot::SnapshotLimits;
 use collective_http::LoopbackTcpListener;
 use collective_object::Cid;
-use collective_runtime::{CancellationToken, DeterministicRng, RngSource};
+use collective_runtime::{CancellationToken, DeterministicRng, DropGuard, RngSource};
 use collective_tokio::os_rng_source;
 use collective_transport::TransportError;
 
@@ -18,13 +18,14 @@ use super::{Consent, Review, peer, tree::Tree};
 use crate::control::{OfferId, Rejection, Reply};
 use crate::import::LIMITS;
 use crate::link::{PublicLink, safe_alias};
+use crate::session::status::{ActiveShare, Shares, Sharing};
 use crate::session::{STORE_BYTES, tor_only};
 
 #[cfg(test)]
 mod tests;
 
-pub(super) const SLOTS: usize = 4;
-const METADATA: u64 = 4 << 20;
+pub(in crate::session) const SLOTS: usize = 4;
+pub(in crate::session) const METADATA: u64 = 4 << 20;
 const TEMPORARY: u64 = 128 << 20;
 const AUDIENCE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
@@ -121,9 +122,17 @@ struct Table {
     entries: Vec<Entry>,
     preparing: Option<OfferId>,
     closing: bool,
+    standalone: Option<Arc<DropGuard>>,
 }
 
 impl Table {
+    fn active_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| matches!(e.phase, Phase::Active(_)))
+            .count()
+    }
+
     fn find(&mut self, id: OfferId) -> Reply<&mut Entry> {
         self.entries
             .iter_mut()
@@ -208,6 +217,9 @@ impl Drop for Work {
         entry.stop.cancel();
         drop(entry.tree);
         entry.retired.cancel();
+        if table.entries.is_empty() && table.standalone.take().is_some() {
+            table.closing = true;
+        }
     }
 }
 
@@ -230,9 +242,21 @@ impl Catalog {
                 entries: Vec::with_capacity(SLOTS),
                 preparing: None,
                 closing: false,
+                standalone: None,
             })),
             server: OnceCell::new(),
         })
+    }
+
+    pub(in crate::session) fn close_on_empty(&self, done: &CancellationToken) {
+        self.table
+            .lock()
+            .expect("share catalog poisoned")
+            .standalone = Some(Arc::new(done.drop_guard()));
+    }
+
+    pub(in crate::session) fn has_served(&self) -> bool {
+        self.server.get().is_some()
     }
 
     pub(super) fn reserve(&self, name: &str) -> Reply<Reservation<'_>> {
@@ -243,11 +267,13 @@ impl Catalog {
             return Err(Rejection::TorOnly);
         }
         let mut table = self.table.lock().expect("share catalog poisoned");
-        if table.closing
-            || table
-                .entries
-                .iter()
-                .any(|e| e.name.eq_ignore_ascii_case(name))
+        if table.closing {
+            return Err(Rejection::Unsupported);
+        }
+        if table
+            .entries
+            .iter()
+            .any(|e| e.name.eq_ignore_ascii_case(name))
         {
             return Err(Rejection::Conflict);
         }
@@ -284,64 +310,96 @@ impl Catalog {
         })
     }
 
-    /// The old control surface may not guess a target among several entries.
-    pub(super) fn sole(&self) -> Reply<Option<OfferId>> {
+    /// Resolve once, before COMMIT. A closing entry still occupies its name
+    /// and counts against the bare command's single-entry requirement.
+    pub(super) fn select(&self, name: Option<&str>) -> Reply<Option<OfferId>> {
         let table = self.table.lock().expect("share catalog poisoned");
-        match table.entries.as_slice() {
-            [] => Ok(None),
-            [entry] if !matches!(entry.phase, Phase::Draining) => Ok(Some(entry.id)),
-            _ => Err(Rejection::Conflict),
+        let entry = match (name, table.entries.as_slice()) {
+            (None, []) => return Ok(None),
+            (None, [entry]) => entry,
+            (None, _) => return Err(Rejection::Conflict),
+            (Some(name), entries) => entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .ok_or(Rejection::Conflict)?,
+        };
+        if table.closing || matches!(entry.phase, Phase::Draining) {
+            return Err(Rejection::Conflict);
         }
+        Ok(Some(entry.id))
     }
 
-    pub(in crate::session) fn status(&self) -> Reply<(u8, Option<PublicLink>)> {
+    pub(in crate::session) fn status(&self) -> Reply<Shares> {
         let table = self.table.lock().expect("share catalog poisoned");
-        match table.entries.as_slice() {
-            [] => Ok((0, None)),
-            [entry] => match &entry.phase {
-                Phase::Active(link) => Ok((1, Some(link.clone()))),
-                _ => Ok((2, None)),
-            },
-            _ => Err(Rejection::Conflict),
+        let usage = table.usage()?;
+        let mut shares = Shares {
+            stored: usage.stored,
+            metadata: usage.metadata,
+            ..Shares::default()
+        };
+        for entry in &table.entries {
+            match &entry.phase {
+                Phase::Reserved | Phase::Prepared => shares.pending = true,
+                Phase::Draining => shares.draining += 1,
+                Phase::Active(link) => shares.active.push(ActiveShare {
+                    link: link.clone(),
+                    bytes: entry
+                        .tree
+                        .as_ref()
+                        .ok_or(Rejection::Failed)?
+                        .encoded_bytes(),
+                }),
+            }
         }
+        shares
+            .active
+            .sort_by(|a, b| a.link.name().cmp(b.link.name()));
+        Ok(shares)
     }
 
-    pub(in crate::session) fn activity(&self) -> u8 {
+    pub(in crate::session) fn activity(&self) -> Sharing {
         let table = self.table.lock().expect("share catalog poisoned");
-        if table.entries.is_empty() {
-            0
-        } else if table
-            .entries
-            .iter()
-            .any(|e| matches!(e.phase, Phase::Active(_)))
-        {
-            1
-        } else {
-            2
-        }
+        Sharing::new(
+            table.entries.len(),
+            table.active_count() != 0,
+            table
+                .entries
+                .iter()
+                .any(|e| matches!(e.phase, Phase::Reserved | Phase::Prepared)),
+        )
     }
 
-    pub(super) async fn withdraw(&self, id: OfferId) -> Reply<()> {
-        let retired = {
+    pub(super) fn counts(&self) -> (usize, usize) {
+        let table = self.table.lock().expect("share catalog poisoned");
+        (table.active_count(), table.entries.len())
+    }
+
+    pub(super) async fn withdraw(&self, id: OfferId, require_sole: bool) -> Reply<bool> {
+        // Let the outstanding exchange return its shutdown receipt before
+        // the owner's empty-catalog fallback can win. On timeout the last
+        // worker still closes the catalog and wakes the owner.
+        let (active, retired, _owner) = {
             let mut table = self.table.lock().expect("share catalog poisoned");
-            let entry = table.find(id)?;
-            if matches!(entry.phase, Phase::Draining) {
+            if table.closing || (require_sole && table.entries.len() != 1) {
                 return Err(Rejection::Conflict);
             }
-            entry.drain()
+            let owner = table.standalone.clone();
+            let entry = table.find(id)?;
+            let active = match entry.phase {
+                Phase::Draining => return Err(Rejection::Conflict),
+                Phase::Active(_) => true,
+                Phase::Reserved | Phase::Prepared => false,
+            };
+            (active, entry.drain(), owner)
         };
         retired.cancelled().await;
-        Ok(())
+        Ok(active)
     }
 
     fn close(&self) -> (usize, Vec<CancellationToken>) {
         let mut table = self.table.lock().expect("share catalog poisoned");
         table.closing = true;
-        let active = table
-            .entries
-            .iter()
-            .filter(|e| matches!(e.phase, Phase::Active(_)))
-            .count();
+        let active = table.active_count();
         (active, table.entries.iter_mut().map(Entry::drain).collect())
     }
 

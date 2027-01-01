@@ -29,23 +29,25 @@ Read or share a frozen public snapshot on Linux or macOS:
   ls <alias[/path]>         List a joined directory, e.g. collective ls town
   open <alias>/<path>       Read a file, e.g. collective open town/page-07.txt
   open <public-link> <path> Read once without joining
-  share <directory>         Review and confirm a share for anyone on this machine
-  host                      Keep readers and a share in this foreground host
+  share [--as <name>] <directory>  Review a snapshot for anyone on this machine
+  shares                    List active shares, not joined readers
+  link [--share] <name>     Print an active share's existing link
+  host                      Keep readers and shares in this foreground host
   storage init              Review protected local storage in a terminal
   storage status            Verify local storage without setting it up
   storage rotate            Change the local storage key or finish pending cleanup
   storage retire            Permanently remove this account store and its keys
   status                    See what's running and who owns it
   leave <alias>             Close one reader, not a share
-  unshare                   Withdraw the share, not readers or the host
+  unshare [name]            Withdraw one share; name it when there are several
   stop                      End all sessions for this account
   stop --recover-stale      Stop all without prompting; clear proven stale sockets
   help, -h, --help          Show this help
   version, -V, --version    Print the version
 
-Aliases: serve <directory> for share <directory>, unserve for unshare.
-Up to eight readers, one share per account. Ctrl-C ends what this terminal owns.
-Keep join or share open unless a host owns it. Only your account controls it.
+Aliases: serve for share, unserve for unshare. Same options and limits.
+Up to eight readers and four shares. Ctrl-C ends what this terminal owns.
+Without a host, keep join and the first share open. Only your account controls them.
 Reading shares nothing and donates 0 B. Edit originals, not snapshots.
 Snapshots stay in memory. No commits, publishing, durable backup, private access or Tor.
 No background service starts automatically.
@@ -54,16 +56,19 @@ Add --verbose for details on stderr, e.g. collective status --verbose
 
 const HELP_DETAILS: &str = "\
 Use the whole quoted link: collective join '<public-link>'
-Without a host, join and share stay in separate terminals. With a host,
-closing the calling tab does NOT end a reader or share.
+Without a host, the first share terminal owns all shares, separate from join.
+Closing an attached tab does NOT end a confirmed share or reader.
 Up to eight readers share a 16 MiB temporary cache. Use the exact name
 shown by join. Open writes only verified file bytes to stdout.
 
 Share captures the actual folder, including hidden files, not a saved edition.
 Working-folder exclusions and ignore rules do not apply. Press Enter to decline.
-Already sharing ./town? Edit the original files. In another terminal on
-the same account, run 'collective unshare', then 'collective share ./town'.
+Use 'collective share --as town ./town' to choose the public link name.
+If also reading town, use 'collective link --share town' for the share.
+Already sharing town? Edit the original files. In another terminal on
+the same account, run 'collective unshare town', then 'collective share ./town'.
 Review and confirm, then send the new link. Old links do not follow changes.
+Withdrawing a share cannot recall downloaded copies.
 Sharing again is not a commit and saves no past versions or durable backup.
 
 After a crash, 'collective stop --recover-stale' leaves uncertain sockets
@@ -127,12 +132,81 @@ fn take_verbose<T: AsRef<OsStr>>(args: &mut Vec<T>) -> Result<bool, &'static str
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn share_name(arg: &OsStr) -> Option<String> {
+    arg.to_str()
+        .filter(|name| link::safe_alias(name))
+        .map(String::from)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn parse_share(command: &str, args: &[OsString]) -> Result<Command, CommandError> {
+    const SHARE: CommandError = CommandError::Usage(
+        "Expected 'collective share [--as <name>] <directory>' or 'collective serve [--as <name>] <directory>'. No connection attempted.",
+    );
+    const UNSHARE: CommandError = CommandError::Usage(
+        "Expected 'collective unshare [name]' or 'collective unserve [name]'. Check 'collective shares' and 'collective status'.",
+    );
+    const LINK: CommandError = CommandError::Usage("Usage: collective link [--share] <name>");
+    if args.iter().any(|arg| arg == "--tor-only") {
+        return Err(TOR_ONLY);
+    }
+    let operation = match command {
+        "unshare" | "unserve" => Operation::Unserve(match args {
+            [] => None,
+            [name] => Some(share_name(name).ok_or(UNSHARE)?),
+            _ => return Err(UNSHARE),
+        }),
+        _ if session::tor_only() => return Err(TOR_ONLY),
+        "link" => {
+            let (name, explicit) = match args {
+                [flag, ..] if flag == "--publication" => {
+                    return Err(CommandError::Usage(
+                        "Publication citations are not available in 0.1.",
+                    ));
+                }
+                [name] => (name, false),
+                [flag, name] if flag == "--share" => (name, true),
+                _ => return Err(LINK),
+            };
+            Operation::Link {
+                name: share_name(name).ok_or(LINK)?,
+                explicit,
+            }
+        }
+        _ => {
+            let (path, name) = match args {
+                [path] => (path, None),
+                [flag, name, path] | [path, flag, name] if flag == "--as" => {
+                    (path, Some(share_name(name).ok_or(SHARE)?))
+                }
+                _ => return Err(SHARE),
+            };
+            let input = path.as_encoded_bytes();
+            if input.is_empty()
+                || input.starts_with(b"-")
+                || input.windows(3).any(|part| part == b"://")
+                || input.ends_with(b".collective-grant")
+                || input.ends_with(b".collective-bundle")
+            {
+                return Err(SHARE);
+            }
+            Operation::Serve {
+                path: path.into(),
+                name,
+            }
+        }
+    };
+    Ok(Command::Local(operation))
+}
+
 /// Validate the whole invocation before writing anything. Neither results nor
 /// diagnostics may include rejected arguments, which can contain private links.
 fn parse_command(args: impl Iterator<Item = OsString>) -> Result<(Command, bool), CommandError> {
+    const EXTRA: CommandError = CommandError::Usage("This command takes no additional arguments.");
     let mut args: Vec<_> = args.collect();
     let verbose = take_verbose(&mut args).map_err(CommandError::Usage)?;
-    let mut args = args.into_iter().peekable();
+    let mut args = args.into_iter();
     let command = args.next().ok_or(CommandError::Usage("Missing command."))?;
     let action = match command.to_str() {
         Some("help" | "-h" | "--help") => Command::Help,
@@ -140,45 +214,25 @@ fn parse_command(args: impl Iterator<Item = OsString>) -> Result<(Command, bool)
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some("host") => Command::Local(Operation::Start(Owner::Host, &[])),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        Some("share" | "serve") => {
-            const USAGE: CommandError = CommandError::Usage(
-                "Expected 'collective share <directory>' or 'collective serve <directory>'. No connection attempted.",
-            );
-            let path = args.next().ok_or(USAGE)?;
-            let remaining = args.len();
-            if session::tor_only() || path == "--tor-only" || args.any(|a| a == "--tor-only") {
-                return Err(TOR_ONLY);
-            }
-            let input = path.as_encoded_bytes();
-            if remaining != 0
-                || input.is_empty()
-                || input.starts_with(b"-")
-                || input.windows(3).any(|part| part == b"://")
-                || input.ends_with(b".collective-grant")
-                || input.ends_with(b".collective-bundle")
-            {
-                return Err(USAGE);
-            }
-            Command::Local(Operation::Serve(path.into()))
+        Some(action @ ("share" | "serve" | "unshare" | "unserve" | "link")) => {
+            return Ok((parse_share(action, args.as_slice())?, verbose));
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        Some("unshare" | "unserve") => {
-            if args.len() != 0 {
-                return Err(CommandError::Usage(
-                    "Check 'collective status'. To withdraw the sole share, use 'collective unshare' with no additional arguments.",
-                ));
-            }
-            Command::Local(Operation::Unserve)
-        }
+        Some("shares") => Command::Local(Operation::Shares),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some("status") => Command::Local(Operation::Status),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Some("stop") => Command::Local(Operation::Stop {
-            recover_stale: args.next_if(|arg| arg == "--recover-stale").is_some(),
+            recover_stale: match args.next() {
+                None => false,
+                Some(flag) if flag == "--recover-stale" => true,
+                _ => return Err(EXTRA),
+            },
         }),
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         Some(
-            "host" | "share" | "serve" | "unshare" | "unserve" | "status" | "stop" | "storage",
+            "host" | "share" | "serve" | "shares" | "link" | "unshare" | "unserve" | "status"
+            | "stop" | "storage",
         ) => {
             return Err(UNAVAILABLE);
         }
@@ -200,9 +254,7 @@ fn parse_command(args: impl Iterator<Item = OsString>) -> Result<(Command, bool)
         _ => return Err(CommandError::Usage("Unknown command or option.")),
     };
     if args.next().is_some() {
-        return Err(CommandError::Usage(
-            "This command takes no additional arguments.",
-        ));
+        return Err(EXTRA);
     }
     Ok((action, verbose))
 }

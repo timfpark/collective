@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use collective_host::{CachePolicy, Host, HostCapabilities, HostConfig};
 use collective_http::{HttpPeerTransport, LoopbackTcpDialer};
-use collective_runtime::{DeterministicRng, DurationNs, RngSource, TaskGroup};
+use collective_runtime::{CancellationToken, DeterministicRng, DurationNs, RngSource, TaskGroup};
 use collective_storage::MemoryLocalStore;
 use collective_tokio::{TokioClock, TokioTaskSpawner, os_rng_source};
 use collective_transport::{
@@ -38,10 +38,12 @@ pub(super) use registry::account_lock;
 use status::Status;
 
 pub(super) const STORE_BYTES: u64 = 16 * 1024 * 1024;
-const STATUS: u8 = 1;
-const STOP: u8 = 2;
 const READER_ACTION: u8 = 3;
-const UNSERVE: u8 = 4;
+// Never interpret a single-share client's standalone UNSERVE (formerly
+// STOP) as permission to shut down all of a new owner's grants.
+const STATUS: u8 = 5;
+const STOP: u8 = 6;
+const UNSERVE: u8 = 7;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
@@ -72,8 +74,10 @@ pub(super) enum Operation<'a> {
     OneShot(PublicLink, String),
     Aliases,
     Reader(Action),
-    Serve(PathBuf),
-    Unserve,
+    Serve { path: PathBuf, name: Option<String> },
+    Shares,
+    Link { name: String, explicit: bool },
+    Unserve(Option<String>),
     Storage(Box<storage::Command>),
     Status,
     Stop { recover_stale: bool },
@@ -85,7 +89,7 @@ impl Operation<'_> {
         if verbose {
             match self {
                 Self::Reader(Action::Leave(_)) => reader::leave_details()?,
-                Self::Unserve => writeln!(
+                Self::Unserve(_) => writeln!(
                     io::stderr(),
                     "Withdrawal does not clear reader caches or recall copies."
                 )?,
@@ -107,11 +111,15 @@ pub(super) enum Error {
     Input,
     Import,
     Declined {
-        attached: bool,
+        host: bool,
     },
     Output,
     ReaderPrompt,
     ShareConflict,
+    NoShare,
+    AmbiguousLink,
+    NameRequired,
+    WithdrawTarget,
     Storage(storage::Failure),
     StorageChange(storage::Failure, &'static str),
     Rejected(Rejection),
@@ -151,15 +159,15 @@ impl Error {
             Self::Input => (1, "Cannot read terminal input."),
             Self::Import => (
                 1,
-                "Cannot share this directory; nothing shared. Check entries, permissions and size.",
+                "Cannot share this directory; nothing shared by this request. Check entries, permissions and size.",
             ),
-            Self::Declined { attached: true } => (
+            Self::Declined { host: true } => (
                 1,
-                "Sharing declined. Nothing shared. Foreground host still running.",
+                "Sharing declined. Nothing shared by this request. Foreground host still running.",
             ),
-            Self::Declined { attached: false } => (
+            Self::Declined { host: false } => (
                 1,
-                "Sharing declined. Nothing shared. Other sessions unchanged.",
+                "Sharing declined. Nothing shared by this request. Other sessions unchanged.",
             ),
             Self::Output => (
                 1,
@@ -171,7 +179,20 @@ impl Error {
             ),
             Self::ShareConflict => (
                 1,
-                "Sharing conflict. Only one share per account. Check 'collective status' and withdraw it with 'collective unshare' first.",
+                "Share name conflict. Choose another name with --as <name>. Check 'collective shares' and 'collective status'.",
+            ),
+            Self::NoShare => (1, "No active share. Run collective shares."),
+            Self::AmbiguousLink => (
+                1,
+                "Name matches a share and a reader. Use 'collective link --share <name>' for the share.",
+            ),
+            Self::NameRequired => (
+                1,
+                "Name one share. Check 'collective shares' and 'collective status'. Nothing changed.",
+            ),
+            Self::WithdrawTarget => (
+                1,
+                "Share not found, changed or already closing. Check 'collective shares' and 'collective status'. Nothing changed.",
             ),
             Self::Storage(failure) | Self::StorageChange(failure, _) => (1, failure.message()),
             Self::Rejected(reason) | Self::Read { reason, .. } => reader::diagnostic(*reason),
@@ -282,10 +303,14 @@ fn run_in(
                 result = registry::select(root, &operation, verbose) => result?,
             };
             let (server, owner, input) = match selection {
-                Selection::Status(status) if matches!(operation, Operation::Aliases) => {
-                    return status.readers.list();
+                Selection::Status(status) => {
+                    return match &operation {
+                        Operation::Aliases => status.readers.list(),
+                        Operation::Shares => status.list_shares(verbose),
+                        Operation::Link { name, explicit } => status.link(name, *explicit),
+                        _ => status.output(verbose),
+                    };
                 }
-                Selection::Status(status) => return status.output(verbose),
                 Selection::Output(bytes) => return operation.output(&bytes, verbose),
                 Selection::Share(pending) => {
                     return operation.output(&pending.commit().await?, verbose);
@@ -319,11 +344,15 @@ fn run_in(
                 result = sessions.start(root, &operation, &input) => result,
                 result = server.serve(async |request| sessions.handle(root, request).await) => {
                     result.map(End::Requested).map_err(Error::from)
-                }
+                },
+                // A lost client can retire the last reservation without
+                // leaving a stream on which to acknowledge shutdown.
+                () = sessions.share_owner_done.cancelled() => Ok(End::Eof),
             };
+            let shared = sessions.shares.has_served();
             let count = sessions.shutdown().await;
             server.close()?;
-            result?.report(root, owner, count?, verbose).await
+            result?.report(root, owner, count?, shared, verbose).await
         })
 }
 
@@ -341,15 +370,14 @@ impl End {
         root: &Path,
         owner: Owner,
         count: usize,
+        shared: bool,
         verbose: bool,
     ) -> Result<(), Error> {
         let ended = match owner {
             Owner::Host => "Foreground host ended. Its readers and shares are closed.",
             Owner::Storage => "Standalone storage closed.",
             Owner::Standalone(Role::Reader) => "Standalone reader ended.",
-            Owner::Standalone(Role::Share) if count == 0 => {
-                "Standalone share ended. Nothing shared."
-            }
+            Owner::Standalone(Role::Share) if !shared => "Standalone share ended. Nothing shared.",
             Owner::Standalone(Role::Share) => {
                 "Standalone share ended. Others may still have copies."
             }
@@ -489,6 +517,7 @@ struct Sessions<F> {
     foreground: Option<Host>,
     readers: Readers,
     shares: share::Catalog,
+    share_owner_done: CancellationToken,
     storage: storage::Account,
     handlers: F,
 }
@@ -507,20 +536,27 @@ impl<F: Handlers> Sessions<F> {
             if verbose {
                 writeln!(
                     io::stderr(),
-                    "Control: this account only | {} reader slots | Max 1 share | {STORE_BYTES} B cache limit",
-                    readers::SLOTS
+                    "Control: this account only | {} reader slots | {} share slots | {STORE_BYTES} B cache limit",
+                    readers::SLOTS,
+                    share::SLOTS
                 )?;
             }
             Some(host)
         } else {
             None
         };
+        let shares = share::Catalog::new()?;
+        let share_owner_done = CancellationToken::new();
+        if owner == Owner::Standalone(Role::Share) {
+            shares.close_on_empty(&share_owner_done);
+        }
         Ok(Self {
             owner,
             verbose,
             foreground,
             readers: Readers::new(STORE_BYTES),
-            shares: share::Catalog::new()?,
+            shares,
+            share_owner_done,
             storage: storage::Account::default(),
             handlers,
         })
@@ -532,14 +568,14 @@ impl<F: Handlers> Sessions<F> {
         operation: &Operation<'_>,
         input: &[u8],
     ) -> Result<End, Error> {
-        if let Operation::Serve(path) = operation {
-            self.serve(path).await?;
+        if let Operation::Serve { path, name } = operation {
+            self.serve(path, name.as_deref()).await?;
         } else if self.owner == Owner::Standalone(Role::Reader) {
             let receipt = self.join(input, None).await??;
             if let Operation::Join(link) = operation {
                 let status = Status::for_reader(root, self).await?;
                 let prompt = reader::Prompt {
-                    share: status.share,
+                    share: status.shares.activity(),
                     at_root: true,
                 };
                 reader::report(link, &receipt, Some(prompt), self.verbose)?;
@@ -550,13 +586,14 @@ impl<F: Handlers> Sessions<F> {
     }
 
     async fn handle(&self, root: &Path, request: Request<'_>) -> io::Result<Response> {
+        let can_share = matches!(self.owner, Owner::Host | Owner::Standalone(Role::Share));
         let reply = match request {
             Request::Command(STATUS, []) => self.status().await,
             Request::Command(STOP, [owner]) if *owner == self.owner.tag() => {
-                return Ok(Response::Stop);
+                return Ok(Response::Stop(Ok(Vec::new())));
             }
-            Request::Stage(UNSERVE, [], confirm) if self.owner == Owner::Host => {
-                self.unserve(confirm).await?
+            Request::Stage(UNSERVE, name, confirm) if can_share => {
+                return self.unserve(name, confirm).await;
             }
             Request::Command(STATUS | STOP | UNSERVE, _) => Err(Rejection::Malformed),
             Request::Command(READER_ACTION, input) => match Action::decode(input) {
@@ -572,8 +609,12 @@ impl<F: Handlers> Sessions<F> {
             {
                 self.join(input, Some(confirm)).await?
             }
-            Request::Offer(confirm) if self.owner == Owner::Host => {
-                self.accept_share(confirm).await?
+            Request::Offer(confirm) if can_share => {
+                let reply = self.accept_share(confirm).await?;
+                if self.share_owner_done.is_cancelled() {
+                    return Ok(Response::Stop(reply));
+                }
+                reply
             }
             _ => Err(Rejection::Unsupported),
         };

@@ -1,13 +1,16 @@
 //! Account-local status. Only active readers carry a CID, alias and overlapping
-//! byte count. Only a confirmed share carries a public link. Never report
+//! byte count. Only confirmed shares carry public links. Never report
 //! reader endpoints or provisional names.
+
+mod shares;
 
 use std::io::{self, Write};
 
 use collective_object::Cid;
 
 use super::{Error, Owner, Reply, Role, STORE_BYTES, Sessions, readers::SLOTS};
-use crate::link::{PublicLink, is_preview_cid, safe_alias};
+use crate::link::{is_preview_cid, safe_alias};
+pub(super) use shares::{ActiveShare, Shares, Sharing};
 
 pub(super) const DIRECT: &str = "DRAFT PUBLIC | Network: Direct (loopback only; not anonymous)";
 pub(super) const STOPPED: &str =
@@ -24,11 +27,12 @@ pub(super) fn source(network: bool) -> &'static str {
 impl<F> Sessions<F> {
     pub(super) async fn status(&self) -> Reply {
         let readers = self.readers.status().await;
+        let shares = self.shares.status()?;
         let activity = u8::from(readers.joining) | (u8::from(self.storage.active()) << 1);
         let mut reply = vec![
             self.owner.tag(),
             readers.joined.len() as u8,
-            0,
+            shares.active.len() as u8,
             activity,
             readers.leaving,
         ];
@@ -39,11 +43,7 @@ impl<F> Sessions<F> {
             reply.extend_from_slice(reader.alias.as_bytes());
             reply.push(b'/');
         }
-        let (state, link) = self.shares.status()?;
-        reply[2] = state;
-        if let Some(link) = link {
-            reply.extend_from_slice(link.to_string().as_bytes());
-        }
+        shares.encode(&mut reply);
         Ok(reply)
     }
 }
@@ -53,8 +53,7 @@ pub(super) struct Status {
     pub(super) host: bool,
     pub(super) storage: bool,
     pub(super) readers: ReaderStatus,
-    pub(super) share: u8,
-    link: Option<PublicLink>,
+    pub(super) shares: Shares,
 }
 
 #[derive(Default)]
@@ -141,7 +140,7 @@ impl Status {
         let &[
             tag,
             count,
-            share @ 0..=2,
+            active_shares,
             activity @ 0..=3,
             leaving,
             ref details @ ..,
@@ -183,32 +182,23 @@ impl Status {
         if leaving == 0 && readers.joined.iter().map(|r| r.used).sum::<u64>() < total {
             return Err(Error::Unknown);
         }
-        let link = if share == 1 {
-            let text = str::from_utf8(remaining).map_err(|_| Error::Unknown)?;
-            Some(text.parse().map_err(|_| Error::Unknown)?)
-        } else if remaining.is_empty() {
-            None
-        } else {
-            return Err(Error::Unknown);
-        };
+        let shares = Shares::decode(active_shares, remaining)?;
         match owner {
-            Owner::Host if !self.readers.occupied() && self.share == 0 && !self.storage => {
+            Owner::Host if !self.readers.occupied() && !self.shares.occupied() && !self.storage => {
                 self.host = true;
                 self.storage = storage;
                 self.readers = readers;
-                self.share = share;
-                self.link = link;
+                self.shares = shares;
             }
             Owner::Standalone(Role::Reader)
-                if !self.readers.occupied() && readers.occupied() && share == 0 =>
+                if !self.readers.occupied() && readers.occupied() && !shares.occupied() =>
             {
                 self.readers = readers;
             }
             Owner::Standalone(Role::Share)
-                if self.share == 0 && share != 0 && !readers.occupied() =>
+                if !self.shares.occupied() && shares.occupied() && !readers.occupied() =>
             {
-                self.share = share;
-                self.link = link;
+                self.shares = shares;
             }
             _ => return Err(Error::Unknown),
         }
@@ -217,7 +207,7 @@ impl Status {
 
     fn summary(&self) -> String {
         let readers = &self.readers;
-        let owner = match (self.host, readers.occupied(), self.share != 0) {
+        let owner = match (self.host, readers.occupied(), self.shares.occupied()) {
             (true, false, false) if !self.storage => "Foreground host (idle)",
             (true, _, _) => "Foreground host",
             (false, true, true) => "Standalone reader and share (separate terminals)",
@@ -246,20 +236,9 @@ impl Status {
             ));
         }
         status.push('\n');
-        if let Some(link) = &self.link {
-            let owner = if self.host { "host" } else { "share terminal" };
-            status.push_str(&format!(
-                "Serving: 1 snapshot until 'collective unshare' or the {owner} exits.\n\
-                 Snapshot: {} at {}\nPeer listener: {} (anyone on this machine)\n",
-                link.available_alias(&[]),
-                link.root(),
-                link.peer()
-            ));
-        } else {
-            status.push_str(sharing(self.share));
-            status.push('\n');
-        }
-        let network = if readers.occupied() || self.share == 1 {
+        status.push_str(&self.share_summary());
+        status.push('\n');
+        let network = if readers.occupied() || !self.shares.active.is_empty() {
             DIRECT
         } else {
             "DRAFT PUBLIC | Network: inactive"
@@ -294,13 +273,14 @@ impl Status {
             for joined in &readers.joined {
                 writeln!(err, "  {}: {} B cached", joined.alias, joined.used)?;
             }
+            self.shares.details(&mut err)?;
         }
         Ok(())
     }
 
-    /// A result for the caller, not a second listing of names or endpoints.
+    /// Report what survived from a fresh account check, never a prior count.
     pub(super) fn remaining(&self) -> String {
-        if self.share == 0 && !self.readers.occupied() && !self.storage {
+        if !self.shares.occupied() && !self.readers.occupied() && !self.storage {
             return if self.host {
                 "Foreground host still running (idle). To end it: collective stop.".into()
             } else {
@@ -314,7 +294,18 @@ impl Status {
             remaining.push_str("Standalone reader still running. ");
         }
         if self.readers.occupied() {
-            remaining.push_str(&format!("{}. ", self.readers.summary()));
+            remaining.push_str(&self.readers.summary());
+            if !self.readers.joined.is_empty() {
+                let names = self
+                    .readers
+                    .joined
+                    .iter()
+                    .map(|r| r.alias.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                remaining.push_str(&format!(" ({names})"));
+            }
+            remaining.push_str(". ");
         }
         if self.storage {
             remaining.push_str(if self.host {
@@ -323,17 +314,34 @@ impl Status {
                 "Standalone storage still running. "
             });
         }
-        match self.share {
-            0 => remaining.push_str("Sharing nothing."),
-            1 => {
-                remaining.push_str("Still serving 1 snapshot");
-                if !self.host {
-                    remaining.push_str(" in the share terminal");
+        if !self.shares.occupied() {
+            remaining.push_str("Sharing nothing.");
+        } else {
+            remaining.push_str(&self.shares.progress());
+            let owner = if self.host {
+                ""
+            } else {
+                " in the share terminal"
+            };
+            match self.shares.active.as_slice() {
+                [] => {}
+                [one] => remaining.push_str(&format!(
+                    "Still serving 1 snapshot{owner}. To withdraw: collective unshare {}.",
+                    one.link.name()
+                )),
+                many => {
+                    let names = many
+                        .iter()
+                        .map(|s| s.link.name())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    remaining.push_str(&format!(
+                        "Still serving {} snapshots{owner}: {names}. To withdraw one: collective unshare <name>.", many.len()
+                    ));
                 }
-                remaining.push_str(". To withdraw: collective unshare.");
             }
-            state => remaining.push_str(sharing(state)),
         }
+        remaining.truncate(remaining.trim_end().len());
         remaining
     }
 
@@ -342,11 +350,12 @@ impl Status {
     }
 }
 
-pub(super) fn sharing(state: u8) -> &'static str {
+pub(super) fn sharing(state: Sharing) -> &'static str {
     match state {
-        0 => "Peer listener: none | Serving: nothing",
-        1 => "Serving: 1 snapshot (separately confirmed)",
-        2 => "Peer listener: none | Serving: pending (separate 'share' request)",
-        _ => Error::Unknown.diagnostic().1,
+        Sharing::Idle => "Peer listener: none | Serving: nothing",
+        Sharing::Single => "Serving: 1 snapshot (separately confirmed)",
+        Sharing::Multiple => "Serving confirmed snapshots; check status for all offers.",
+        Sharing::Pending => "Peer listener: none | Serving: pending (separate 'share' request)",
+        Sharing::Draining => "No new deliveries. Withdrawal in progress.",
     }
 }

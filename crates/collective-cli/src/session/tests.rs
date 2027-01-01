@@ -17,6 +17,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{self, Child, Command, ExitCode, Stdio};
+use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use collective_object::Cid;
@@ -32,6 +33,10 @@ const ONE_READER: &str = "Readers: 1 joined";
 const NO_READERS: &str = "Readers: 0 joined";
 const PRIVATE: &[u8] = b"not-for-display/path collective://public/cid?peer=127.0.0.1:1234";
 const REJECT: &[u8] = b"not-for-display: unconfirmed";
+
+// As in tests/cli.rs, don't let a concurrent fork keep the read end of
+// the link-output failure test's pipe alive until exec.
+static SPAWN_LOCK: RwLock<()> = RwLock::new(());
 
 struct Fixtures;
 
@@ -176,8 +181,11 @@ impl Running {
 
     fn wait(self, expected: i32) -> String {
         let (_, stderr) = self.collect(expected);
-        for marker in ["not-for-display", "collective://", "127.0.0.1", "cid?"] {
+        for marker in ["not-for-display", "collective://", "cid?"] {
             assert!(!stderr.contains(marker));
+        }
+        for line in stderr.lines().filter(|line| line.contains("127.0.0.1")) {
+            assert!(line.starts_with("Peer listener: 127.0.0.1:"), "{line}");
         }
         stderr
     }
@@ -205,11 +213,8 @@ impl Running {
     fn finish(self, expected: i32) -> (String, String) {
         let (bytes, stderr) = self.finish_bytes(expected);
         let stdout = String::from_utf8(bytes).unwrap();
-        for marker in ["not-for-display", "collective://", "cid?"] {
+        for marker in ["not-for-display", "collective://", "127.0.0.1", "cid?"] {
             assert!(!stdout.contains(marker));
-        }
-        for line in stdout.lines().filter(|line| line.contains("127.0.0.1")) {
-            assert!(line.starts_with("Peer listener: 127.0.0.1:"), "{line}");
         }
         (stdout, stderr)
     }
@@ -244,6 +249,7 @@ impl PrivateDir {
         if tor_only {
             command.env("COLLECTIVE_TOR_ONLY", "1");
         }
+        let _guard = SPAWN_LOCK.read().unwrap_or_else(PoisonError::into_inner);
         let child = command
             .args([
                 "--ignored",
@@ -303,6 +309,9 @@ fn withdrawal_never_reports_an_all_clear_for_an_unchecked_reader() {
     let reader = dir.0.join("a/reader");
     crate::control::directory(&reader, true).unwrap().unwrap();
     fs::write(reader.join("control.sock"), b"not a socket").unwrap();
+    unknown(dir.spawn("link fixture"));
+    unknown(dir.spawn("shares"));
+    unknown(dir.spawn("share --as other fixture"));
     unknown(dir.spawn("unserve --verbose"));
     share.after_link(0);
     assert!(!dir.0.join("a/share/control.sock").exists());
@@ -542,7 +551,7 @@ async fn receive_stop(server: &crate::control::Server) -> crate::control::StopRe
         WAIT,
         server.serve(async |request| {
             assert!(matches!(request, Request::Command(STOP, [0])));
-            Ok(Response::Stop)
+            Ok(Response::Stop(Ok(Vec::new())))
         }),
     )
     .await
@@ -617,7 +626,7 @@ async fn leave_requires_an_acknowledgement_and_standalone_endpoint_release() {
             WAIT,
             server.serve(async |request| {
                 if let Request::Command(READER_ACTION, b"leave fixture") = request {
-                    return Ok(Response::Stop);
+                    return Ok(Response::Stop(Ok(Vec::new())));
                 }
                 sessions.handle(&root, request).await
             }),
@@ -654,6 +663,7 @@ fn recovery_records_only_the_live_child_it_killed() {
 
     let dir = PrivateDir::new();
     let spawn = || {
+        let _guard = SPAWN_LOCK.read().unwrap_or_else(PoisonError::into_inner);
         Command::new("/bin/cat")
             .env_clear()
             .stdin(Stdio::piped())
@@ -726,6 +736,10 @@ fn stale_unsafe_and_missing_leased_endpoints_never_imply_absence() {
             "reader",
             "share town",
             "serve town",
+            "shares",
+            "link town",
+            "link --share town",
+            "unshare town",
             "unshare",
             "unserve",
         ] {
