@@ -1,0 +1,5 @@
+{"day":"2026-12-30","source":"coverage","status":"missing","run":null}
+{"day":"2026-12-30","source":"build","status":"skipped","run":"106"}
+{"day":"2026-12-29","source":"coverage","status":"expired","run":"99"}
+{"day":"2026-12-29","source":"check","status":"failed","run":"100"}
+{"day":"2026-12-29","source":"build","status":"partial","run":"98"}

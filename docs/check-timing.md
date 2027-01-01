@@ -175,6 +175,89 @@ until the new one is ready. Keep run data out of Git. To replay the
 [mock Actions responses](../tools/tests/import.test.js) offline, run
 `node --test tools/tests/import.test.js` without credentials.
 
+## Compare UTC days offline
+
+Run the [daily summarizer](../tools/dx/daily.js) on the two files from
+the [importer](#import-measurements-by-utc-date). It needs only Node.js.
+The importer verifies `main` membership; a v1 document alone cannot prove
+which branch ran. To replay the synthetic example and compare every byte:
+
+```sh
+node tools/dx/daily.js --start 2026-12-29 --end 2026-12-31 \
+  --records tools/tests/fixtures/daily/records.jsonl \
+  --gaps tools/tests/fixtures/daily/gaps.jsonl |
+  cmp - tools/tests/fixtures/daily/history.json
+```
+
+Omit the pipe and `cmp` to see the [history](../tools/tests/fixtures/daily/history.json).
+Test execution took a median **7,250.5 ms** on December 29 and **7,900 ms**
+on December 30. The runner and cache changed, so don't infer a slowdown.
+December 30 has **no coverage measurement**, not 0% coverage. Daily
+history neither combines phases nor replaces the
+[20-run advisory comparison](#investigate-a-change).
+
+Both inputs are UTF-8 JSON Lines, up to 256 KiB per line. An empty file
+is valid; a blank line isn't. Order doesn't matter. The reader validates
+both files, including lines outside the range, before emitting results.
+It counts identical replays once and rejects conflicting v1 observations,
+run provenance or gap reports. An Actions run ID is a positive decimal
+string of up to 20 digits without leading zeros. A gap identifies a run
+or, for `run: null`, a day and source. Don't supply the same run ID in
+both files.
+
+Choose UTC dates (`YYYY-MM-DD`) from `start` inclusive to `end` exclusive.
+Use the measurement's `time`, not the commit or import time, and the
+supplied `day` for a gap. Only successful first attempts from this
+repository's Actions workflows qualify. Exclude PRs, retries, diagnostic
+data, incomplete observations and unknown measurement conditions under
+the [same rules as advisory comparisons](../tools/dx/trends.js).
+
+### Daily history v1
+
+Standard output is one compact UTF-8 JSON object followed by a newline.
+Its fields are `schema` (`collective.dx.daily`), `version` (`1`), `start`,
+`end`, `segments`, `revisions` and `gaps`. Publish only this projection,
+not the input records, runner names, test titles or diagnostics.
+
+- `segments` is an array ordered by `metric`, `scope`, then measurement
+  time. Each entry has `source` (`check`, `build` or `coverage`), `metric`,
+  `scope`, `unit`, `series`, `breaks` and chronological `points`.
+  Start a new segment whenever conditions change, even within one day
+  or on a return to earlier conditions. `breaks` lists the changed field
+  names in sorted order, or `[]` for the first segment of that measure
+  and scope. Don't join points across breaks or fill in missing days.
+- `series` identifies comparable measurements across exports. It is the
+  lowercase hexadecimal SHA-256 of the compact UTF-8 JSON array
+  `[repo, "actions", invocation, metric, scope, unit, conditions]`.
+  `conditions` is an object of the v1 `environment.field` and
+  `recipe.field` values, keyed by those dotted names in ASCII order,
+  excluding `environment.lockfile`. Neither revision nor date affects it.
+- `revisions` maps each contributing run ID to its full commit hash.
+  `gaps` uses the importer's four fields, sorted by day, source and
+  numeric run ID (null first). Failed, partial, skipped or expired runs
+  can coexist with valid points. A source with neither a point nor a
+  gap that day gets `missing` with `run: null`.
+
+**Durations** use `ms` and points `{day, count, median, runs}`. Within
+each day and series take the earliest eligible observation per revision.
+Order `runs` by time, breaking ties by increasing numeric run ID. `count`
+is the number of revisions. The median is the middle elapsed time or
+the mean of the two middle times, retaining half milliseconds. Keep
+`check.total`, `test.total`, `test.build` and `test.execution` separate
+at workspace scope. For [builds](#benchmark-a-revision), keep clean
+`build.release` for `collective-cli` and `workspace` separate from each
+primed `build.edit` (`collective-cli`, `collective-fs`, `collective-object`).
+
+**Coverage** uses `count` and points `{day, run, hits, total, percent}`.
+Take one [complete trial](../tools/dx/coverage/report.js) per day: the
+latest measurement, then the largest numeric run ID on ties. Keep
+`coverage.lines` and `coverage.regions` for the workspace and each
+allowlisted production crate from that same trial. Use reported counts,
+including the workspace counts, not sums across revisions or averages
+of percentages. Round `100 * hits / total` to the nearest hundredth,
+ties up. Never supply a missing denominator, infer child hits or trend
+`coverage.changed_lines` across different diffs.
+
 ## Investigate a change
 
 The Linux check and build benchmark append an advisory table to the

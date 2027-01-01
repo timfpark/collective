@@ -10,14 +10,20 @@ const key = (s) => `${s.metric} ${s.scope} ${s.unit} ${s.total === undefined ? "
 const name = (s) => s.scope === "workspace" ? s.metric : `${s.metric}[${s.scope}]`;
 const sameSeries = (a, b) => a.repo === b.repo && a.source === b.source && a.invocation === b.invocation;
 
-function changes(a, b) {
-  const fields = [];
-  for (const section of ["recipe", "environment"]) {
-    for (const field of Object.keys(a[section])) {
-      if (field !== "lockfile" && a[section][field] !== b[section][field]) fields.push(`${section}.${field}`);
+function conditions(record) {
+  const fields = {};
+  for (const section of ["environment", "recipe"]) {
+    for (const field of Object.keys(record[section]).sort()) {
+      if (field !== "lockfile") fields[`${section}.${field}`] = record[section][field];
     }
   }
-  return fields.sort();
+  return fields;
+}
+
+function changes(a, b) {
+  const before = conditions(a);
+  const after = conditions(b);
+  return Object.keys(before).filter((field) => before[field] !== after[field]);
 }
 
 function ineligible(record) {
@@ -279,4 +285,4 @@ function command([file, ...args]) {
   return compare(read(file), history, options);
 }
 
-module.exports = { WINDOW, BLOCK, advance, ineligible, table, compare, command };
+module.exports = { WINDOW, BLOCK, advance, ineligible, conditions, changes, median, table, compare, command };
