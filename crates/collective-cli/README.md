@@ -11,7 +11,8 @@
   [`collective-storage-fs`](../collective-storage-fs/README.md),
   [`collective-tokio`](../collective-tokio/README.md),
   [`collective-transport`](../collective-transport/README.md) and
-  [`collective-working-folder`](../collective-working-folder/README.md)
+  [`collective-working-folder`](../collective-working-folder/README.md);
+  optional [`collective-mount`](../collective-mount/README.md)
 
 `collective-cli` builds the single user-facing `collective` executable.
 It handles help, version and draft public snapshot links. On Linux and
@@ -40,6 +41,10 @@ in memory. No preview command opens the durable catalog or saves editions.
 The internal [publisher review](./docs/internal/README.md#publisher-identity)
 uses the protected account owner to verify signing authority and recover
 a lost publisher. It adds no `publish` command or permission to share.
+
+The `mount-trial` feature wires only a
+[non-shipping example](../collective-mount/docs/external/README.md).
+It does not add a command or attach to preview readers.
 
 - [Local installation, removal and commands](./docs/external/README.md)
 - [Entrypoint and implementation invariants](./docs/internal/README.md)

@@ -16,6 +16,13 @@ runtime = "io"
 name = "collective"
 path = "src/main.rs"
 
+[[example]]
+name = "mount-trial"
+required-features = ["mount-trial"]
+
+[features]
+mount-trial = ["dep:collective-mount", "collective-mount/linux-fuse"]
+
 [dependencies]
 collective-object = { path = "../collective-object" }
 
@@ -23,6 +30,7 @@ collective-object = { path = "../collective-object" }
 collective-fs = { path = "../collective-fs" }
 collective-host = { path = "../collective-host" }
 collective-http = { path = "../collective-http" }
+collective-mount = { path = "../collective-mount", optional = true }
 collective-runtime = { path = "../collective-runtime" }
 collective-storage = { path = "../collective-storage" }
 collective-storage-fs = { path = "../collective-storage-fs" }

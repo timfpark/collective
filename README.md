@@ -146,7 +146,9 @@ It can verify signed releases offline. The host library also checks
 [public release evidence](./crates/collective-host/docs/external/peer.md#public-release-reads)
 over supplied, verified sessions in memory. The preview still uses drafts.
 Non-loopback TCP, Tor, production-qualified disk storage, durable filesystem
-editions and filesystem mounts are not yet available in `collective`. The
+editions and filesystem mounts are not yet available in `collective`.
+The separate [Linux mount trial](./crates/collective-mount/docs/external/README.md)
+uses only synthetic public snapshots. Native verification is pending. The
 [architecture decision records](./docs/adrs/README.md) track the choices we
 make, the alternatives we consider, and the trade-offs we accept along the way.
 

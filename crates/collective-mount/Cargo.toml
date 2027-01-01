@@ -1,0 +1,30 @@
+[package]
+name = "collective-mount"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Non-shipping read-only Linux FUSE trial for synthetic public snapshots."
+publish = false
+
+[package.metadata.collective]
+kind = "implementation"
+runtime = "isolated"
+
+[features]
+linux-fuse = ["dep:fuser", "dep:getrandom", "dep:rustix", "dep:signal-hook"]
+
+[dependencies]
+collective-fs = { path = "../collective-fs" }
+collective-object = { path = "../collective-object" }
+futures-lite = { workspace = true, features = ["std"] }
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+fuser = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+rustix = { workspace = true, features = ["event", "fs", "net", "std", "termios"], optional = true }
+signal-hook = { workspace = true, optional = true }
+
+[lints]
+workspace = true
