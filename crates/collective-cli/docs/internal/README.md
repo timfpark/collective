@@ -434,6 +434,13 @@ same name and checks that only the confirmed share remains fetchable.
 Other checks inject corrupt bytes, exceed the reader's cache
 limit and ask for a cached object back over an outbound connection.
 
+The [two-snapshot walkthrough](../../../../docs/adrs/0028-browsing-joined-collections.md#how-to-check-the-decision)
+uses a separate observer for each publisher. In both ownership modes it
+checks overlapping paths, a failed join, a corrupt final file part and
+an outage. An independent client reads the confirmed `notices` share,
+but its listener returns empty `404` replies for reader-only objects.
+This test is separate from the recorded visitor tasks.
+
 Inspect live sockets using `/proc` on Linux or `/usr/sbin/lsof` on macOS,
 with the confirmed share as a positive control. Check child process groups,
 private socket removal and lock release before deleting the executable.

@@ -1,4 +1,4 @@
-//! Observe the reader's only peer route. Normally close each reply so even
+//! Observe one snapshot's peer route. Normally close each reply so even
 //! a dial without a request is observable between prompt actions.
 
 use std::cell::Cell;
@@ -28,8 +28,12 @@ impl Observer {
     }
 
     pub fn link(&self, root: &Cid) -> String {
+        self.named_link("town", root)
+    }
+
+    pub fn named_link(&self, name: &str, root: &Cid) -> String {
         let peer = self.listener.local_addr().unwrap();
-        format!("collective://public/{root}?draft=1&name=town&peer={peer}")
+        format!("collective://public/{root}?draft=1&name={name}&peer={peer}")
     }
 
     pub fn expect_no_dials(&self) {
@@ -44,7 +48,7 @@ impl Observer {
         self.requests.replace(0)
     }
 
-    fn expect_get(&self, cid: &Cid) -> TcpStream {
+    pub fn expect_get(&self, cid: &Cid) -> TcpStream {
         let mut stream = wait_for(|| match self.listener.accept() {
             Ok((stream, _)) => Some(stream),
             Err(error) if error.kind() == ErrorKind::WouldBlock => None,
@@ -65,16 +69,7 @@ impl Observer {
     /// serve a local copy, even when the reader asks for the same CID again.
     pub fn forward(&self, publisher: SocketAddr, cid: &Cid) -> Vec<u8> {
         let mut reader = self.expect_get(cid);
-        let mut upstream = TcpStream::connect_timeout(&publisher, WAIT).unwrap();
-        upstream.set_read_timeout(Some(WAIT)).unwrap();
-        upstream.set_write_timeout(Some(WAIT)).unwrap();
-        upstream.write_all(&get(cid, "close")).unwrap();
-        let mut reply = Vec::new();
-        upstream
-            .take((MAX_HEADER_BYTES + DEFAULT_MAX_RESPONSE_BYTES) as u64)
-            .read_to_end(&mut reply)
-            .unwrap();
-        let start = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let (mut reply, start) = fetch(publisher, cid);
         cid.verify_raw_bytes(&reply[start..]).unwrap();
         reader.write_all(&reply).unwrap();
         expect_eof(reader);
@@ -105,6 +100,29 @@ impl Observer {
         // Propagate the refused upstream connection as EOF, not a 404.
         expect_eof(reader);
     }
+}
+
+fn fetch(publisher: SocketAddr, cid: &Cid) -> (Vec<u8>, usize) {
+    let mut upstream = TcpStream::connect_timeout(&publisher, WAIT).unwrap();
+    upstream.set_read_timeout(Some(WAIT)).unwrap();
+    upstream.set_write_timeout(Some(WAIT)).unwrap();
+    upstream.write_all(&get(cid, "close")).unwrap();
+    let mut reply = Vec::new();
+    upstream
+        .take((MAX_HEADER_BYTES + DEFAULT_MAX_RESPONSE_BYTES) as u64)
+        .read_to_end(&mut reply)
+        .unwrap();
+    let start = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    (reply, start)
+}
+
+pub fn assert_not_held(publisher: SocketAddr, cid: &Cid) {
+    let (reply, start) = fetch(publisher, cid);
+    assert!(
+        reply.starts_with(b"HTTP/1.1 404 "),
+        "expected 404 for {cid}"
+    );
+    assert_eq!(reply.len(), start, "unexpected response body for {cid}");
 }
 
 pub fn get(cid: &Cid, connection: &str) -> Vec<u8> {
