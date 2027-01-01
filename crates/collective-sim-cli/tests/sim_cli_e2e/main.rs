@@ -46,6 +46,7 @@ mod library_replay;
 mod recipient;
 mod reconnect;
 mod recovery;
+mod sensitivity;
 mod shard_experiment;
 mod smoke_and_compare;
 mod stage1_library;

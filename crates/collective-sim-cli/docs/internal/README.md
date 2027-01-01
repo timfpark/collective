@@ -55,6 +55,8 @@ The optional [traffic](../external/traffic-experiment.md),
 [repair attribution](./stage2.md#join-repair-decisions-to-costs) and
 [storage](../external/storage-experiment.md) experiments use the same
 path and check the result against an unmetered replay.
+The [transport sensitivity study](./stage2.md#isolate-link-and-timer-effects)
+reuses those checks on derived inputs, not new scorecard scenarios.
 The [90-day calendar](./stage2.md#replay-a-synthetic-calendar) uses the
 same simulator and lifecycle actions outside the scorecard suites.
 The [population trial](./stage2.md#compare-correlated-availability)

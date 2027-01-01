@@ -1,23 +1,11 @@
 use super::*;
-use crate::config::{LinkProfileConfig, ScenarioManifest};
-use crate::runner::{Experiment, run_single_seed, run_single_seed_inner};
-use crate::stage2::{replicas, storage};
 use score::Score;
 
 const MS: u64 = 1_000_000;
 
-struct Run {
-    result: SeedRunResult,
-    ledger: Ledger,
-    work: Work,
-    score: Score,
-    replicas: replicas::Report,
-    storage: storage::Report,
-}
-
 /// Each running peer costs one 10 ms round trip, including negative
 /// probes. A missing or sleeping peer fails preflight immediately.
-fn run(hosts: usize, k: usize, dag: &str, replication: &str, lifecycle: &str) -> Run {
+fn run(hosts: usize, k: usize, dag: &str, replication: &str, lifecycle: &str) -> Replay {
     let manifest = ScenarioManifest::parse_str(&format!(
         r#"{{
         "schema_version":1, "name":"repair",
@@ -39,35 +27,7 @@ fn run(hosts: usize, k: usize, dag: &str, replication: &str, lifecycle: &str) ->
     }"#,
     )
     .unwrap();
-    let probe = Probe::for_repairs();
-    let mut replicas = replicas::Report::default();
-    let mut storage = storage::Report::default();
-    let result = run_single_seed_inner(
-        &manifest,
-        &profile,
-        452,
-        None,
-        Some(Experiment::Repairs {
-            traffic: &probe,
-            replicas: &mut replicas,
-            storage: &mut storage,
-        }),
-        false,
-    )
-    .unwrap();
-    assert!(result.safety.all_passed());
-    assert_eq!(result, run_single_seed(&manifest, &profile, 452).unwrap());
-    let ledger = std::mem::take(&mut *probe.ledger());
-    let work = Work::checked(&ledger, &result).unwrap();
-    let score = Score::checked(&result, &ledger, &work, &replicas, &storage).unwrap();
-    Run {
-        result,
-        ledger,
-        work,
-        score,
-        replicas,
-        storage,
-    }
+    replay(&manifest, &profile, 452).unwrap()
 }
 
 #[test]
@@ -123,7 +83,7 @@ fn identical_observations_choose_identical_repairs_before_a_hidden_holder_return
     let simulate = |event| run(3, 2, r#""depth":0,"initial_replica_hosts":[1]"#, "", event);
     let slept = simulate(r#","sleep_outages":[{"sleep_at_ms":70,"hosts":[1],"duration_ms":170}]"#);
     let lost = simulate(r#","departures":[{"at_ms":70,"hosts":[1],"repair_horizon_ms":30}]"#);
-    let local = |r: &Run| {
+    let local = |r: &Replay| {
         let calls: Vec<_> = r
             .ledger
             .attempts
@@ -152,7 +112,7 @@ fn identical_observations_choose_identical_repairs_before_a_hidden_holder_return
         (calls, actions)
     };
     assert_eq!(local(&slept), local(&lost));
-    let unreachable_after_wake = |r: &Run| {
+    let unreachable_after_wake = |r: &Replay| {
         r.ledger.attempts.iter().any(|a| {
             a.caller == HostId(2)
                 && a.start_ns >= 240 * MS

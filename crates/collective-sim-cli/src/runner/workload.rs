@@ -432,6 +432,24 @@ pub(super) fn drain_completed_reads(
     }
 }
 
+/// Freeze the ordinary workload stream for paired trials. Explicit requests
+/// are numbered before sorting by time, so restore that order first.
+pub(crate) fn seeded_requests(
+    manifest: &ScenarioManifest,
+    seed: u64,
+) -> Vec<crate::config::ExplicitReadRequest> {
+    let (mut items, _, _) = materialize_workload(manifest, &Simulator::with_seed(seed));
+    items.sort_by_key(|item| item.seq);
+    items
+        .into_iter()
+        .map(|item| crate::config::ExplicitReadRequest {
+            at_ns: item.at_ns,
+            reader_host: item.reader_index,
+            target: item.target,
+        })
+        .collect()
+}
+
 pub(super) fn materialize_workload(
     manifest: &ScenarioManifest,
     sim: &Simulator,

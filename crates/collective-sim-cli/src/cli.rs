@@ -22,6 +22,7 @@ use crate::milestone::{MetricSelector, normalize_suite_name, validate_milestone_
 use crate::recipient::Mode as RecipientMode;
 use crate::runner::calendar;
 use crate::suite::DEFAULT_PR_SMOKE_SEEDS;
+use crate::traffic::repair::sensitivity;
 
 /// Maximum seeds expanded by a single `--seeds start..=end` range token to
 /// guard against accidental multi-million allocations.
@@ -114,6 +115,7 @@ pub enum CliCommand {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
     },
+    SensitivityExperiment(sensitivity::Args),
     FairnessExperiment {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
@@ -298,6 +300,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli storage-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli traffic-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli repair-experiment [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli sensitivity-experiment [--case <name>] [--vary <factor>] [--seeds <list>] [--run-dir <dir>] [--output <json>]\n  \
      collective-sim-cli fairness-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli publication-experiment [--output <json>]\n  \
      collective-sim-cli catch-up-experiment [--output <json>]\n  \
@@ -366,6 +369,10 @@ pub fn usage_text() -> &'static str {
        storage-experiment         Break down Stage 2 smoke durable byte-time by content and retention\n  \
        traffic-experiment         Attribute Stage 2 smoke traffic by initiating work and charged interface\n  \
        repair-experiment          Match whole-DAG repair decisions to durable copies and wire costs\n  \
+       sensitivity-experiment     Vary one condition at a time on the same disks and requests\n  \
+       --case <name>              no-churn, sleep, permanent-loss, simultaneous-repair (default: all)\n  \
+       --vary <factor>            latency, bandwidth, loss, nat, request-timeout, reconcile-interval (default: all)\n  \
+       --run-dir <dir>            Resume by case and seed; required for sensitivity seeds 10000..=10019\n  \
        fairness-experiment        Measure per-host capacity and sender load on the Stage 2 smoke control\n  \
        population-experiment      Replay 90 days of correlated availability, contact observations and capacity\n  \
        publication-experiment     Compare separate and public-only blog histories (fixed 20 pairs; no --seeds)\n  \
@@ -450,6 +457,7 @@ where
         "full" => parse_full_args(&items[1..]),
         "holdout" => parse_holdout_args(&items[1..]),
         "calendar-experiment" => calendar::Args::parse(&items[1..]),
+        "sensitivity-experiment" => sensitivity::Args::parse(&items[1..]),
         "filesystem-benchmark" => Benchmark::parse(&items[1..]),
         "membership-experiment" => membership::trial::Args::parse(&items[1..]),
         #[cfg(feature = "compression-trial")]
@@ -513,7 +521,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'repair-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'repair-experiment', 'sensitivity-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
