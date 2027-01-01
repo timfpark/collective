@@ -131,8 +131,10 @@ impl Ledger {
             return Err(COVERAGE);
         };
         let expected = &window.server;
-        if *path == TransportKind::DirectTcp && expected.scope != ContactScope::PublicDirect {
-            return Err(DIRECT);
+        if expected.scope != ContactScope::PublicDirect {
+            self.coverage
+                .checks
+                .require(DIRECT, *path != TransportKind::DirectTcp)?;
         }
         if event.session != self.sessions.len() as u64
             || event.session != lookup.session
@@ -142,7 +144,7 @@ impl Ledger {
             return Err(COVERAGE);
         }
         let address = lookup.target.endpoint.descriptor.as_bytes();
-        if *from != window.from
+        let mismatch = *from != window.from
             || *path != transport(expected.scope)
             || *scope != expected.scope
             || *role != expected.role
@@ -159,10 +161,8 @@ impl Ledger {
             || self
                 .endpoints
                 .insert(*endpoint, address.to_vec())
-                .is_some_and(|old| old != address)
-        {
-            return Err(IDENTITY);
-        }
+                .is_some_and(|old| old != address);
+        self.coverage.checks.require(IDENTITY, !mismatch)?;
         self.sessions.push(Session::default());
         self.coverage.dials += 1;
         self.coverage.publications += usize::from(*client_role == ClientRole::Publisher);
@@ -216,9 +216,10 @@ impl Ledger {
                 if *call != self.calls.len() as u64 {
                     return Err(COVERAGE);
                 }
-                if *path != transport(scope) || session.awaiting_circuit {
-                    return Err(ISOLATION);
-                }
+                self.coverage.checks.require(
+                    ISOLATION,
+                    *path == transport(scope) && !session.awaiting_circuit,
+                )?;
                 session.awaiting_circuit = tor;
                 let operation = if let Some(kind) = kind {
                     if session.phase != Phase::Established
@@ -229,7 +230,10 @@ impl Ledger {
                     }
                     match kind {
                         CallKind::Request => caller.requests_sent += 1,
-                        CallKind::OpenStream => caller.streams_opened += 1,
+                        CallKind::OpenStream => {
+                            caller.streams_opened += 1;
+                            self.coverage.reused_streams += usize::from(session.calls > 0);
+                        }
                     }
                     self.coverage.connection_reuses += usize::from(session.calls > 0);
                     session.calls += 1;
@@ -273,6 +277,7 @@ impl Ledger {
                     return Err(COVERAGE);
                 }
                 session.phase = Phase::Closed;
+                self.coverage.closed += 1;
             }
             ScopedEventKind::Wire {
                 call,
@@ -329,8 +334,11 @@ impl Ledger {
 
 impl Evidence {
     pub fn inspect(&self, rules: &Rules) -> Result<Coverage, Error> {
-        rules.check_routes(&self.capture)?;
+        if self.emitted == 0 || self.emitted != self.events.len() {
+            return Err(COVERAGE.into());
+        }
         let mut log = Ledger::default();
+        rules.check_routes(&self.capture, &mut log.coverage.checks)?;
         for &host in self.telemetry.per_host.keys() {
             log.hosts.insert(host, HostNetworkTelemetry::default());
         }
@@ -344,10 +352,9 @@ impl Evidence {
             let lookup = self.capture.lookups.get(i).ok_or(COVERAGE)?;
             log.observe(event, lookup, window).map_err(|reason| {
                 format!(
-                    "{reason}: {} session {i} event {} at {} ns",
+                    "{reason}: {} session {i} event {}",
                     window.label(),
-                    log.coverage.inspected,
-                    event.at.0
+                    log.coverage.inspected
                 )
             })?;
             log.coverage.inspected += 1;
@@ -362,6 +369,9 @@ impl Evidence {
         }
 
         self.check_frames(&mut log, rules)?;
+        log.coverage
+            .checks
+            .reconcile(self, !rules.editions.is_empty())?;
         self.reconcile(log)
     }
 
@@ -393,7 +403,11 @@ impl Evidence {
                     {
                         return Err(ISOLATION);
                     }
-                    rules.check_bytes(window.server.scope, &frame.bytes)?;
+                    rules.check_bytes(
+                        window.server.scope,
+                        &frame.bytes,
+                        &mut log.coverage.checks,
+                    )?;
                 }
                 match call.operation {
                     None => call.proofs(lookup, &frames[id], &mut tickets, &mut bindings),
@@ -414,7 +428,16 @@ impl Evidence {
                         {
                             return Err(ISOLATION);
                         }
-                        call.application(&frames[id], attempt, window, n, &mut log.coverage)
+                        call.application(&frames[id], attempt, window, n, &mut log.coverage)?;
+                        if kind == CallKind::Request {
+                            let caller = log.hosts.get_mut(&lookup.from).ok_or(COVERAGE)?;
+                            if frames[id].len() == 1 {
+                                caller.requests_failed += 1;
+                            } else {
+                                caller.requests_succeeded += 1;
+                            }
+                        }
+                        Ok(())
                     }
                 }
             };
@@ -435,8 +458,11 @@ impl Evidence {
                 || host.rx_bytes != actual.rx_bytes
                 || host.per_operation != actual.per_operation
                 || host.requests_sent != actual.requests_sent
+                || host.requests_succeeded != actual.requests_succeeded
+                || host.requests_failed != actual.requests_failed
                 || host.requests_received != actual.requests_received
-                || host.streams_opened != actual.streams_opened + actual.streams_open_failed
+                || host.streams_opened != actual.streams_opened
+                || actual.streams_open_failed != 0
                 || host.streams_received != actual.streams_received
                 || host.stream_chunks_sent != actual.stream_chunks_sent
                 || host.stream_chunks_received != actual.stream_chunks_received

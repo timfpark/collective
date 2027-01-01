@@ -60,6 +60,9 @@ report is a baseline, milestone or Stage 2 input.
 The separate [fairness experiment](../crates/collective-sim-cli/docs/external/fairness-experiment.md)
 measures capacity and sender load per simulated host without scoring or
 activating Dimension 5.
+The [bounded privacy fixture](../crates/collective-sim-cli/docs/external/reconnect-experiment.md#bounded-privacy-fixture)
+enforces scoped-session safety in tests. It does not estimate anonymity,
+certify other protocols or activate Dimension 7.
 
 ## Running suites and comparisons locally
 

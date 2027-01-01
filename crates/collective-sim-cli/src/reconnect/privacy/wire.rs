@@ -20,8 +20,8 @@ use collective_transport::{
 use super::events::Call;
 use super::roles::Edition;
 use super::{
-    Activity, COVERAGE, Check, Coverage, DIRECT, Error, IDENTITY, ISOLATION, KEY, Notice, PRIVATE,
-    Rules, Window,
+    Activity, COVERAGE, Check, Checks, Coverage, DIRECT, Error, IDENTITY, ISOLATION, KEY, Notice,
+    PRIVATE, Rules, Window,
 };
 use crate::reconnect::evidence::transport;
 use crate::reconnect::network::UPDATE;
@@ -45,19 +45,19 @@ fn matches_target(notice: &Notice, target: &SessionTarget) -> bool {
 }
 
 impl Rules {
-    fn member(&self, scope: ContactScope, host: HostId) -> Check {
-        if matches!(scope, ContactScope::Private(_))
-            && !self
-                .members
-                .get(&scope)
-                .is_some_and(|pool| pool.contains(&host))
-        {
-            return Err(PRIVATE);
+    fn member(&self, scope: ContactScope, host: HostId, checks: &mut Checks) -> Check {
+        if matches!(scope, ContactScope::Private(_)) {
+            let pool = self.members.get(&scope).ok_or(COVERAGE)?;
+            checks.require(PRIVATE, pool.contains(&host))?;
         }
         Ok(())
     }
 
-    pub(super) fn check_routes(&self, capture: &ScopedCapture) -> Result<(), Error> {
+    pub(super) fn check_routes(
+        &self,
+        capture: &ScopedCapture,
+        checks: &mut Checks,
+    ) -> Result<(), Error> {
         if self.listeners.len() != capture.listeners.len()
             || self.windows.len() != capture.lookups.len()
         {
@@ -98,15 +98,15 @@ impl Rules {
             }
         }
         for ((host, notice), (actual, target)) in self.listeners.iter().zip(&capture.listeners) {
-            self.member(notice.body().subject.scope, *actual)?;
+            self.member(notice.body().subject.scope, *actual, checks)?;
             if actual != host || !matches_target(notice, target) {
                 return Err(format!("{IDENTITY}: listener on host {actual}").into());
             }
         }
         for (i, (window, lookup)) in self.windows.iter().zip(&capture.lookups).enumerate() {
-            let check = || -> Check {
+            let mut check = || -> Check {
                 let scope = window.server.scope;
-                self.member(scope, lookup.from)?;
+                self.member(scope, lookup.from, checks)?;
                 if let Activity::Read(data) | Activity::Publish(data) = &window.activity
                     && data.scope != scope
                 {
@@ -133,7 +133,7 @@ impl Rules {
                     return Err(IDENTITY);
                 }
                 if let Some((id, actual)) = &lookup.resolved {
-                    self.member(scope, *id)?;
+                    self.member(scope, *id, checks)?;
                     if actual.server.scope != scope
                         || actual.endpoint != lookup.target.endpoint
                         || !capture
@@ -151,10 +151,15 @@ impl Rules {
         Ok(())
     }
 
-    pub(super) fn check_bytes(&self, scope: ContactScope, bytes: &[u8]) -> Check {
+    pub(super) fn check_bytes(
+        &self,
+        scope: ContactScope,
+        bytes: &[u8],
+        checks: &mut Checks,
+    ) -> Check {
         let contains = |value: &[u8]| bytes.windows(value.len()).any(|w| w == value);
-        if self.keys.iter().any(|key| contains(key.as_bytes())) {
-            return Err(KEY);
+        if !self.keys.is_empty() {
+            checks.require(KEY, !self.keys.iter().any(|key| contains(key.as_bytes())))?;
         }
         for data in self.editions.iter().filter(|e| e.scope != scope) {
             if contains(data.shard.as_canonical_bytes())
@@ -300,14 +305,14 @@ impl Call {
                 let update = &updates[n];
                 dropped = update.dropped;
                 counts.retries += usize::from(update.retry);
-                if request.bytes.as_ref() != [update.cursor] {
-                    return Err(KEY);
-                }
+                counts
+                    .checks
+                    .require(KEY, request.bytes.as_ref() == [update.cursor])?;
                 if let Some((more, notice)) = &update.reply {
                     let (flag, bytes) = reply()?.split_first().ok_or(COVERAGE)?;
-                    if *flag != u8::from(*more) || bytes != notice.frame {
-                        return Err(KEY);
-                    }
+                    counts
+                        .checks
+                        .require(KEY, *flag == u8::from(*more) && bytes == notice.frame)?;
                     if notice.body().subject.scope != window.server.scope {
                         return Err(PRIVATE);
                     }
@@ -320,7 +325,7 @@ impl Call {
                 if request.bytes != GetObjectRequest::new(data.entry.clone()).encode() {
                     return Err(KEY);
                 }
-                data.verify(&data.entry, reply()?)?;
+                counts.visible_links += data.verify(&data.entry, reply()?)?;
             }
             Activity::Read(data) if stream && self.op == OP_GET_SHARD_OBJECTS => {
                 let request = GetShardObjectsRequest::decode(&request.bytes).map_err(|_| KEY)?;
@@ -346,7 +351,7 @@ impl Call {
                     if frame.cid() != cid {
                         return Err(ISOLATION);
                     }
-                    data.verify(cid, frame.raw_bytes())?;
+                    counts.visible_links += data.verify(cid, frame.raw_bytes())?;
                 }
             }
             Activity::Publish(data) if self.op == OP_ANNOUNCE_ROOT => {
@@ -362,13 +367,14 @@ impl Call {
         if self.dispatched == dropped {
             return Err(COVERAGE);
         }
+        counts.dropped_requests += usize::from(!self.dispatched);
         counts.replies += usize::from(!response.is_empty());
         self.account(frames, dropped)
     }
 }
 
 impl Edition {
-    fn verify(&self, cid: &Cid, raw: &[u8]) -> Check {
+    fn verify(&self, cid: &Cid, raw: &[u8]) -> Check<usize> {
         let envelope = verify_and_decode_envelope(
             cid,
             raw,
@@ -383,6 +389,6 @@ impl Edition {
         {
             return Err(PRIVATE);
         }
-        Ok(())
+        Ok(envelope.links().len())
     }
 }

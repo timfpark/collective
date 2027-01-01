@@ -164,6 +164,12 @@ The [shared-role trial](../../src/reconnect/privacy/roles.rs) uses a fresh
 simulator so its streams cannot perturb return timings. [Negative tests](../../src/reconnect/privacy/tests.rs)
 alter captured evidence, not host decisions.
 
+The [D7 fixture](../../src/reconnect/privacy/hygiene.rs) reconciles each
+counter against the capture. Pair the shared roles with the already
+checked `dual` move and retry by seed, never by completion order. Count
+only verified read windows for scope changes. Keep the evidence and
+replay digest in memory. Export only the [aggregate checks](../external/reconnect-experiment.md#bounded-privacy-fixture).
+
 ## Follow a filesystem read
 
 [`filesystem`](../../src/filesystem.rs) runs a [fixed public snapshot](../external/filesystem-read.md)
