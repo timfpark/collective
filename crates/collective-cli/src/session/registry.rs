@@ -97,7 +97,7 @@ pub(super) enum Selection {
     Output(Vec<u8>),
     Status(Status),
     Open(Option<(Attachment, Owner)>),
-    Prepared(control::Prepared, Option<Vec<u8>>),
+    Prepared(control::Prepared, Vec<u8>),
     Share(share::Pending),
     Own(Server, Owner, Vec<u8>),
 }
@@ -260,19 +260,12 @@ pub(super) async fn select(
         Operation::Status => return Ok(Selection::Status(status)),
         Operation::Stop { .. } | Operation::Unserve | Operation::Storage(_) => unreachable!(),
     };
-    if let Owner::Standalone(role) = owner
-        && status.host
-    {
+    if owner == Owner::Standalone(Role::Reader) && status.host {
         let client = Attachment::connect(&root.join(Owner::Host.directory())).await?;
         drop(gate);
-        let mut client = client.prepare(role as u8, &input).await?;
-        let proposal = if role == Role::Reader {
-            let proposal = client.proposal().await??;
-            reader::check(&reader::parse_link(&input)?, &proposal)?;
-            Some(proposal)
-        } else {
-            None
-        };
+        let mut client = client.prepare(Role::Reader as u8, &input).await?;
+        let proposal = client.proposal().await??;
+        reader::check(&reader::parse_link(&input)?, &proposal)?;
         return Ok(Selection::Prepared(client, proposal));
     }
     let conflict = match owner {
@@ -323,11 +316,18 @@ async fn leave(root: &Path, dir: &Path, host: bool, action: &Action) -> Result<S
 async fn unserve(root: &Path) -> Result<Selection, Error> {
     let host = root.join(Owner::Host.directory());
     let withdrawn = if control::occupied(&host)? {
-        match control::request(&host, UNSERVE, &[]).await??.as_slice() {
-            [1] => true,
-            [0] => false,
-            _ => return Err(Error::Unknown),
+        let mut client = Attachment::connect(&host)
+            .await?
+            .prepare(UNSERVE, &[])
+            .await?;
+        let target = client.proposal().await??;
+        if !target.is_empty() {
+            control::OfferId::parse(&target)?;
         }
+        if client.commit().await?? != target {
+            return Err(Error::Unknown);
+        }
+        !target.is_empty()
     } else {
         // Withdraw first, even if the independent reader cannot be reached.
         let owner = Owner::Standalone(Role::Share);

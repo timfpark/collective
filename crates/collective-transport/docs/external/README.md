@@ -12,7 +12,9 @@ module links to Rust `//!` and `///` comments for exact contracts and defaults.
   bounded response or `open_stream` for chunks. Implement `PeerHandler` to
   serve both with the caller information in `PeerContext`, returning a
   `RequestReply` from `handle_request_reply` when a narrower validity lease
-  or concurrency permit must stay active through reply delivery.
+  or concurrency permit must stay active through reply delivery. Use
+  [`SessionValidity::new`](../../src/session/validity.rs) to watch a local
+  permission even on an anonymous connection. It proves no identity.
 - [`options`](../../src/options.rs): Set timeouts, byte caps, and cancellation
   with `CallOptions` or `StreamOptions`. Mark a request `idempotent` only if
   it is safe to repeat.

@@ -7,6 +7,7 @@ mod join;
 mod multi;
 mod open;
 mod serve;
+pub(super) use serve::Peer;
 
 use std::env;
 use std::fs::{self, Permissions};
@@ -50,12 +51,6 @@ impl Handlers for Fixtures {
         Preview.verify_root(host, root).await
     }
 
-    async fn prepare_share(&self, input: &[u8], parent: Option<&Host>) -> Reply<(Share, u64)> {
-        let host = engine(parent, None, None)?;
-        let link = fixture(input, &host).await?;
-        Ok((Share { host, link }, PRIVATE.len() as u64))
-    }
-
     async fn read(
         &self,
         source: &mut reader::Source<'_>,
@@ -84,50 +79,6 @@ fn reader_input(bytes: &[u8]) -> String {
     .to_string()
 }
 
-async fn fixture(input: &[u8], session: &Host) -> Reply<PublicLink> {
-    let usage = session.store().storage_usage().await.unwrap();
-    assert_eq!(usage.live_bytes(), 0);
-    assert_eq!(usage.budget_bytes, STORE_BYTES);
-    assert!(session.known_peers().is_empty());
-    assert!(session.config().replication.is_none());
-    assert!(session.config().shard_replication.is_none());
-    let cid = Cid::from_draft_sha256(PRIVATE);
-    session
-        .store()
-        .put_object(&cid, PRIVATE.into())
-        .await
-        .unwrap();
-    match input {
-        REJECT => Err(Rejection::Failed),
-        b"wait" => pending().await,
-        PRIVATE | b"listener" => {
-            // A real loopback listener and an in-flight connection, scoped to
-            // the share. Give the test the port out of band, never in logs.
-            let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-                .await
-                .unwrap();
-            let address = listener.local_addr().unwrap();
-            if input == b"listener" {
-                UnixStream::connect("notice")
-                    .unwrap()
-                    .write_all(&address.port().to_be_bytes())
-                    .unwrap();
-            }
-            drop(
-                session
-                    .spawn_background(async move {
-                        let (mut connection, _) = listener.accept().await.unwrap();
-                        connection.write_u8(1).await.unwrap();
-                        pending::<()>().await;
-                    })
-                    .unwrap(),
-            );
-            Ok(PublicLink::new(cid, "fixture", address).unwrap())
-        }
-        _ => Err(Rejection::Malformed),
-    }
-}
-
 #[test]
 #[ignore = "invoked by the isolated process tests"]
 fn process_entry() {
@@ -142,22 +93,6 @@ fn process_entry() {
                 false,
             )
         }
-        "share" => (
-            Operation::Start(Owner::Standalone(Role::Share), PRIVATE),
-            false,
-        ),
-        "reject" => (
-            Operation::Start(Owner::Standalone(Role::Share), REJECT),
-            false,
-        ),
-        "listener" => (
-            Operation::Start(Owner::Standalone(Role::Share), b"listener"),
-            false,
-        ),
-        "wait" => (
-            Operation::Start(Owner::Standalone(Role::Share), b"wait"),
-            false,
-        ),
         command => {
             let args = command
                 .split_ascii_whitespace()
@@ -344,14 +279,6 @@ impl PrivateDir {
         wait_until(|| self.ok("status").contains(text));
     }
 
-    fn start_listener(&self) -> SocketAddr {
-        let notice = UnixListener::bind(self.0.join("notice")).unwrap();
-        assert!(self.ok("listener").is_empty());
-        let mut port = [0; 2];
-        notice.accept().unwrap().0.read_exact(&mut port).unwrap();
-        (Ipv4Addr::LOCALHOST, u16::from_be_bytes(port)).into()
-    }
-
     fn conflict(&self, operation: &str) {
         let (stdout, stderr) = self.spawn(operation).finish(1);
         assert!(stdout.is_empty());
@@ -370,13 +297,13 @@ fn unknown(client: Running) {
 #[test]
 fn withdrawal_never_reports_an_all_clear_for_an_unchecked_reader() {
     let dir = PrivateDir::new();
-    let share = dir.spawn("share");
+    let (share, _) = dir.share();
     dir.wait_status("Serving: 1 snapshot");
     let reader = dir.0.join("a/reader");
     crate::control::directory(&reader, true).unwrap().unwrap();
     fs::write(reader.join("control.sock"), b"not a socket").unwrap();
     unknown(dir.spawn("unserve --verbose"));
-    share.finish(0);
+    share.after_link(0);
     assert!(!dir.0.join("a/share/control.sock").exists());
     assert!(reader.join("control.sock").exists());
 }
@@ -409,17 +336,23 @@ fn attached_roles_outlive_clients_and_stop_drains_the_owner_before_success() {
     let details = dir.cache_report();
     assert!(details.contains("0 B used") && details.contains("0/8 occupied"));
     dir.conflict("host");
-    for operation in ["reject", "failed-join"] {
-        assert!(dir.spawn(operation).finish(1).1.contains("Cannot start"));
-    }
+    assert!(
+        dir.spawn("serve missing")
+            .finish(1)
+            .1
+            .contains("Cannot serve")
+    );
+    assert!(
+        dir.spawn("failed-join")
+            .finish(1)
+            .1
+            .contains("Cannot start")
+    );
     assert_eq!(dir.ok("status"), idle);
     assert!(dir.ok("reader").is_empty());
     assert!(dir.ok("reader").is_empty());
-    let address = dir.start_listener();
-    let mut connection = TcpStream::connect(address).unwrap();
-    connection.set_read_timeout(Some(WAIT)).unwrap();
-    connection.read_exact(&mut [0]).unwrap();
-    dir.conflict("share");
+    let (address, mut connection) = dir.start_listener();
+    dir.conflict("serve fixture");
     let status = dir.ok("status");
     assert!(status.contains(ONE_READER));
     assert!(status.contains("Serving: 1 snapshot"));
@@ -456,14 +389,14 @@ fn interrupting_a_client_drops_only_its_pending_operation() {
     let host = dir.spawn("host --verbose");
     dir.wait_status("Foreground host");
     dir.ok("reader");
-    let client = dir.spawn("wait");
+    let client = dir.reviewing();
     dir.wait_status("Serving: pending");
-    dir.conflict("share");
+    dir.conflict("serve fixture");
     client.signal(Signal::INT);
     client.finish(130);
     dir.wait_status("Serving: nothing");
     assert!(dir.ok("status").contains(ONE_READER));
-    dir.ok("share");
+    dir.share().0.after_link(0);
     host.signal(Signal::INT);
     let (_, log) = host.finish(130);
     assert!(log.contains("Sessions discarded: 2"));
@@ -476,7 +409,7 @@ fn losing_the_owner_during_attachment_does_not_replay_the_operation() {
         let dir = PrivateDir::new();
         let host = dir.spawn("host");
         dir.wait_status("Foreground host");
-        let client = dir.spawn("wait");
+        let client = dir.reviewing();
         dir.wait_status("Serving: pending");
         if stop {
             dir.ok("stop");
@@ -497,14 +430,14 @@ fn standalone_owners_have_separate_lifetimes_and_stop_reaches_both() {
     let other = PrivateDir::new();
     let separate = other.spawn("host");
     other.wait_status("Foreground host");
-    let mut share = dir.spawn("share");
+    let (mut share, _) = dir.share();
     dir.wait_status("Standalone");
     for signal in [Signal::INT, Signal::TERM, Signal::HUP] {
         let reader = dir.spawn("reader");
         dir.wait_status(ONE_READER);
         dir.conflict("host");
         dir.conflict("reader");
-        dir.conflict("share");
+        dir.conflict("serve fixture");
         reader.signal(signal);
         reader.finish(130);
         assert!(!share.exited());
@@ -518,7 +451,7 @@ fn standalone_owners_have_separate_lifetimes_and_stop_reaches_both() {
     assert!(!dir.0.join("a/share/control.sock").exists());
     assert!(!dir.0.join("a/reader/control.sock").exists());
     reader.finish(0);
-    share.finish(0);
+    share.after_link(0);
     assert!(dir.ok("stop").starts_with("Stopped."));
     assert!(other.ok("status").contains("Foreground host"));
     other.ok("stop");
@@ -569,8 +502,9 @@ async fn leave_cancels_pending_reads_only_for_the_selected_account() {
 
 #[test]
 fn racing_starts_get_one_owner_and_one_conflict() {
-    for operation in ["host", "reader", "share"] {
+    for operation in ["host", "reader", "serve fixture"] {
         let dir = PrivateDir::new();
+        fs::create_dir(dir.0.join("fixture")).unwrap();
         let mut first = dir.spawn(operation);
         let mut second = dir.spawn(operation);
         wait_until(|| first.exited() || second.exited());
@@ -673,7 +607,7 @@ async fn leave_requires_an_acknowledgement_and_standalone_endpoint_release() {
         let server = crate::control::Server::bind(&root.join(name)).unwrap();
         let sessions = Sessions::new(owner, Fixtures, false).unwrap();
         sessions
-            .activate(Role::Reader, reader_input(PRIVATE).as_bytes(), None)
+            .join(reader_input(PRIVATE).as_bytes(), None)
             .await
             .unwrap()
             .unwrap();
@@ -746,7 +680,7 @@ fn stop_sweeps_the_stale_reader_and_live_share_even_after_an_unsafe_host() {
         let dir = PrivateDir::new();
         let reader = dir.spawn("reader");
         dir.wait_status(ONE_READER);
-        let share = dir.spawn("share");
+        let (share, _) = dir.share();
         dir.wait_status("Serving: 1 snapshot");
         reader.crash();
         let host = dir.0.join("a/host");
@@ -767,7 +701,7 @@ fn stop_sweeps_the_stale_reader_and_live_share_even_after_an_unsafe_host() {
             command == "stop"
         );
         assert!(!dir.0.join("a/share/control.sock").exists());
-        share.finish(0);
+        share.after_link(0);
         if unsafe_host {
             assert_eq!(fs::read(host.join("control.sock")).unwrap(), b"keep");
         }
@@ -789,7 +723,7 @@ fn stale_unsafe_and_missing_leased_endpoints_never_imply_absence() {
             "leave fixture",
             "stop",
             "reader",
-            "share",
+            "serve fixture",
         ] {
             unknown(dir.spawn(command));
         }

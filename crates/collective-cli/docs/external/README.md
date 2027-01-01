@@ -261,8 +261,9 @@ not a reason to try another location.
 ## Share a directory and withdraw it
 
 Run `collective serve ./town` from the directory containing `town`. Check
-the full path, every name **including hidden files**, and the size in the
-calling terminal. **Anyone on this machine could read the snapshot.**
+the full path, snapshot root, every name **including hidden files**, and
+the size in the calling terminal. Capture and review have five minutes
+in all. **Anyone on this machine could read the snapshot.**
 Direct loopback is not anonymous. Press Enter to decline, or type `y`
 to confirm. Only then does the owner listen on `127.0.0.1` with a port
 chosen by the operating system. Copy the single public link for `join`.
@@ -270,13 +271,14 @@ If the directory name is not a valid link name, the suggestion is `snapshot`.
 
 - **Without a host**, keep the `serve` terminal open. Ctrl-C there ends
   the share. A separate reader stays open.
-- **With a host**, confirm in the calling tab within five minutes. The
+- **With a host**, confirm in the calling tab. The
   command returns to the shell. **Closing this tab will NOT stop sharing.**
   Keep the foreground host terminal open.
 
-Run `collective unserve` from another shell of the same account to close
-the peer listener and its connections and discard the snapshot. A running
-host and any reader stay open. This cannot remove copies already fetched.
+Run `collective unserve` from another shell of the same account to cancel
+a pending review or withdraw the snapshot. It waits for the listener and
+its connections to close. A running host and any reader stay open. This
+cannot remove copies already fetched or recall bytes already sent.
 Edits never change a running share. Withdraw it and confirm a new snapshot
 to share changes. Serving does not publish an edition, announce holdings,
 donate space or promise a durable copy.
@@ -287,7 +289,9 @@ must fit in 16 MiB before deduplication. The encoded snapshot must also
 fit in 16 MiB. [Draft name and path limits](../../../../docs/adrs/0018-read-only-filesystem.md#limits-for-the-first-draft)
 also apply. Declining, an unreadable entry, a symbolic link, a detected
 change during import or a limit violation leaves nothing shared (exit `1`).
-A second `serve` fails without replacing the first share.
+A second `serve` fails without replacing the first share. The share
+allows four simultaneous connections and two reads through delivery.
+Excess connections close rather than waiting for a slow reader.
 
 ## Join a draft public snapshot
 

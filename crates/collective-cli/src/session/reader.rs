@@ -397,6 +397,10 @@ pub(super) fn diagnostic(reason: Rejection) -> (u8, &'static str) {
         Rejection::Conflict => (1, "Ownership conflict. Check 'collective status'."),
         Rejection::Busy => (1, "Busy. Try again after another operation finishes."),
         Rejection::ReaderLimit => (1, "Reader limit reached. Leave a collection first."),
+        Rejection::ShareLimit => (
+            1,
+            "Share limit reached. Check the snapshot size and 'collective status'.",
+        ),
         Rejection::Failed => (1, "Cannot start this session. Check 'collective status'."),
         Rejection::NotJoined => (
             1,

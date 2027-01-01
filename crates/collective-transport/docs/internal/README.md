@@ -74,7 +74,9 @@ for restoration without addresses. No statement authenticates a session.
   revocations and the earliest deadline. Check again after polling so
   late bytes cannot escape. [`RequestReply`](../../src/contract.rs) carries
   any narrower handler-owned validity lease and resource guard across
-  bounded reply delivery. See the [race tests](../../tests/contacts/sessions.rs).
+  bounded reply delivery. A local permission can restrict an anonymous
+  reply too; it never creates a verified session. See the
+  [race tests](../../tests/contacts/sessions.rs).
 
 ## Inject faults deterministically
 
