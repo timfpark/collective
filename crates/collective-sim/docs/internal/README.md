@@ -74,6 +74,9 @@ state transitions, not on proposed outage schedules.
 - [`queue`](../../src/network/queue.rs): `deliver_wire_frame` pipelines the
   sender's uplink and receiver's downlink through separate FIFO queues.
   Tor adds a queue per circuit direction. Cancellation frees slots immediately.
+  Settle frame wait once on promotion or queued cancellation. Snapshots
+  include live waits through the same cut as partial bytes without settling
+  them. See the [queued cancellation test](../../tests/network_transport/cancellation_and_lifecycle.rs).
   Only the physical uplink records upload spans. Include partial bytes
   at cancellation or the [closing cut](../../tests/network_transport/telemetry_and_determinism.rs)
   without completing the transfer. Merge adjacent spans only when integer

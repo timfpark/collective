@@ -140,6 +140,27 @@ reads for offered bytes before taking the object difference. Never use
 validation cells to fit terms. See the [input and isolation tests](../../src/hosting/tests.rs)
 and [release replay command](../external/hosting-experiment.md#reproduce).
 
+## Check a cost model
+
+The [HE-10 driver](../../src/hosting/scale/mod.rs) freezes the recipe
+and tolerances before running a cell. Check every existing cell against
+its build, recipe and slot before publishing new ones. The [evidence
+helpers](../../src/evidence.rs) publish complete files without replacing
+earlier observations. [Process limits](../../src/filesystem/corpus/benchmark/measure.rs)
+gate publication but never enter the replay digest as measurements.
+
+For [calibration](../../src/hosting/scale/calibration.rs), derive object
+counts from the input tree. Compare with the actual distinct count and
+use only HE-09 fit rows for slopes. Sum the simulator's [uplink waits](../../../collective-sim/src/network/queue.rs)
+at the closing cut, including warmup. They participate in replay, not
+ordinary scores. See the [negative tests](../../src/hosting/scale/calibration/tests.rs).
+
+The [sparse reader](../../src/hosting/scale/reads.rs) instead requests
+known leaf CIDs from one source. Stream totals and a schedule digest;
+never synthesize a root or hand a size to a host as an object. Check
+both interfaces against encoded requests and real replies. See the
+[reproduction and resume instructions](../external/scale-experiment.md#reproduce).
+
 ## Join repair decisions to costs
 
 [`repair-experiment`](../external/repair-experiment.md) enables the

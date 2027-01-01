@@ -36,9 +36,9 @@ pub(crate) fn peak_rss_bytes() -> Result<Option<u64>, Error> {
 
 pub struct Sample {
     wall_ns: u64,
-    cpu_us: Option<u64>,
+    pub(crate) cpu_us: Option<u64>,
     peak_before: Option<u64>,
-    peak_after: Option<u64>,
+    pub(crate) peak_after: Option<u64>,
 }
 
 impl Sample {

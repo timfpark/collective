@@ -172,6 +172,14 @@ fn cancelling_in_flight_request_and_dropping_stream_releases_permits_and_queue_s
 
     // Verify live mid-flight snapshot at t = 107.5 ms (100 ms tx, 92.5 ms rx).
     let snap = mid_flight_snap.lock().unwrap().clone().unwrap();
+    // c2 and c3 queued at 7.5 ms. Only c2 is still waiting at the snapshot.
+    assert_eq!(snap.host(oak_id).unwrap().uplink_queue_wait_ns, 192_500_000);
+    assert_eq!(
+        sim.host_network_telemetry(oak_id)
+            .unwrap()
+            .uplink_queue_wait_ns,
+        285_000_000
+    );
     assert_eq!(
         snap.host(oak_id).unwrap().tx_bytes,
         serialized_bytes_in(DurationNs::from_millis(100), mbps(15), 1_875_000)

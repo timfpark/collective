@@ -28,16 +28,32 @@ impl Metric {
         }
     }
 
-    fn exposure(self, s: Sample) -> f64 {
-        match self {
-            Self::Reads => s.requested as f64,
-            _ => s.logical as f64,
+    fn axes(self, s: Sample) -> Axes {
+        Axes {
+            logical: s.logical,
+            exposure: if matches!(self, Self::Reads) {
+                s.requested
+            } else {
+                s.logical
+            },
+            objects: s.objects,
+            peers: s.peers,
+            hours: s.hours,
         }
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Axes {
+    pub logical: u64,
+    pub exposure: u64,
+    pub objects: u64,
+    pub peers: u64,
+    pub hours: u64,
+}
+
 #[derive(Debug, PartialEq)]
-struct Terms {
+pub(super) struct Terms {
     fixed: f64,
     byte: f64,
     object: f64,
@@ -46,18 +62,19 @@ struct Terms {
 }
 
 impl Terms {
-    fn overhead(&self, s: Sample) -> f64 {
+    fn overhead(&self, s: Axes) -> f64 {
         self.fixed + self.object * s.objects as f64 + self.peer * s.peers as f64
     }
 
-    fn fit(rows: &Rows, metric: Metric) -> Result<Self, Error> {
-        let base = rows["reference"];
-        let delta = |hi, lo| metric.value(hi) - metric.value(lo);
-        let exposure = |hi, lo| metric.exposure(hi) - metric.exposure(lo);
-        let (small, large) = (rows["bytes_low"], rows["bytes_high"]);
-        let (few, many) = (rows["objects_low"], rows["objects_high"]);
-        let (low, high) = (rows["peers_low"], rows["peers_high"]);
-        let longer = rows["six_hours"];
+    pub(super) fn fit(point: impl Fn(&str) -> (Axes, f64)) -> Result<Self, Error> {
+        let (base, reference) = point("reference");
+        let (small, small_cost) = point("bytes_low");
+        let (large, large_cost) = point("bytes_high");
+        let (few, few_cost) = point("objects_low");
+        let (many, many_cost) = point("objects_high");
+        let (low, low_cost) = point("peers_low");
+        let (high, high_cost) = point("peers_high");
+        let (longer, longer_cost) = point("six_hours");
         if small.objects != base.objects
             || large.objects != base.objects
             || small.logical >= base.logical
@@ -69,19 +86,19 @@ impl Terms {
             || low.peers >= base.peers
             || high.peers <= base.peers
             || longer.hours <= base.hours
-            || exposure(large, small) <= 0.0
+            || large.exposure <= small.exposure
         {
             return Err("unmatched hosting calibration axes".into());
         }
-        let byte = delta(large, small) / exposure(large, small);
+        let byte = (large_cost - small_cost) / (large.exposure - small.exposure) as f64;
         // Four whole-leaf reads request fewer bytes as the count goes up.
         // Remove that measured exposure before pricing a physical object.
-        let object =
-            (delta(many, few) - byte * exposure(many, few)) / (many.objects - few.objects) as f64;
-        let peer = delta(high, low) / (high.peers - low.peers) as f64;
-        let hour = delta(longer, base) / (longer.hours - base.hours) as f64;
-        let fixed = metric.value(base)
-            - byte * metric.exposure(base)
+        let object = (many_cost - few_cost - byte * (many.exposure as f64 - few.exposure as f64))
+            / (many.objects - few.objects) as f64;
+        let peer = (high_cost - low_cost) / (high.peers - low.peers) as f64;
+        let hour = (longer_cost - reference) / (longer.hours - base.hours) as f64;
+        let fixed = reference
+            - byte * base.exposure as f64
             - object * base.objects as f64
             - peer * base.peers as f64;
         Ok(Self {
@@ -93,8 +110,8 @@ impl Terms {
         })
     }
 
-    fn predict(&self, metric: Metric, s: Sample) -> f64 {
-        self.overhead(s) + self.byte * metric.exposure(s) + self.hour * (s.hours as f64 - 1.0)
+    pub(super) fn predict(&self, s: Axes) -> f64 {
+        self.overhead(s) + self.byte * s.exposure as f64 + self.hour * (s.hours as f64 - 1.0)
     }
 }
 
@@ -131,7 +148,7 @@ pub(super) fn summarize(profile: &str, pairs: &[Rows]) -> Result<Json, Error> {
     ] {
         let terms = pairs
             .iter()
-            .map(|rows| Terms::fit(rows, metric))
+            .map(|rows| Terms::fit(|id| (metric.axes(rows[id]), metric.value(rows[id]))))
             .collect::<Result<Vec<_>, _>>()?;
         let mut sensitivity = BTreeMap::new();
         let mut validation = BTreeMap::new();
@@ -152,7 +169,7 @@ pub(super) fn summarize(profile: &str, pairs: &[Rows]) -> Result<Json, Error> {
                         if actual <= 0.0 {
                             return Err(format!("no measured {name} for {id}").into());
                         }
-                        let estimate = fit.predict(metric, p[id]);
+                        let estimate = fit.predict(metric.axes(p[id]));
                         predicted.push(estimate);
                         let error = (estimate - actual).abs() / actual;
                         errors.push(error);
@@ -186,7 +203,7 @@ pub(super) fn summarize(profile: &str, pairs: &[Rows]) -> Result<Json, Error> {
                         terms
                             .iter()
                             .zip(pairs)
-                            .map(|(t, p)| t.overhead(p["reference"])),
+                            .map(|(t, p)| t.overhead(metric.axes(p["reference"]))),
                     ),
                 ),
                 ("per_peer", spread(terms.iter().map(|t| t.peer))),

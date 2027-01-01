@@ -1259,9 +1259,11 @@ impl Stage2Observer {
         let mut per_host_window_wire = BTreeMap::new();
         let mut community_window_wire = WireByteSplit::default();
         let mut community_total_wire = WireByteSplit::default();
+        let mut total_uplink_queue_wait_ns = 0;
 
         for (&host_id, transport) in &state.honest_transports {
             let tel_end = transport.telemetry();
+            total_uplink_queue_wait_ns += tel_end.uplink_queue_wait_ns;
             let total_split = WireByteSplit::from_per_operation(&tel_end.per_operation);
             community_total_wire = community_total_wire.saturating_add(total_split);
 
@@ -1387,6 +1389,7 @@ impl Stage2Observer {
             repair_window_wire,
             steady_state_window_wire,
             community_total_wire,
+            total_uplink_queue_wait_ns,
             replication,
             editions,
             departures,

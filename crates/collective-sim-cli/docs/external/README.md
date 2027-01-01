@@ -76,6 +76,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`hosting-experiment`](./hosting-experiment.md) varies content, object
   count, peers and time independently. Compare measured storage and traffic
   with predictions for two reserved 3 MiB cases and see which cases cannot run.
+- [`scale-experiment`](./scale-experiment.md) checks cost predictions
+  against those exact runs. Separately, measure sparse reads from a 1 TiB
+  logical archive, among 10,000 peers or over 90 days.
 - [`publication-experiment`](./publication-experiment.md) compares two
   approved blog releases with and without a separate history of local saves.
   It checks what readers can see and measures storage, recovery and traffic.
