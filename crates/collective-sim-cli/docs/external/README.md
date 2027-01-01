@@ -75,6 +75,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`storage-experiment`](./storage-experiment.md) shows how much durable
   storage goes to current content, older editions and overhead on each
   simulated disk and across the community.
+- [`hosting-breakdown`](../../../../scorecard/records/he-06/README.md#run-the-comparison)
+  joins the traffic, storage, replica and repair observations on matched
+  18-hour workloads. Screen timing, coordination and inventory separately.
 - [`hosting-experiment`](./hosting-experiment.md) varies content, object
   count, peers and time independently. Compare measured storage and traffic
   with predictions for two reserved 3 MiB cases and see which cases cannot run.

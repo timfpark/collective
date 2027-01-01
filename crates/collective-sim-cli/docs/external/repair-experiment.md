@@ -79,6 +79,10 @@ cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
   --test sim_cli_e2e repair
 ```
 
+**Follow-up:** [HE-06](../../../../scorecard/records/he-06/README.md#what-counts)
+extends the pull and residence accounting through retirement and separates
+the bytes spent on races from those needed to restore an actual loss.
+
 **Follow-up:** [HE-18](./coordination-experiment.md#why-test-this-race)
 extends the one-slot race to two office computers. It charges rechecks
 and measures what happens when the first repair never finishes.
