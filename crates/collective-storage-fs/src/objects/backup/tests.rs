@@ -1,9 +1,10 @@
 use std::cell::Cell;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 
 use async_io::block_on;
@@ -77,6 +78,106 @@ fn inherited_key_is_one_nonzero_binary_value_and_eof_from_a_read_pipe_only() {
         waiting.read_key(&cancel).err(),
         Some(ProtectionError::Cancelled.into())
     );
+}
+
+#[test]
+fn inherited_key_pipe_works_with_piped_or_socket_stdio_and_rejects_dup_of_piped_stdin() {
+    let run_child = |stdout: Stdio| {
+        let (reader, mut writer) = io::pipe().unwrap();
+        writer.write_all(&KEY).unwrap();
+        drop(writer);
+        rustix::io::fcntl_setfd(&reader, rustix::io::FdFlags::empty()).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "objects::backup::tests::piped_stdio_child",
+                "--ignored",
+            ])
+            .env("COLLECTIVE_TEST_KEY_FD", reader.as_raw_fd().to_string())
+            .stdin(Stdio::piped())
+            .stdout(stdout)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _stdin = child.stdin.take().unwrap();
+        drop(reader);
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "child failed ({}):\nstdout: {}\nstderr: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    };
+
+    run_child(Stdio::piped());
+
+    let (socket, _peer) = UnixStream::pair().unwrap();
+    run_child(Stdio::from(OwnedFd::from(socket)));
+}
+
+#[test]
+#[ignore = "started by the parent with piped/socket stdio and an inherited key pipe"]
+fn piped_stdio_child() {
+    use rustix::fs::{FileType, OFlags, fcntl_getfl, fcntl_setfl, fstat};
+
+    let fd: i32 = std::env::var("COLLECTIVE_TEST_KEY_FD")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        FileType::from_raw_mode(fstat(io::stdin()).unwrap().st_mode),
+        FileType::Fifo
+    );
+    assert!(matches!(
+        FileType::from_raw_mode(fstat(io::stdout()).unwrap().st_mode),
+        FileType::Fifo | FileType::Socket
+    ));
+    assert_eq!(
+        FileType::from_raw_mode(fstat(io::stderr()).unwrap().st_mode),
+        FileType::Fifo
+    );
+
+    let cancel = CancellationToken::new();
+    let key = BackupPipe::duplicate_inherited(fd)
+        .unwrap()
+        .read_key(&cancel)
+        .unwrap();
+    assert_eq!(key.key.as_ref(), &KEY);
+
+    let (nb_reader, mut nb_writer) = io::pipe().unwrap();
+    let nb_flags = fcntl_getfl(&nb_reader).unwrap();
+    fcntl_setfl(&nb_reader, nb_flags | OFlags::NONBLOCK).unwrap();
+    let nb_pipe = BackupPipe::duplicate_inherited(nb_reader.as_raw_fd()).unwrap();
+    assert_eq!(
+        nb_pipe
+            .read_checked(&cancel, || Err(ProtectionError::Locked.into()))
+            .err(),
+        Some(ProtectionError::Locked.into())
+    );
+    nb_writer.write_all(&KEY).unwrap();
+    drop(nb_writer);
+    let nb_key = BackupPipe::duplicate_inherited(nb_reader.as_raw_fd())
+        .unwrap()
+        .read_key(&cancel)
+        .unwrap();
+    assert_eq!(nb_key.key.as_ref(), &KEY);
+
+    let dup_stdin = rustix::io::dup(io::stdin()).unwrap();
+    assert!(dup_stdin.as_raw_fd() > 2);
+    let orig_stdin = fcntl_getfl(io::stdin()).unwrap();
+    assert!(!orig_stdin.contains(OFlags::NONBLOCK));
+    assert!(BackupPipe::duplicate_inherited(dup_stdin.as_raw_fd()).is_err());
+    assert_eq!(fcntl_getfl(io::stdin()).unwrap(), orig_stdin);
+
+    fcntl_setfl(io::stdin(), orig_stdin | OFlags::NONBLOCK).unwrap();
+    assert!(BackupPipe::duplicate_inherited(dup_stdin.as_raw_fd()).is_err());
+    assert_eq!(
+        fcntl_getfl(io::stdin()).unwrap(),
+        orig_stdin | OFlags::NONBLOCK
+    );
+    fcntl_setfl(io::stdin(), orig_stdin).unwrap();
 }
 
 fn populated(dir: &PrivateDirectory, keys: &impl Custody) -> FsLocalStore {

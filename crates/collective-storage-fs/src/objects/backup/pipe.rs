@@ -70,6 +70,49 @@ fn duplicate(fd: RawFd) -> io::Result<File> {
     Ok(file)
 }
 
+#[cfg(target_os = "linux")]
+fn shares_stdio(_file: &File, stat: &fs::Stat, _flags: OFlags) -> io::Result<bool> {
+    Ok([
+        fstat(io::stdin())?,
+        fstat(io::stdout())?,
+        fstat(io::stderr())?,
+    ]
+    .iter()
+    .any(|other| other.st_dev == stat.st_dev && other.st_ino == stat.st_ino))
+}
+
+#[cfg(target_os = "macos")]
+fn shares_stdio(file: &File, _stat: &fs::Stat, flags: OFlags) -> io::Result<bool> {
+    // XNU pipe_stat/soo_stat can leave (st_dev, st_ino) zeroed on pipes and
+    // sockets. Because Darwin /dev/fd duplicates the open file description,
+    // toggling O_NONBLOCK reveals whether this handle aliases stdio.
+    static PROBE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = PROBE.lock().unwrap_or_else(|e| e.into_inner());
+    let stdio_nonblock = || -> io::Result<[bool; 3]> {
+        Ok([
+            fs::fcntl_getfl(io::stdin())?.contains(OFlags::NONBLOCK),
+            fs::fcntl_getfl(io::stdout())?.contains(OFlags::NONBLOCK),
+            fs::fcntl_getfl(io::stderr())?.contains(OFlags::NONBLOCK),
+        ])
+    };
+    let before = stdio_nonblock()?;
+    let toggled = flags ^ OFlags::NONBLOCK;
+    fs::fcntl_setfl(file, toggled)?;
+    let shared = match stdio_nonblock() {
+        Ok(after) => before != after,
+        Err(err) => {
+            let _ = fs::fcntl_setfl(file, flags);
+            return Err(err);
+        }
+    };
+    if shared {
+        let _ = fs::fcntl_setfl(file, flags);
+    } else if flags.contains(OFlags::NONBLOCK) {
+        fs::fcntl_setfl(file, flags | OFlags::NONBLOCK)?;
+    }
+    Ok(shared)
+}
+
 impl BackupPipe {
     /// Duplicate an inherited, account-owned anonymous pipe. The launcher
     /// must close the original before running any child processes.
@@ -78,22 +121,16 @@ impl BackupPipe {
             return Err(ErrorKind::InvalidInput.into());
         }
         let file = duplicate(fd)?;
+        rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::CLOEXEC)?;
         let stat = fstat(&file)?;
         let flags = fs::fcntl_getfl(&file)?;
         if FileType::from_raw_mode(stat.st_mode) != FileType::Fifo
             || stat.st_uid != rustix::process::geteuid().as_raw()
             || flags & OFlags::ACCMODE != OFlags::RDONLY
-            || [
-                fstat(io::stdin())?,
-                fstat(io::stdout())?,
-                fstat(io::stderr())?,
-            ]
-            .iter()
-            .any(|other| other.st_dev == stat.st_dev && other.st_ino == stat.st_ino)
+            || shares_stdio(&file, &stat, flags)?
         {
             return Err(ErrorKind::InvalidInput.into());
         }
-        rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::CLOEXEC)?;
         fs::fcntl_setfl(&file, flags | OFlags::NONBLOCK)?;
         Ok(Self(file))
     }
