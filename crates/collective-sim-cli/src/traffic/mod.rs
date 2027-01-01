@@ -24,7 +24,7 @@ use collective_transport::{Bytes, OperationId, PeerId, TransportError};
 
 pub(crate) use report::{Batch, execute};
 
-const MAX_ATTEMPTS: usize = 65_536;
+pub(crate) const MAX_ATTEMPTS: usize = 65_536;
 
 /// Explicit work is scoped to a future poll, not to a machine or a time
 /// interval. One host can fetch the very same object for two purposes.

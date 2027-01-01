@@ -111,6 +111,10 @@ pub enum CliCommand {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
     },
+    HostingExperiment {
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
     RepairExperiment {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
@@ -299,6 +303,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli replica-experiment [--diagnostics] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli storage-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli traffic-experiment [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli hosting-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli repair-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli sensitivity-experiment [--case <name>] [--vary <factor>] [--seeds <list>] [--run-dir <dir>] [--output <json>]\n  \
      collective-sim-cli fairness-experiment [--seeds <list>] [--output <json>]\n  \
@@ -368,6 +373,7 @@ pub fn usage_text() -> &'static str {
        --diagnostics              Include bounded synthetic host/CID changes in replica-experiment JSON\n  \
        storage-experiment         Break down Stage 2 smoke durable byte-time by content and retention\n  \
        traffic-experiment         Attribute Stage 2 smoke traffic by initiating work and charged interface\n  \
+       hosting-experiment         Separate hosting costs in a bounded, matched Stage 2 scale sweep\n  \
        repair-experiment          Match whole-DAG repair decisions to durable copies and wire costs\n  \
        sensitivity-experiment     Vary one condition at a time on the same disks and requests\n  \
        --case <name>              no-churn, sleep, permanent-loss, simultaneous-repair (default: all)\n  \
@@ -508,6 +514,7 @@ where
         | "replica-experiment"
         | "storage-experiment"
         | "traffic-experiment"
+        | "hosting-experiment"
         | "repair-experiment"
         | "fairness-experiment"
         | "population-experiment"
@@ -521,7 +528,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'repair-experiment', 'sensitivity-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'hosting-experiment', 'repair-experiment', 'sensitivity-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -750,6 +757,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
         "bootstrap-experiment" => CliCommand::BootstrapExperiment { seeds, output },
         "storage-experiment" => CliCommand::StorageExperiment { seeds, output },
         "traffic-experiment" => CliCommand::TrafficExperiment { seeds, output },
+        "hosting-experiment" => CliCommand::HostingExperiment { seeds, output },
         "repair-experiment" => CliCommand::RepairExperiment { seeds, output },
         "fairness-experiment" => CliCommand::FairnessExperiment { seeds, output },
         "population-experiment" => CliCommand::PopulationExperiment { seeds, output },
