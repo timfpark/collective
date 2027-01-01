@@ -150,7 +150,9 @@ editions and filesystem mounts are not yet available in `collective`. The
 make, the alternatives we consider, and the trade-offs we accept along the way.
 
 You can [install and remove the experimental `collective` command](./crates/collective-cli/docs/external/README.md)
-without administrator access. On Linux and macOS,
+without administrator access. The separate
+[controlled prototype packages](./docs/prototype-packages.md) still need
+human signing and real platform checks. On Linux and macOS,
 [open a page in four steps](./crates/collective-cli/docs/external/README.md#four-step-quickstart)
 using one public link.
 `collective share <directory>` asks before sharing one frozen public snapshot
