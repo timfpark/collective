@@ -37,6 +37,7 @@ sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+rustix = { workspace = true, features = ["net"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

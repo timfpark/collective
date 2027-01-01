@@ -477,6 +477,26 @@ an outage. An independent client reads the confirmed `notices` share,
 but its listener returns empty `404` replies for reader-only objects.
 This test is separate from the recorded visitor tasks.
 
+### Two readers and two offers
+
+Run `cargo test --locked -p collective-cli --test walkthrough shares::`
+for the [installed two-offer checks](../../tests/walkthrough/shares.rs)
+in both ownership modes. Keep the one-share control above and the
+[installed visit](../../../../scenarios/walkthrough/README.md#run-the-installed-preview)
+unchanged. The [manual sequence and costs](../external/independent-shares.md)
+are for [#483](https://github.com/timfpark/collective/issues/483) and
+[#488](https://github.com/timfpark/collective/issues/488), not results
+for the [uncoached trial](https://github.com/timfpark/collective/issues/520).
+
+The visitor opens the exact printed links. The [peer fixture](../../tests/walkthrough/peer.rs)
+also requests known objects outside each grant. To check cancellation,
+the album index uses two large binary parts of different lengths. Stop
+reading both replies and require overload on a third valid request while
+the blog still responds. After withdrawal the owner must have closed the
+old sockets. Already queued bytes may arrive, but draining them must not
+complete either blocked reply. Test the old connection again after name
+reuse, not just the old port: a new grant can reuse a port.
+
 Inspect live sockets using `/proc` on Linux or `/usr/sbin/lsof` on macOS,
 with the confirmed share as a positive control. Check child process groups,
 private socket removal and lock release before deleting the executable.
