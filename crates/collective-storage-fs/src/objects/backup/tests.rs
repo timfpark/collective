@@ -573,3 +573,54 @@ fn cold_files_before_checkpoint_and_before_switch_are_blind_and_never_select_par
         assert_eq!(&*block_on(source.get_object(&cid)).unwrap(), &*raw);
     });
 }
+
+#[test]
+fn unreconciled_restored_store_can_be_retired_without_affecting_the_original() {
+    with_account(|parent, path| {
+        let root = path.parent().unwrap();
+        let keys = provider();
+        let original = parent.create_dir("original").unwrap();
+        let target = parent.create_dir("target").unwrap();
+        let source = populated(&original, &keys);
+        let original_id = source.checkpoint().unwrap().identity;
+        let snapshot = source.backup(location(parent), pipe(&KEY)).unwrap();
+        drop(source);
+
+        let restored = restore(
+            &target,
+            lock(&target).unwrap(),
+            &keys,
+            archive(parent).unwrap(),
+            LIMITS,
+        )
+        .unwrap();
+        let restored_id = restored.checkpoint().unwrap().identity;
+        assert_ne!(restored_id, original_id);
+        drop(restored);
+
+        let restored = FsLocalStore::new(ObjectStore::open(&target, &keys).unwrap());
+        let blocked = Err(ProtectionError::ReconciliationRequired.into());
+        assert!(restored.pending_restore().unwrap() == Some(snapshot));
+        assert_eq!(block_on(restored.flush()), blocked);
+        assert_eq!(restored.rotate(&keys).map(drop), blocked);
+
+        restored.retire(&keys).unwrap();
+        assert!(!root.join("target/store").exists());
+        assert!(target.is_empty().unwrap());
+        assert_eq!(
+            keys.unlock(restored_id).err(),
+            Some(ProtectionError::MissingKey.into())
+        );
+
+        let reopened = FsLocalStore::new(ObjectStore::open(&original, &keys).unwrap());
+        assert_eq!(reopened.checkpoint().unwrap().identity, original_id);
+        let (cid, bytes) = object(NOTE);
+        block_on(async {
+            assert_eq!(reopened.get_object(&cid).await.unwrap(), bytes);
+            assert_eq!(
+                &*reopened.get_metadata(&NS, PATH).await.unwrap().unwrap(),
+                NOTE
+            );
+        });
+    });
+}

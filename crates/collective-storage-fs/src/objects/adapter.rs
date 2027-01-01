@@ -200,7 +200,18 @@ impl FsLocalStore {
     pub(crate) fn retire(self, provider: &impl GenerationProvider) -> Result<()> {
         self.apply(|store| {
             provider.authorize_change()?;
-            self.flush_locked(store)?;
+            let needs_flush = store.access(|s| {
+                if s.flushed.pending_restore.is_none() {
+                    Ok(true)
+                } else if s.dirty() {
+                    Err(LocalStoreError::Busy)
+                } else {
+                    Ok(false)
+                }
+            })?;
+            if needs_flush {
+                self.flush_locked(store)?;
+            }
             retirement::begin(
                 store.0.take().ok_or(LocalStoreError::OutcomeUnknown)?,
                 provider,
