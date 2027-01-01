@@ -145,6 +145,15 @@ fn main() -> ExitCode {
         Ok(CliCommand::FilesystemCorpus { case, output }) => {
             finish_experiment(filesystem::corpus::execute(case, output.as_deref()))
         }
+        Ok(CliCommand::MembershipCorpus {
+            count,
+            max_generated,
+            output,
+        }) => finish_experiment(filesystem::corpus::membership::execute(
+            count,
+            max_generated,
+            output.as_deref(),
+        )),
         Ok(CliCommand::FilesystemBenchmark(args)) => finish_experiment(args.execute()),
         #[cfg(feature = "dpc-trial")]
         Ok(CliCommand::DpcExperiment(args)) => finish_experiment(args.execute()),

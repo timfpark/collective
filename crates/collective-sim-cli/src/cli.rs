@@ -16,7 +16,7 @@ use crate::evidence::Evidence;
 use crate::experiment::ExperimentArgs;
 use crate::filesystem::corpus::benchmark::Benchmark;
 use crate::filesystem::corpus::shards::Factor;
-use crate::filesystem::corpus::{Case, directories, gate};
+use crate::filesystem::corpus::{Case, directories, gate, membership};
 use crate::milestone::{MetricSelector, normalize_suite_name, validate_milestone_id};
 #[cfg(feature = "recipient-trial")]
 use crate::recipient::Mode as RecipientMode;
@@ -47,6 +47,11 @@ pub enum CliCommand {
     },
     FilesystemCorpus {
         case: Case,
+        output: Option<PathBuf>,
+    },
+    MembershipCorpus {
+        count: u32,
+        max_generated: u32,
         output: Option<PathBuf>,
     },
     FilesystemBenchmark(Benchmark),
@@ -256,6 +261,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli library-replay [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-corpus [--case <quick|personal-web-tiny|personal-web|edits|parts|million|history|fill|chunks|hybrid|sizes|trees|combined|catalogs|manifests>] [--output <json>]\n  \
+     collective-sim-cli filesystem-corpus --memberships <n> [--max-generated <n>] [--output <json>]\n  \
      collective-sim-cli filesystem-benchmark --case <sizes|trees|combined|quick|million|personal-web-tiny|personal-web> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--fsx-19 <dry-run|measure>] [--output <json>]\n  \
      collective-sim-cli compression-experiment [--case <personal-web-tiny|personal-web>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli dpc-experiment <smoke|full> --run-dir <dir> [--jobs <n>]\n  \
@@ -308,6 +314,8 @@ pub fn usage_text() -> &'static str {
        --output <json>            Optional output path for combined canonical JSON scorecard\n\n\
      Public archive inputs (outside the scorecard):\n  \
        filesystem-corpus          Generate logical editions and check public snapshot identity locally\n  \
+       --memberships <n>          Instead of --case, generate 0..=1000000 distinct snapshot bindings and access answers, not joins\n  \
+       --max-generated <n>        Stop after n bindings; a truncated fixture fails without a replay fingerprint\n  \
        filesystem-benchmark       Local CPU, peak RSS and temporary I/O only; 3..=9 repeats (default 5)\n  \
        --fsx-19 <dry-run|measure> Combined only, 5 repeats. Check resources or collect matched cold-read proxies.\n  \
                                   Use private local TMPDIR; macOS requires --features macos-cold-io.\n  \
@@ -489,6 +497,8 @@ where
 fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, CliError> {
     let mut seeds = None;
     let mut case = None;
+    let mut memberships = None;
+    let mut max_generated = None;
     let mut factor = None;
     let mut layouts: Option<&[Layout]> = None;
     let mut output = None;
@@ -505,6 +515,23 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             .map_or((token.as_str(), None), |(f, v)| (f, Some(v)));
         match flag {
             "-h" | "--help" => return Ok(CliCommand::Help),
+            "--memberships" | "--max-generated" if command == "filesystem-corpus" => {
+                let value = if flag == "--memberships" {
+                    &mut memberships
+                } else {
+                    &mut max_generated
+                };
+                if value.is_some() {
+                    return Err(CliError::new(format!("duplicate {flag}")));
+                }
+                let raw = take_flag_value(items, &mut idx, inline, flag)?;
+                *value = Some(
+                    raw.parse::<u32>()
+                        .ok()
+                        .filter(|&n| n <= membership::MAX_MEMBERSHIPS)
+                        .ok_or_else(|| CliError::new(format!("expected {flag} 0..=1000000")))?,
+                );
+            }
             "--vary" if command == "filesystem-shard-experiment" => {
                 if factor.is_some() {
                     return Err(CliError::new("duplicate --vary"));
@@ -641,6 +668,21 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
         idx += 1;
     }
     if command == "filesystem-corpus" {
+        if let Some(count) = memberships {
+            if case.is_some() {
+                return Err(CliError::new(
+                    "--memberships cannot be combined with --case",
+                ));
+            }
+            return Ok(CliCommand::MembershipCorpus {
+                count,
+                max_generated: max_generated.unwrap_or(membership::MAX_MEMBERSHIPS),
+                output,
+            });
+        }
+        if max_generated.is_some() {
+            return Err(CliError::new("--max-generated requires --memberships"));
+        }
         return Ok(CliCommand::FilesystemCorpus {
             case: case.unwrap_or(Case::Quick),
             output,

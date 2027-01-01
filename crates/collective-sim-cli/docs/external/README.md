@@ -95,7 +95,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`filesystem-read`](./filesystem-read.md) measures listing a directory,
   opening a file and reading it again from cache.
 - [`filesystem-corpus`](./filesystem-corpus.md) generates public archives,
-  edit histories and expected answers. Use [the history case](./filesystem-corpus.md#testing-history-independence)
+  edit histories and expected answers. Use [`--memberships`](./filesystem-corpus.md#many-snapshots-few-active-reads)
+  for many independent snapshots, not many names in one directory.
+  Use [the history case](./filesystem-corpus.md#testing-history-independence)
   to check public snapshot identity, [fill](./filesystem-corpus.md#measuring-file-edits)
   to compare editing and publication costs, [chunks](./filesystem-corpus.md#comparing-content-defined-cuts)
   to see when an insertion stops changing downstream file parts or
