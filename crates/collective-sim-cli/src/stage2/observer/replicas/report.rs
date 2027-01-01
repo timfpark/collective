@@ -88,6 +88,31 @@ impl Report {
         (actual.deficit, actual.surplus)
     }
 
+    /// Count a time interval once even when multiple objects, editions
+    /// or overlapping departure waves are short at the same time.
+    pub(crate) fn risk_times(&self, start: u64, end: u64) -> BTreeMap<&'static str, u64> {
+        let mut times = BTreeMap::new();
+        for (sample, dt) in self.intervals(start, end) {
+            let below_two = |bins: &Histogram| bins.range(..2).next().is_some();
+            for (name, at_risk) in [
+                ("below_two_ns", below_two(&sample.actual)),
+                ("below_two_reachable_ns", below_two(&sample.reachable)),
+                ("below_two_domains_ns", below_two(&sample.domains)),
+                (
+                    "lost_ns",
+                    sample.durable.roots_in_union < sample.required_roots,
+                ),
+                (
+                    "unavailable_ns",
+                    sample.accessible.roots_in_union < sample.required_roots,
+                ),
+            ] {
+                *times.entry(name).or_default() += if at_risk { dt } else { 0 };
+            }
+        }
+        times
+    }
+
     pub(crate) fn window(&self, start: u64, end: u64, k: usize) -> Json {
         let mut actual = Exposure::default();
         let mut reachable = Exposure::default();

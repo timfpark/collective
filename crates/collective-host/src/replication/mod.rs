@@ -64,13 +64,18 @@ pub use self::types::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplicationEvent {
     Probing,
-    Probed { present: usize, complete: usize },
+    Probed {
+        present: usize,
+        complete: usize,
+    },
     Pull(FetchStoreIntent),
     Unavailable,
     Verified,
     Staged,
     AlreadyDurable,
     BudgetExhausted,
+    #[cfg(feature = "replication-trial")]
+    Superseded,
 }
 
 /// Synchronous, output-only diagnostics: tracked root, object and local event.
@@ -92,4 +97,26 @@ pub trait DiagnosticDeferral: Send + Sync {
         complete: usize,
         target: usize,
     ) -> bool;
+}
+
+/// Boundaries of an optional automatic pull, before any local write.
+#[cfg(feature = "replication-trial")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepairCheck {
+    Dispatch,
+    RootVerified,
+}
+
+/// Simulation only. A trial can decline one contested pull on an empty
+/// disk, never supply a copy, retire data or change the ordinary probes.
+/// A dropped pass need not reach `settled`: hints must expire on their own.
+#[cfg(feature = "replication-trial")]
+pub trait RepairTrial: Send + Sync {
+    fn suppress<'a>(
+        &'a self,
+        root: &'a Cid,
+        check: RepairCheck,
+    ) -> collective_runtime::BoxFuture<'a, bool>;
+
+    fn settled(&self, report: &RootReconciliationReport);
 }

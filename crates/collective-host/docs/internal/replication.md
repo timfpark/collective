@@ -23,6 +23,12 @@ In the [replication module](../../src/replication/mod.rs):
   reference installs it before startup. Report real root replies, including
   negatives. A deferral after the probe loop must not change holder counts,
   report a healthy root or skip voluntary, partial or unflushed work.
+- `RepairTrial` excludes that diagnostic. Only an empty automatic
+  destination one copy short with at least two complete replies can
+  wait. Check before dispatch and after verifying the root, before
+  staging anything. Race both checks against host and root cancellation.
+  `Superseded` ends a verified pull without storing it. `settled` sees
+  the local pass result, not a promise that every pass will finish.
 - [Persist detached subtree roots](../../src/replication/partial_holdings.rs) in
   [`replication.partial_holdings`](../../src/retire/retention.rs) when an
   ancestor is not stored. The [host-wide mark phase](../../src/retire/mark.rs)

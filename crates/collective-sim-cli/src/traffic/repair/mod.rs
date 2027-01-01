@@ -3,6 +3,7 @@
 //! Join to the replica history in `score` after the simulator has stopped.
 
 pub(crate) mod absence;
+pub(crate) mod coordination;
 mod report;
 mod score;
 pub(crate) mod sensitivity;
@@ -10,6 +11,7 @@ pub(crate) mod sensitivity;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use collective_host::{
     FetchStoreIntent as Intent, ReplicationEvent as Signal, ReplicationObserver,
@@ -20,16 +22,42 @@ use collective_sim::{HostId, SimClock};
 use collective_transport::PeerId;
 
 use super::{Ledger, MAX_ATTEMPTS, OP_GET_OBJECT, OP_HAS_OBJECT, Outcome, Probe};
-use crate::config::{LinkProfileConfig, ScenarioManifest};
+use crate::compare::ParsedScorecardReport;
+use crate::config::{LinkProfileConfig, LoadedLinkProfile, ScenarioManifest};
 use crate::runner::{
     Experiment, Isolation, RepairCapture, RunError, run_single_seed, run_single_seed_inner,
 };
 use crate::scorecard::SeedRunResult;
 use crate::stage2::{WireByteSplit, is_control_plane_op, replicas, replicas::Moment, storage};
+use crate::suite::{SuiteInputs, SuiteTier};
 
 pub(crate) use report::execute;
 
 const SCENARIO: &str = "stage2-edits-and-departures";
+
+fn development_inputs(seeds: &[u64]) -> Result<SuiteInputs, sensitivity::Error> {
+    let mut inputs = crate::experiment::locked_dag_inputs(
+        SuiteTier::Smoke,
+        &[SCENARIO.to_owned()],
+        Some(seeds),
+        1,
+    )?;
+    let dual = LoadedLinkProfile::from_path(Path::new("scenarios/profiles/dual.json"))?;
+    let full =
+        ParsedScorecardReport::from_path(Path::new("scorecard/baselines/full.json"), "locked")?;
+    if dual.config.name != "dual"
+        || full
+            .provenance
+            .link_profiles_sha256
+            .as_ref()
+            .and_then(|p| p.get("dual"))
+            != Some(&dual.sha256)
+    {
+        return Err("mixed profile differs from locked Full input".into());
+    }
+    inputs.profiles.push(dual);
+    Ok(inputs)
+}
 
 struct Replay {
     result: SeedRunResult,
@@ -57,6 +85,17 @@ fn replay_under(
     isolation: Option<Isolation>,
     diagnostic: Option<&absence::Diagnostic>,
 ) -> Result<Replay, RunError> {
+    replay_trial(manifest, profile, seed, isolation, diagnostic, None)
+}
+
+fn replay_trial(
+    manifest: &ScenarioManifest,
+    profile: &LinkProfileConfig,
+    seed: u64,
+    isolation: Option<Isolation>,
+    diagnostic: Option<&absence::Diagnostic>,
+    race: Option<&coordination::Race>,
+) -> Result<Replay, RunError> {
     let probe = Probe::for_repairs();
     let mut replicas = replicas::Report::default();
     let mut storage = storage::Report::default();
@@ -73,12 +112,14 @@ fn replay_under(
             }),
             isolation,
             diagnostic,
+            race,
         }),
         #[cfg(test)]
         false,
     )?;
     let fresh = diagnostic.map(absence::Diagnostic::fresh);
-    let unmetered = if isolation.is_none() && diagnostic.is_none() {
+    let rerun = race.map(coordination::Race::fresh);
+    let unmetered = if isolation.is_none() && diagnostic.is_none() && race.is_none() {
         run_single_seed(manifest, profile, seed)?
     } else {
         run_single_seed_inner(
@@ -90,6 +131,7 @@ fn replay_under(
                 capture: None,
                 isolation,
                 diagnostic: fresh.as_ref(),
+                race: rerun.as_ref(),
             }),
             #[cfg(test)]
             false,
@@ -99,6 +141,8 @@ fn replay_under(
         || result != unmetered
         || diagnostic.map(absence::Diagnostic::audit).transpose()?
             != fresh.as_ref().map(absence::Diagnostic::audit).transpose()?
+        || race.map(coordination::Race::audit).transpose()?
+            != rerun.as_ref().map(coordination::Race::audit).transpose()?
     {
         return Err(RunError::new(format!(
             "{}/{}/{seed}: unsafe run or repair observation changed replay",

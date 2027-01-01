@@ -73,6 +73,8 @@ pub(crate) struct ReplicationEngine {
     pub(crate) observer: Option<Box<ReplicationObserver>>,
     #[cfg(feature = "replication-trial")]
     pub(crate) deferral: Option<Box<dyn super::DiagnosticDeferral>>,
+    #[cfg(feature = "replication-trial")]
+    pub(crate) repair_trial: Option<Box<dyn super::RepairTrial>>,
     config: ReplicationConfig,
     pub(super) request_timeout: DurationNs,
     pub(super) max_retries_per_peer: u32,
@@ -123,6 +125,8 @@ impl ReplicationEngine {
             observer: None,
             #[cfg(feature = "replication-trial")]
             deferral: None,
+            #[cfg(feature = "replication-trial")]
+            repair_trial: None,
             config,
             request_timeout,
             max_retries_per_peer,
@@ -401,6 +405,10 @@ impl ReplicationEngine {
             else {
                 continue;
             };
+            #[cfg(feature = "replication-trial")]
+            if let Some(trial) = &self.repair_trial {
+                trial.settled(&root_report);
+            }
             report.total_objects_pulled = report
                 .total_objects_pulled
                 .saturating_add(root_report.objects_pulled);
@@ -615,6 +623,36 @@ impl ReplicationEngine {
             });
         #[cfg(not(feature = "replication-trial"))]
         let deferred = false;
+        #[cfg(feature = "replication-trial")]
+        let trial = self.repair_trial.as_ref().filter(|_| {
+            !volunteered
+                && !has_volatile_objects
+                && initial_usage.durable_object_bytes == 0
+                && root_probe.complete_copy_count >= 2
+                && root_probe.complete_copy_count + 1 == self.config.k_target
+                && root_probe.present_count == root_probe.complete_copy_count
+        });
+        #[cfg(feature = "replication-trial")]
+        let suppress = async |gate: &dyn super::RepairTrial, check| {
+            select_biased(
+                pin!(cancel.cancelled()),
+                select_biased(
+                    pin!(root_cancel.cancelled()),
+                    gate.suppress(root_cid, check),
+                ),
+            )
+            .await
+        };
+        #[cfg(feature = "replication-trial")]
+        let deferred = if let Some(gate) = trial {
+            match suppress(gate.as_ref(), super::RepairCheck::Dispatch).await {
+                Either::First(()) => return Err(ReplicationError::Cancelled),
+                Either::Second(Either::First(())) => return Ok(None),
+                Either::Second(Either::Second(skip)) => skip,
+            }
+        } else {
+            deferred
+        };
         if !volunteered && (at_target || deferred) {
             return Ok(Some(RootReconciliationReport {
                 root_cid: root_cid.clone(),
@@ -1041,6 +1079,21 @@ impl ReplicationEngine {
                     envelope,
                 } => {
                     self.observe(root_cid, &cid, ReplicationEvent::Verified);
+                    #[cfg(feature = "replication-trial")]
+                    if is_root
+                        && store_intent == FetchStoreIntent::StoreUnderReplicated
+                        && let Some(gate) = trial
+                    {
+                        match suppress(gate.as_ref(), super::RepairCheck::RootVerified).await {
+                            Either::First(()) => return Err(ReplicationError::Cancelled),
+                            Either::Second(Either::First(())) => return Ok(None),
+                            Either::Second(Either::Second(true)) => {
+                                self.observe(root_cid, &cid, ReplicationEvent::Superseded);
+                                continue;
+                            }
+                            Either::Second(Either::Second(false)) => {}
+                        }
+                    }
                     if root_cancel.is_cancelled()
                         || !self.control_state.is_tracked_at_gen(root_cid, track_gen)
                     {

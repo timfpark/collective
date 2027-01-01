@@ -35,7 +35,25 @@ impl Host {
         let Some(engine) = std::sync::Arc::get_mut(&mut self.replication_engine) else {
             return false;
         };
+        if engine.repair_trial.is_some() {
+            return false;
+        }
         engine.deferral = Some(deferral);
+        true
+    }
+
+    /// Install a bounded repair trial before startup, never alongside the
+    /// diagnostic that knows why peers are absent.
+    #[cfg(feature = "replication-trial")]
+    #[must_use]
+    pub fn set_repair_trial(&mut self, trial: Box<dyn crate::replication::RepairTrial>) -> bool {
+        let Some(engine) = std::sync::Arc::get_mut(&mut self.replication_engine) else {
+            return false;
+        };
+        if engine.deferral.is_some() {
+            return false;
+        }
+        engine.repair_trial = Some(trial);
         true
     }
 

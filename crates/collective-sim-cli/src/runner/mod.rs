@@ -41,14 +41,13 @@ use crate::stage2::{
     storage,
 };
 use crate::suite::run_parallel_tasks;
-use crate::traffic::{Origin, Probe, repair::absence::Diagnostic};
+use crate::traffic::{Origin, Probe, repair::absence::Diagnostic, repair::coordination::Race};
 
 use self::lifecycle::{
     EditScheduleContext, schedule_departures, schedule_edition_retirements, schedule_edits,
     schedule_sleep_outages,
 };
 pub(crate) use self::lifecycle::{Isolation, calendar};
-#[cfg(feature = "dpc-trial")]
 pub(crate) use self::wire::during;
 pub(crate) use self::wire::{AttemptScopedTransport, WithWireCounter};
 pub(crate) use self::workload::seeded_requests;
@@ -201,6 +200,7 @@ pub(crate) enum Experiment<'a> {
         capture: Option<RepairCapture<'a>>,
         isolation: Option<Isolation>,
         diagnostic: Option<&'a Diagnostic>,
+        race: Option<&'a Race>,
     },
     Fairness(&'a mut Option<fairness::Report>),
 }
@@ -213,13 +213,14 @@ pub(super) fn run_single_seed_inner(
     experiment: Option<Experiment<'_>>,
     #[cfg(test)] force_noop_edit: bool,
 ) -> Result<SeedRunResult, RunError> {
-    let (isolation, diagnostic) = match &experiment {
+    let (isolation, diagnostic, race) = match &experiment {
         Some(Experiment::Repairs {
             isolation,
             diagnostic,
+            race,
             ..
-        }) => (*isolation, *diagnostic),
-        _ => (None, None),
+        }) => (*isolation, *diagnostic, *race),
+        _ => (None, None, None),
     };
     let (trial, replica_report, storage_report, traffic, fairness_report) = match experiment {
         Some(Experiment::Shards(trial)) => (Some(trial), None, None, None, None),
@@ -465,6 +466,9 @@ pub(super) fn run_single_seed_inner(
         }
         let (host, handler) = if let Some(trial) = trial {
             trial.wire_host(host, ctx.store(), scoped_transport)
+        } else if let Some(race) = race {
+            let handler = race.wire_host(&mut host, ctx, scoped_transport)?;
+            (host, handler)
         } else {
             let handler = host.peer_handler();
             (host, handler)
@@ -553,6 +557,9 @@ pub(super) fn run_single_seed_inner(
 
     let root_cids_to_pin = initial_edition.all_root_cids();
     let advertised_initial_root = initial_edition.advertised_root_cid().clone();
+    if let Some(race) = race {
+        race.install(&mut sim, &advertised_initial_root);
+    }
 
     seed_initial_hosts(
         manifest,

@@ -78,3 +78,7 @@ For the small fault and timing fixtures, run:
 cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
   --test sim_cli_e2e repair
 ```
+
+**Follow-up:** [HE-18](./coordination-experiment.md#why-test-this-race)
+extends the one-slot race to two office computers. It charges rechecks
+and measures what happens when the first repair never finishes.

@@ -39,6 +39,7 @@ mod absence;
 mod bootstrap;
 mod calendar;
 mod committed_scenarios;
+mod coordination;
 mod filesystem_adaptive;
 mod filesystem_corpus;
 mod filesystem_read;
