@@ -16,6 +16,7 @@ use super::{
 const READS: u32 = 16;
 pub(super) const ALIAS_PAGE: usize = 128;
 
+#[derive(Clone)]
 pub struct Phase {
     pub name: &'static str,
     pub initial: &'static str,
@@ -38,6 +39,7 @@ impl Phase {
 /// The target is the caller input. The binding identifies the exact snapshot
 /// for the driver, even after leave, cancellation or reuse of a spelling.
 /// Requests are ordered, all to that binding's source; empty means no contact.
+#[derive(Clone)]
 pub struct Step {
     pub action: &'static str,
     pub target: String,
@@ -47,7 +49,7 @@ pub struct Step {
     pub requests: Vec<Cid>,
 }
 
-fn step(action: &'static str, target: &str, outcome: &'static str) -> Step {
+pub(super) fn step(action: &'static str, target: &str, outcome: &'static str) -> Step {
     Step {
         action,
         target: target.into(),
@@ -59,13 +61,13 @@ fn step(action: &'static str, target: &str, outcome: &'static str) -> Step {
 }
 
 impl Step {
-    fn at(mut self, member: &Member, requests: &[Cid]) -> Self {
+    pub(super) fn at(mut self, member: &Member, requests: &[Cid]) -> Self {
         self.binding = Some(member.clone());
         self.requests = requests.to_vec();
         self
     }
 
-    fn printing(mut self, text: &str) -> Self {
+    pub(super) fn printing(mut self, text: &str) -> Self {
         self.output = Json::string(text);
         self
     }
@@ -98,17 +100,17 @@ impl Step {
     }
 }
 
-fn join(member: &Member) -> Step {
+pub(super) fn join(member: &Member) -> Step {
     step("join", member.suggestion(), "joined").at(member, std::slice::from_ref(&member.root))
 }
 
-fn page(member: &Member, requests: &[Cid]) -> Step {
+pub(super) fn page(member: &Member, requests: &[Cid]) -> Step {
     step("open", &format!("{}/{PAGE}", member.alias), "verified")
         .at(member, requests)
         .printing(&member.text)
 }
 
-fn listing(names: impl Iterator<Item = String>) -> Json {
+pub(super) fn listing(names: impl Iterator<Item = String>) -> Json {
     let mut hash = Sha256::new();
     let mut count = 0;
     for alias in names {

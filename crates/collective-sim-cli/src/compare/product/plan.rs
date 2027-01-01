@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Error, Json, access, digest, object, preview, synthetic};
+use super::{Error, Json, access, digest, membership, object, preview, synthetic};
 use crate::cli::CliError;
 use crate::compare::json_helpers::is_sha256_hex;
 use crate::compare::{ALL_DIMENSIONS, MetricDirection, MetricUnit, RawMetricKind};
@@ -48,6 +48,7 @@ pub(super) enum Case {
     SyntheticV2,
     PublicPreviewV1,
     AccessRevocationV1,
+    MembershipV1,
 }
 
 impl Case {
@@ -57,6 +58,7 @@ impl Case {
             "synthetic-v2" => Ok(Self::SyntheticV2),
             preview::ID => Ok(Self::PublicPreviewV1),
             access::ID => Ok(Self::AccessRevocationV1),
+            membership::ID => Ok(Self::MembershipV1),
             _ => Err(CliError::new("unregistered product evidence case")),
         }
     }
@@ -67,6 +69,7 @@ impl Case {
             Self::SyntheticV2 => synthetic::plan(suite, "synthetic-v2", 40),
             Self::PublicPreviewV1 => preview::plan(suite)?,
             Self::AccessRevocationV1 => access::plan(suite)?,
+            Self::MembershipV1 => membership::plan(suite)?,
         };
         plan.validate()?;
         Ok(plan)

@@ -49,6 +49,8 @@ Select one count from 0 through 1,000,000. Compare 0, 1, 2, 8 (control),
 100,000 and 1,000,000 as stress probes only. This generates **metadata,
 not verified joins**. It uses no account, sockets, timers or disk store.
 The preview still stops at eight. No result here qualifies a larger limit.
+Use [`membership-experiment`](./membership-experiment.md) to verify roots
+and exercise the scheduled reads over simulated links.
 
 `setup` separates `requested`, `synthetic_metadata` and `verified_joins`
 (always zero here). To exercise a resource stop, add `--max-generated 2`.

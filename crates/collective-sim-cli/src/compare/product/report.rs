@@ -3,7 +3,7 @@
 //! result, qualification, safety verdict or total.
 
 use super::plan::{Metric, Plan, Schedule};
-use super::{Error, Json, access, digest, object, preview};
+use super::{Error, Json, access, digest, membership, object, preview};
 use crate::compare::json_helpers::{
     reject_unknown_keys, require_array, require_bool, require_field, require_object,
     require_sha256_hex, require_str, require_u64,
@@ -291,6 +291,7 @@ fn observation_input(plan: &Plan) -> &'static str {
     match plan.id {
         preview::ID => "walkthrough",
         access::ID => "access",
+        membership::ID => "membership",
         _ => "sample",
     }
 }
@@ -322,11 +323,12 @@ impl<'a> Row<'a> {
         for (&id, sample) in ids.iter().zip(samples) {
             // Recount case-specific observations on both collection and validation.
             let (sample, evidence) = match plan.id {
-                preview::ID | access::ID if build.control => {
+                preview::ID | access::ID | membership::ID if build.control => {
                     return Err("this case has no synthetic control".into());
                 }
                 preview::ID => (preview::measure(metric, &sample)?, Some(sample)),
                 access::ID => (access::measure(metric, &sample)?, Some(sample)),
+                membership::ID => (membership::measure(metric, &sample)?, Some(sample)),
                 _ => (sample, None),
             };
             let (state, pair) = inspect(metric, &sample, &mut totals)

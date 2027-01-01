@@ -97,6 +97,9 @@ keeps the eight-reader preview as the control. Create one in-memory
   Pull `aliases` through the `None` end marker. Discard an incomplete
   listing on `Changed`. `leave` drains one join before freeing its name.
   Dropping the owner forgets everything.
+- Use `evict` for a cold checkpoint. It removes every claim on a resident
+  object, not its joins. It returns `false` on a miss and `Busy` for a
+  page in use.
 
 Run `cargo test --locked -p collective-fs --features membership-trial --test membership`.
 The [parity check](../../../collective-parity/docs/external/README.md#verified-filesystem-reads)

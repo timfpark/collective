@@ -54,6 +54,7 @@ pub enum CliCommand {
         max_generated: u32,
         output: Option<PathBuf>,
     },
+    MembershipExperiment(membership::trial::Args),
     FilesystemBenchmark(Benchmark),
     #[cfg(feature = "dpc-trial")]
     DpcExperiment(crate::filesystem::corpus::dpc::Args),
@@ -266,6 +267,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-corpus [--case <quick|personal-web-tiny|personal-web|edits|parts|million|history|fill|chunks|hybrid|sizes|trees|combined|catalogs|manifests>] [--output <json>]\n  \
      collective-sim-cli filesystem-corpus --memberships <n> [--max-generated <n>] [--output <json>]\n  \
+     collective-sim-cli membership-experiment <smoke|full|stress> --output <json>\n  \
      collective-sim-cli filesystem-benchmark --case <sizes|trees|combined|quick|million|personal-web-tiny|personal-web> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--fsx-19 <dry-run|measure>] [--output <json>]\n  \
      collective-sim-cli compression-experiment [--case <personal-web-tiny|personal-web>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli dpc-experiment <smoke|full> --run-dir <dir> [--jobs <n>]\n  \
@@ -339,6 +341,7 @@ pub fn usage_text() -> &'static str {
      Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
        library-replay             Verify public and keyed library citations\n  \
        filesystem-read            List, open and reread a verified file\n  \
+       membership-experiment      Replay eight slots vs the temporary catalog; fixed seeds, no Holdout. Stress is bounded and unscored.\n  \
        filesystem-experiment      Measure cold, after-listing and retained reads; --case parallel compares one vs four concurrent index page requests; --case batch adds bounded multi-get\n  \
        filesystem-shard-experiment Compare one public layout choice on fixed full-copy shard placement\n  \
        directory-experiment       Compare directory proofs, listings and edits\n  \
@@ -386,7 +389,7 @@ pub fn usage_text() -> &'static str {
        --json-out <path>          Optional output path for canonical JSON comparison record\n  \
        --allow-rebaseline-audit   Permit provenance drift for explicit re-baseline audits\n\n\
      Product evidence (opt-in, separate from compare):\n  \
-       --case <id>                synthetic-v1, synthetic-v2, public-preview-v1 or access-revocation-v1\n  \
+       --case <id>                synthetic-v1, synthetic-v2, public-preview-v1, access-revocation-v1 or membership-v1\n  \
        --control                  Produce the synthetic control instead of the change\n  \
        --baseline-case <id>       Validate the reference against a previous registered plan\n\n\
      Record options:\n  \
@@ -436,6 +439,7 @@ where
         "holdout" => parse_holdout_args(&items[1..]),
         "calendar-experiment" => calendar::Args::parse(&items[1..]),
         "filesystem-benchmark" => Benchmark::parse(&items[1..]),
+        "membership-experiment" => membership::trial::Args::parse(&items[1..]),
         #[cfg(feature = "compression-trial")]
         "compression-experiment" => parse_fixture_args("compression-experiment", &items[1..]),
         #[cfg(not(feature = "compression-trial"))]
@@ -495,7 +499,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }

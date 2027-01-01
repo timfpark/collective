@@ -44,6 +44,8 @@ content-defined file cuts and tests whether [incremental edits](./docs/external/
 publish the same snapshot as a clean import.
 Its [membership fixtures](./docs/external/filesystem-corpus.md#many-snapshots-few-active-reads)
 vary the number of distinct snapshots independently of active reads.
+The [membership experiment](./docs/external/membership-experiment.md)
+replays them against the temporary catalog and an eight-slot control.
 The [archive experiment](./docs/external/filesystem-experiment.md) measures
 those reads before and after browsing and with the data retained. Its
 [personal web cases](./docs/external/filesystem-experiment.md#personal-web)
