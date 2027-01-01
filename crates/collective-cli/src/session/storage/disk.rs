@@ -5,14 +5,27 @@ use std::io;
 use std::path::Path;
 
 use collective_storage::{LocalStore, StoreKeyProvider};
-use collective_storage_fs::{FsLocalStore, Limits, PrivateLocation};
+#[cfg(target_os = "linux")]
+use collective_storage_fs::LinuxSecretService as Provider;
+#[cfg(target_os = "macos")]
+use collective_storage_fs::MacKeychain as Provider;
+use collective_storage_fs::{FsLocalStore, Limits, PendingRotation, PrivateLocation, Rotation};
 
 #[cfg(target_os = "linux")]
 use super::enrollment::{Saved, Settings};
-use super::owner::{AccountStoreBackend, Handle, Work};
-use super::{Action, Approval, Failure, Job, Target, publisher};
+use super::owner::{AccountStoreBackend, Handle, Opened, Work};
+use super::{Action, Approval, Change, Failure, Job, Outcome, Report, Selected, Target, publisher};
 
 pub(super) struct Disk;
+
+impl From<PendingRotation> for Selected {
+    fn from(value: PendingRotation) -> Self {
+        match value {
+            PendingRotation::OriginalSelected => Self::Original,
+            PendingRotation::ReplacementSelected => Self::Replacement,
+        }
+    }
+}
 
 struct Open {
     store: FsLocalStore,
@@ -42,11 +55,14 @@ fn provider(
     use collective_storage::ProtectionError;
     use collective_storage_fs::{LinuxSecretService, VaultChange};
 
-    let setup = matches!(action, Action::Prepare(_) | Action::Publisher(_));
     let service = if action.interactive(super::terminal()) {
         let confirm = work.confirmation();
         LinuxSecretService::interactive(enrollment.provider(), move |change| {
-            if setup && change == VaultChange::Created && confirm() {
+            let question = match change {
+                VaultChange::Created => super::VaultQuestion::Created,
+                VaultChange::Deleted => super::VaultQuestion::Deleted,
+            };
+            if confirm(question) {
                 Ok(())
             } else {
                 Err(ProtectionError::Cancelled.into())
@@ -63,17 +79,18 @@ impl AccountStoreBackend for Disk {
         PrivateLocation::inspect(path)
     }
 
-    fn open(&self, job: &Job, work: &Work) -> Result<Option<Box<dyn Handle>>, Failure> {
+    fn open(&self, job: &Job, work: &Work) -> Result<Opened, Failure> {
         let location = self
             .inspect(&job.target.account)
             .map_err(|_| Failure::Location)?;
-        let opened = match &job.action {
-            Action::Prepare(approval) => Some(Open::create(location, job, approval, work)?),
-            Action::Verify { .. } | Action::Publisher(_) => {
-                Open::verify_existing(location, job, work)?
+        match &job.action {
+            Action::Prepare(approval) => Ok(Opened::Ready(Box::new(Open::create(
+                location, job, approval, work,
+            )?))),
+            Action::Verify { .. } | Action::Change(..) | Action::Publisher(_) => {
+                Open::verify_existing(location, job, work)
             }
-        };
-        Ok(opened.map(|handle| Box::new(handle) as Box<dyn Handle>))
+        }
     }
 }
 
@@ -118,22 +135,31 @@ impl Open {
 
     fn verify_existing(
         location: PrivateLocation,
-        _job: &Job,
+        job: &Job,
         work: &Work,
-    ) -> Result<Option<Self>, Failure> {
+    ) -> Result<Opened, Failure> {
         let dir = location.existing().map_err(|_| Failure::Location)?;
         let owner = dir.as_ref().map(FsLocalStore::lock).transpose()?;
+        let retiring = owner
+            .as_ref()
+            .map(|locked| locked.retirement_pending())
+            .transpose()?
+            .unwrap_or(false);
+        if retiring && !matches!(job.action, Action::Change(Change::Retire, _)) {
+            return Err(Failure::Retiring);
+        }
         let present = match &owner {
-            Some(locked) => locked.has_store()?,
+            Some(locked) => retiring || locked.has_store()?,
             None => false,
         };
+        job.check_review(&Disk)?;
         work.check()?;
         #[cfg(target_os = "macos")]
         let provider = provider()?;
         #[cfg(target_os = "linux")]
-        let (provider, settings) = match Settings::inspect(&Disk, &_job.target.enrollment)?.saved {
-            Some(saved) => (provider(&saved.values, &_job.action, work)?, saved),
-            None if !present => return Ok(None),
+        let (provider, settings) = match Settings::inspect(&Disk, &job.target.enrollment)?.saved {
+            Some(saved) => (provider(&saved.values, &job.action, work)?, saved),
+            None if !present => return Ok(Opened::Absent),
             None => return Err(Failure::Enrollment),
         };
         work.check()?;
@@ -146,17 +172,32 @@ impl Open {
                 None if location.existing().map_err(|_| Failure::Changed)?.is_none() => {}
                 _ => return Err(Failure::Changed),
             }
-            return Ok(None);
+            return Ok(Opened::Absent);
         }
-        let store = owner
+        let owner = owner
             .ok_or(Failure::Missing)?
-            .cancel_on(work.cancel.clone())
-            .open(&provider)?;
-        Ok(Some(Self {
-            store,
+            .cancel_on(work.cancel.clone());
+        if retiring {
+            job.check_review(&Disk)?;
+            owner.finish_retirement_confirmed(&provider)?;
+            return Ok(Opened::RetirementFinished);
+        }
+        Ok(Opened::Ready(Box::new(Self {
+            store: owner.open(&provider)?,
             #[cfg(target_os = "linux")]
             settings,
-        }))
+        })))
+    }
+
+    // The handle can outlive the calling terminal. A provider used for a
+    // change must relay to this operation, never a previous caller's TTY.
+    fn change_provider(&self, _job: &Job, work: &Work) -> Result<Provider, Failure> {
+        #[cfg(target_os = "linux")]
+        let service = provider(&self.settings.values, &_job.action, work)?;
+        #[cfg(target_os = "macos")]
+        let service = provider()?;
+        work.check()?;
+        Ok(service)
     }
 
     fn check_enrollment(&self, _target: &Target) -> Result<(), Failure> {
@@ -179,10 +220,7 @@ impl Handle for Open {
         request: &publisher::Request,
         work: &Work,
     ) -> Result<publisher::Status, Failure> {
-        #[cfg(target_os = "macos")]
-        let provider = provider()?;
-        #[cfg(target_os = "linux")]
-        let provider = provider(&self.settings.values, &job.action, work)?;
+        let provider = self.change_provider(job, work)?;
         let owner = publisher::Owner {
             target: &job.target,
             account_id: &|| {
@@ -200,13 +238,29 @@ impl Handle for Open {
             .status())
     }
 
-    fn verify(&self, target: &Target) -> Result<(), Failure> {
+    fn verify(&self, target: &Target) -> Outcome {
         self.check_enrollment(target)?;
         // A cached checkpoint ID alone says nothing about current access
         // or the continued presence of every authenticated row.
         tokio::runtime::Handle::current()
             .block_on(self.store.verified_generation())?
             .ok_or(Failure::Corrupt)?;
-        Ok(())
+        Ok(match self.store.pending_rotation()? {
+            Some(selected) => Report::Pending(selected.into()),
+            None => Report::Verified,
+        })
+    }
+
+    fn rotate(&self, job: &Job, work: &Work) -> Outcome {
+        let provider = self.change_provider(job, work)?;
+        Ok(match self.store.rotate_confirmed(&provider)? {
+            Rotation::Rotated => Report::Rotated,
+            Rotation::Cleaned(selected) => Report::Cleaned(selected.into()),
+        })
+    }
+
+    fn retire(self: Box<Self>, job: &Job, work: &Work) -> Result<(), Failure> {
+        let provider = self.change_provider(job, work)?;
+        Ok(self.store.retire_confirmed(&provider)?)
     }
 }

@@ -21,6 +21,19 @@
   and inventory digests. After the barrier select only the committed one.
   Each same-directory rename follows a file sync and requires a directory
   sync. The former internal selector-only header is not recovery input.
+- [Rotation](../../src/objects/generation.rs): v1 selects `data`. Before
+  adding an item, durably seal the intended generation in a v2 header
+  still selecting the old image. Copy verified rows one at a time into
+  a new tree named by the random selector. Reopen the flushed replacement
+  before switching. Only the authenticated header selects a generation;
+  SQLite decides revisions within it. Preserve the spare across saves.
+  Reopen through the durable decision before cleanup, reauthorize after
+  each vault change and clear the spare only after verified removal.
+- [Retirement](../../src/objects/retirement.rs): Sync the exclusive
+  rename to `retiring` before deleting anything. Refuse unknown files.
+  Remove the spare first. Replace the header with a final key receipt
+  only after removing all images. With a missing key the receipt permits
+  checking absence, never deleting an item. Retry only on fresh consent.
 - [Recovery](../../src/objects/recovery.rs): Replay protected `replay` and
   `replay-wal` copies first. Check SQLite's result against `head` and the
   complete inventory. Only then reopen the original, compare it, repeat
@@ -48,11 +61,14 @@
   Before staging and again at flush, count existing blocks, including
   leftovers, and reserve for all pending rows, the tree, WAL and a
   recovery copy. Check free space and probe quotas with an unlinked
-  allocation. A later full disk can still abort the transaction.
+  allocation. Rotation charges logical bytes once and gives no credit
+  for the old image. A later full disk can still abort the transaction.
 - [Disk](../../src/objects/tests.rs), [GC](../../src/objects/gc/tests.rs)
   and [fault tests](../../src/objects/fault.rs) use synthetic objects,
   disposable accounts and provider doubles. Child exits leave SQLite
-  open and exercise repeated recovery, not a loss of power. Kernel and
+  open and exercise repeated recovery, not a loss of power. Rotation
+  tests relay disposable item changes to the surviving parent over a
+  private socket and scan cold files before reopening. Kernel and
   device caches can still finish writes. [Physical power cuts and
   independent scanner review](../../../../docs/adrs/0031-select-sqlite-wal-for-local-storage.md)
   remain release gates.

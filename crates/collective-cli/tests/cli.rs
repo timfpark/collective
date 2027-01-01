@@ -88,6 +88,8 @@ fn clean_install_runs_without_setup_and_removes_completely() {
         "stop --recover-stale",
         "storage init",
         "storage status",
+        "storage rotate",
+        "storage retire",
         "without prompting",
         "frozen public snapshot",
         "nothing and donates 0 B",
@@ -220,6 +222,34 @@ fn unavailable_commands_never_report_a_session_or_print_a_link() {
         &["join", "collective://envelope/not-for-display?net=tor"],
         "No connection attempted",
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn changes_refuse_piped_consent_and_setup_options_before_discovery() {
+    for action in ["rotate", "retire"] {
+        assert_rejected(&["storage", action, "--yes"], "storage rotate");
+        assert_rejected(
+            &["storage", action, "--disk-limit", "1GiB"],
+            "storage retire",
+        );
+        for flags in [&[][..], &["--non-interactive"]] {
+            let output = run_command(
+                profile::command(BIN)
+                    .args(["storage", action, "--store-dir", "/not-for-display"])
+                    .args(flags)
+                    .env("COLLECTIVE_CONTROL_DIR", BIN)
+                    .stdin(std::process::Stdio::null()),
+            )
+            .unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            assert!(output.stdout.is_empty());
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                error.contains("confirmation in a terminal") && !error.contains("not-for-display")
+            );
+        }
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

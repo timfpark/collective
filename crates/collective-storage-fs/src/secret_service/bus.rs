@@ -148,6 +148,20 @@ impl Client {
         &self.enrollment.collection_path
     }
 
+    pub(super) fn bind_receipt(&self, digest: &mut sha2::Sha256) {
+        use sha2::Digest;
+
+        for field in [
+            self.enrollment.bus_address.as_bytes(),
+            self.enrollment.executable.as_os_str().as_encoded_bytes(),
+            self.enrollment.collection_path.as_bytes(),
+            self.enrollment.collection_label.as_bytes(),
+        ] {
+            digest.update((field.len() as u64).to_be_bytes());
+            digest.update(field);
+        }
+    }
+
     pub(super) fn call<T: DeserializeOwned + Type>(
         &self,
         path: &str,

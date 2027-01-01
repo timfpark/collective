@@ -11,7 +11,10 @@ use collective_storage::{
 };
 
 use super::gc::Step;
-use super::{AccountLock, Custody, Limits, ObjectStore, RetentionSource, STORE, io_error, lock};
+use super::{
+    AccountLock, Custody, GenerationProvider, Limits, ObjectStore, PendingRotation,
+    RetentionSource, Rotation, STORE, io_error, lock, retirement,
+};
 #[cfg(target_os = "linux")]
 use crate::LinuxSecretService as Provider;
 #[cfg(target_os = "macos")]
@@ -83,6 +86,16 @@ impl LockedAccount<'_> {
         }
     }
 
+    /// A committed retirement is not a missing or uninitialized store.
+    pub fn retirement_pending(&self) -> Result<bool> {
+        retirement::pending(self.account)
+    }
+
+    /// Only with renewed confirmation. Never begin a retirement here.
+    pub fn finish_retirement_confirmed(self, provider: &Provider) -> Result<()> {
+        retirement::finish(self.owner, provider)
+    }
+
     /// Verify an existing store. A missing or incomplete store is an error.
     pub fn open(self, provider: &Provider) -> Result<FsLocalStore> {
         ObjectStore::open_locked(self.account, self.owner, provider).map(FsLocalStore::new)
@@ -130,7 +143,7 @@ impl FsLocalStore {
         ObjectStore::open(account, provider).map(Self::new)
     }
 
-    pub(super) fn new(store: ObjectStore) -> Self {
+    pub(crate) fn new(store: ObjectStore) -> Self {
         Self {
             gate: Mutex::new(Ok(store)),
             retentions: None,
@@ -155,6 +168,43 @@ impl FsLocalStore {
                     revision: s.flushed.revision,
                 })
             })
+        })
+    }
+
+    /// Non-destructive. Reads and normal saves use only the selected image.
+    pub fn pending_rotation(&self) -> Result<Option<PendingRotation>> {
+        self.apply(|store| store.access(|s| Ok(s.head.layout.spare.map(|(state, _)| state))))
+    }
+
+    /// Hold the host write gate. Flush the current batch and change keys,
+    /// or finish a prior change's cleanup without starting a second rotation.
+    /// Use an interactive provider and obtain fresh consent for each call.
+    pub fn rotate_confirmed(&self, provider: &Provider) -> Result<Rotation> {
+        self.rotate(provider)
+    }
+
+    pub(crate) fn rotate(&self, provider: &impl GenerationProvider) -> Result<Rotation> {
+        self.apply(|store| {
+            provider.authorize_change()?;
+            self.flush_locked(store)?;
+            store.rotate(provider)
+        })
+    }
+
+    /// Permanently remove this store and its generation keys only. Requires
+    /// separate loss confirmation. Neither closing nor dropping retires it.
+    pub fn retire_confirmed(self, provider: &Provider) -> Result<()> {
+        self.retire(provider)
+    }
+
+    pub(crate) fn retire(self, provider: &impl GenerationProvider) -> Result<()> {
+        self.apply(|store| {
+            provider.authorize_change()?;
+            self.flush_locked(store)?;
+            retirement::begin(
+                store.0.take().ok_or(LocalStoreError::OutcomeUnknown)?,
+                provider,
+            )
         })
     }
 

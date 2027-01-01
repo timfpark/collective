@@ -9,8 +9,8 @@ use std::os::unix::fs::MetadataExt;
 use collective_storage::{CapacityBudget, LocalStoreError, len_to_u64};
 use rustix::fs::{self, AtFlags, Dir, FallocateFlags, FileType};
 
-use super::database::{DATA, WAL};
-use super::{corrupt, io_error, remove, sync_dir};
+use super::database::{DATA, Files, sql_error};
+use super::{Session, corrupt, io_error, remove, sync_dir};
 use crate::{PrivateDirectory, Result};
 
 pub(super) const PAGE_SIZE: u64 = 4096;
@@ -101,7 +101,7 @@ struct Space {
 }
 
 impl Space {
-    fn measure(dir: &File, creating: bool) -> Result<Self> {
+    fn measure(dir: &File, active: Option<&str>) -> Result<Self> {
         let fs = fs::fstatvfs(dir)
             .map_err(io::Error::from)
             .map_err(io_error)?;
@@ -113,9 +113,10 @@ impl Space {
             available: mul(fs.f_bavail, fs.f_frsize)?,
             ..Self::default()
         };
-        if creating {
+        let Some(active) = active else {
             return Ok(space);
-        }
+        };
+        let wal = format!("{active}-wal");
         space.allocated = mul(dir.metadata().map_err(io_error)?.blocks(), 512)?;
         let entries = Dir::read_from(dir)
             .map_err(io::Error::from)
@@ -134,9 +135,9 @@ impl Space {
             }
             let allocated = mul(u64::try_from(stat.st_blocks).map_err(|_| overflow())?, 512)?;
             space.allocated = add(space.allocated, allocated)?;
-            if name.to_bytes() == DATA.as_bytes() {
+            if name.to_bytes() == active.as_bytes() {
                 space.data = allocated;
-            } else if name.to_bytes() == WAL.as_bytes() {
+            } else if name.to_bytes() == wal.as_bytes() {
                 space.wal = allocated.max(u64::try_from(stat.st_size).map_err(|_| overflow())?);
             }
         }
@@ -152,7 +153,14 @@ impl Space {
         // EXCLUSIVE, temp_store=MEMORY and cache_spill=OFF: no disk WAL
         // index, sorter or dirty-page spill. Budget even a full-image WAL.
         let log = self.round(wal_limit(pages)?)?;
-        let growth = add(image.saturating_sub(self.data), log)?;
+        let growth = add(
+            if creating {
+                image
+            } else {
+                image.saturating_sub(self.data)
+            },
+            log,
+        )?;
         // One isolated copy of the protected database and log for recovery
         // or compaction. Neither can run concurrently with another writer.
         let scratch = add(
@@ -224,19 +232,50 @@ pub(super) fn reserve(
     dir: &PrivateDirectory,
     budget: CapacityBudget,
     pages: u64,
-    creating: bool,
+    active: Option<&str>,
 ) -> Result<()> {
     let parent = dir.reopen().map_err(io_error)?;
-    let space = Space::measure(&parent, creating)?;
-    let additional = space.additional(pages, creating)?;
+    let space = Space::measure(&parent, active)?;
+    let additional = space.additional(pages, active.is_none())?;
     space.check(budget, additional)?;
     check_quota(dir, additional, budget)
+}
+
+/// The same logical records have exactly the same sealed lengths. Charge
+/// every row (including the index) to a new tree, giving no credit for the
+/// current image. Either image may still need an isolated recovery copy.
+pub(super) fn reserve_rotation(session: &Session) -> Result<u64> {
+    let index = &session.flushed;
+    index
+        .limits
+        .logical
+        .check_addition(index.charges.objects, index.charges.metadata)?;
+    let db = &session.db;
+    let mut lengths = db
+        .conn
+        .prepare("SELECT length(v) FROM kv")
+        .map_err(sql_error)?;
+    let mut pages = 3;
+    for length in lengths
+        .query_map([], |r| r.get::<_, u32>(0))
+        .map_err(sql_error)?
+    {
+        session.owner.check()?;
+        pages = add(pages, row_pages(length.map_err(sql_error)? as usize)?)?;
+    }
+    let dir = &db.files.dir;
+    let mut space = Space::measure(&dir.reopen().map_err(io_error)?, Some(&db.files.name))?;
+    space.data = space.data.max(db.files.lengths()?.0);
+    let additional = space.additional(pages, true)?;
+    space.check(index.limits.disk, additional)?;
+    check_quota(dir, additional, index.limits.disk)?;
+    Ok(pages)
 }
 
 /// Never use an untrusted file length as permission to allocate a copy.
 /// The copy is gone before checkpointing can extend the original.
 pub(super) fn reserve_replay(
-    dir: &PrivateDirectory,
+    files: &Files,
     budget: CapacityBudget,
     pages: u64,
     data: u64,
@@ -246,7 +285,8 @@ pub(super) fn reserve_replay(
     if data == 0 || data > image || wal > wal_limit(pages)? {
         return Err(LocalStoreError::OutcomeUnknown);
     }
-    let space = Space::measure(&dir.reopen().map_err(io_error)?, false)?;
+    let dir = &files.dir;
+    let space = Space::measure(&dir.reopen().map_err(io_error)?, Some(&files.name))?;
     let copy = add(space.round(data)?, space.round(wal)?)?;
     let growth = space.round(image)?.saturating_sub(space.data);
     let needed = add(copy.max(growth), mul(2, space.block)?)?;
@@ -255,7 +295,7 @@ pub(super) fn reserve_replay(
 }
 
 pub(super) fn allocated(dir: &PrivateDirectory) -> Result<u64> {
-    Ok(Space::measure(&dir.reopen().map_err(io_error)?, false)?.allocated)
+    Ok(Space::measure(&dir.reopen().map_err(io_error)?, Some(DATA))?.allocated)
 }
 
 #[cfg(test)]

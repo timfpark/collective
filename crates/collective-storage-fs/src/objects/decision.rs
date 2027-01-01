@@ -1,6 +1,7 @@
-//! A stable header names one exact authenticated inventory. Before COMMIT,
+//! A stable header names one generation and its authenticated inventory. Before COMMIT,
 //! persist the *only* other permitted result. The pair is not a commit bit:
-//! SQLite's WAL decides which member to keep, even on a second recovery.
+//! SQLite's WAL decides which revision to keep within the selected generation.
+//! Only the durable header rename can select a different generation.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -15,15 +16,95 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::index::Value;
-use super::{Custody, HEAD, SELECTORS, io_error, optional, sync, sync_dir, take};
+use super::{
+    Custody, HEAD, PendingRotation, SELECTORS, database, io_error, optional, sync, sync_dir, take,
+};
 use crate::keys::VERSION;
 use crate::record::FRAME_OVERHEAD;
 use crate::{PrivateDirectory, Result};
 
 pub(super) const SWITCH: &str = "switch";
 const CONTROL: &[u8] = b"transaction-1";
+const CONTROL_V2: &[u8] = b"transaction-2";
+const V2: u32 = 2;
+const LAYOUT_LEN: usize = 1 + 16;
 const STATE_LEN: usize = 8 + 8 + 32;
 const STABLE_LEN: usize = SELECTORS + FRAME_OVERHEAD + CONTROL.len() + 8 + STATE_LEN;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Generation {
+    pub id: StoreIdentity,
+    pub legacy: bool,
+}
+
+impl Generation {
+    pub fn name(self) -> String {
+        if self.legacy {
+            database::DATA.to_owned()
+        } else {
+            format!("{:032x}", u128::from_be_bytes(self.id.generation))
+        }
+    }
+}
+
+// The store and record format are shared. Only the generation selector
+// changes. A v1 image stays at `data` until the first successful switch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Layout {
+    pub active: Generation,
+    pub spare: Option<(PendingRotation, Generation)>,
+}
+
+impl Layout {
+    fn version(self) -> u32 {
+        if self.active.legacy && self.spare.is_none() {
+            VERSION
+        } else {
+            V2
+        }
+    }
+
+    fn encode(self, plain: &mut Vec<u8>) {
+        use PendingRotation::*;
+        let (tag, generation) = match self.spare {
+            None if self.active.legacy => return,
+            None => (0, [0; 16]),
+            Some((OriginalSelected, next)) => {
+                (1 + u8::from(self.active.legacy), next.id.generation)
+            }
+            Some((ReplacementSelected, old)) => (3 + u8::from(old.legacy), old.id.generation),
+        };
+        plain.push(tag);
+        plain.extend(generation);
+    }
+
+    fn decode(version: u32, id: StoreIdentity, plain: &mut &[u8]) -> Result<Self> {
+        let mut active = Generation {
+            id,
+            legacy: version == VERSION,
+        };
+        let spare = if version == V2 {
+            let [tag] = take(plain)?;
+            let generation = take(plain)?;
+            let other = Generation {
+                id: StoreIdentity { generation, ..id },
+                legacy: tag == 4,
+            };
+            match tag {
+                0 if generation == [0; 16] => None,
+                1 | 2 if id != other.id => {
+                    active.legacy = tag == 2;
+                    Some((PendingRotation::OriginalSelected, other))
+                }
+                3 | 4 if id != other.id => Some((PendingRotation::ReplacementSelected, other)),
+                _ => return Err(ProtectionError::CannotVerifyStore.into()),
+            }
+        } else {
+            None
+        };
+        Ok(Self { active, spare })
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct State {
@@ -68,10 +149,10 @@ pub(super) struct Decision {
 }
 
 impl Decision {
-    pub(super) fn initial(disk: CapacityBudget, root: &[u8], pages: u64) -> Self {
+    pub(super) fn stable(disk: CapacityBudget, revision: u64, root: &[u8], pages: u64) -> Self {
         Self {
             disk,
-            base: State::new(0, root, pages),
+            base: State::new(revision, root, pages),
             next: None,
         }
     }
@@ -127,7 +208,7 @@ impl Decision {
     }
 }
 
-fn context(lease: &dyn StoreProtection) -> Result<RecordContext> {
+pub(super) fn context(lease: &dyn StoreProtection, control: &[u8]) -> Result<RecordContext> {
     // One fixed control location per key generation. Both transaction
     // revisions are inside the authenticated body, not untrusted selectors.
     Ok(RecordContext {
@@ -136,13 +217,16 @@ fn context(lease: &dyn StoreProtection) -> Result<RecordContext> {
             revision: 0,
         },
         purpose: RecordPurpose::Control,
-        token: lease.lookup_token(&RecordKey::Control(CONTROL.into()))?,
+        token: lease.lookup_token(&RecordKey::Control(control.into()))?,
     })
 }
 
 fn read(file: &File) -> Result<Vec<u8>> {
     let len = file.metadata().map_err(io_error)?.len();
-    if len != STABLE_LEN as u64 && len != (STABLE_LEN + STATE_LEN) as u64 {
+    if ![STABLE_LEN, STABLE_LEN + LAYOUT_LEN]
+        .iter()
+        .any(|&base| len == base as u64 || len == (base + STATE_LEN) as u64)
+    {
         return Err(ProtectionError::CannotVerifyStore.into());
     }
     let mut bytes = vec![0; len as usize];
@@ -154,6 +238,7 @@ pub(super) struct Head {
     file: File,
     bytes: Vec<u8>,
     pub decision: Decision,
+    pub layout: Layout,
 }
 
 impl Head {
@@ -164,17 +249,21 @@ impl Head {
         let file = optional(dir, HEAD)?.ok_or(ProtectionError::IncompleteCreation)?;
         let bytes = read(&file)?;
         let mut fields = bytes.as_slice();
+        // Header v2 changes selection, not the provider or record format.
+        let version = u32::from_be_bytes(take(&mut fields)?);
+        let control = match version {
+            VERSION => CONTROL,
+            V2 => CONTROL_V2,
+            _ => return Err(ProtectionError::CannotVerifyStore.into()),
+        };
         let identity = StoreIdentity {
-            format_version: u32::from_be_bytes(take(&mut fields)?),
+            format_version: VERSION,
             store: take(&mut fields)?,
             generation: take(&mut fields)?,
         };
-        if identity.format_version != VERSION {
-            return Err(ProtectionError::CannotVerifyStore.into());
-        }
         let lease = provider.unlock(identity)?;
         let record = lease
-            .open(context(lease.as_ref())?, fields)
+            .open(context(lease.as_ref(), control)?, fields)
             .map_err(|error| {
                 if error.is_corrupt_local_data() {
                     ProtectionError::CannotVerifyStore.into()
@@ -183,14 +272,17 @@ impl Head {
                 }
             })?;
         let value = Value(record.value);
-        if lease.identity() != identity || record.key != RecordKey::Control(CONTROL.into()) {
+        if lease.identity() != identity || record.key != RecordKey::Control(control.into()) {
             return Err(ProtectionError::CannotVerifyStore.into());
         }
-        let decision = Decision::decode(&value.0)?;
+        let mut plain = value.0.as_ref();
+        let layout = Layout::decode(version, identity, &mut plain)?;
+        let decision = Decision::decode(plain)?;
         let head = Self {
             file,
             bytes,
             decision,
+            layout,
         };
         head.check(dir)?;
         Ok((head, lease))
@@ -216,7 +308,52 @@ impl Head {
         previous: Option<&Self>,
         decision: Decision,
     ) -> Result<Self> {
-        let mut plain = Zeroizing::new(Vec::with_capacity(8 + 2 * STATE_LEN));
+        let layout = previous.map_or(
+            Layout {
+                active: Generation {
+                    id: lease.identity(),
+                    legacy: true,
+                },
+                spare: None,
+            },
+            |head| head.layout,
+        );
+        Self::write(dir, lease, previous, decision, layout)
+    }
+
+    pub(super) fn transition(
+        &self,
+        dir: &PrivateDirectory,
+        lease: &dyn StoreProtection,
+        decision: Decision,
+        layout: Layout,
+    ) -> Result<Self> {
+        if self.decision.pending() || decision.pending() {
+            return Err(LocalStoreError::OutcomeUnknown);
+        }
+        Self::write(dir, lease, Some(self), decision, layout)
+            .map_err(|_| LocalStoreError::OutcomeUnknown)
+    }
+
+    fn write(
+        dir: &PrivateDirectory,
+        lease: &dyn StoreProtection,
+        previous: Option<&Self>,
+        decision: Decision,
+        layout: Layout,
+    ) -> Result<Self> {
+        let id = lease.identity();
+        if id != layout.active.id {
+            return Err(ProtectionError::CannotVerifyStore.into());
+        }
+        let version = layout.version();
+        let control = if version == VERSION {
+            CONTROL
+        } else {
+            CONTROL_V2
+        };
+        let mut plain = Zeroizing::new(Vec::with_capacity(LAYOUT_LEN + 8 + 2 * STATE_LEN));
+        layout.encode(&mut plain);
         plain.extend(decision.disk.budget_bytes().to_be_bytes());
         decision.base.encode(&mut plain);
         if let Some(next) = decision.next {
@@ -224,24 +361,40 @@ impl Head {
         }
         let value = Value(plain.as_slice().into());
         let sealed = lease.seal(
-            context(lease)?,
+            context(lease, control)?,
             &StoreRecord {
-                key: RecordKey::Control(CONTROL.into()),
+                key: RecordKey::Control(control.into()),
                 value: value.0.clone(),
             },
         )?;
-        let id = lease.identity();
         let mut bytes = Vec::with_capacity(SELECTORS + sealed.len());
-        bytes.extend(id.format_version.to_be_bytes());
+        bytes.extend(version.to_be_bytes());
         bytes.extend(id.store);
         bytes.extend(id.generation);
         bytes.extend_from_slice(&sealed);
         #[cfg(feature = "parity-harness")]
         super::cuts::sealed(&sealed);
 
+        let file = Self::replace(dir, lease, previous, &bytes)?;
+        let head = Self {
+            file,
+            bytes,
+            decision,
+            layout,
+        };
+        head.check(dir)?;
+        Ok(head)
+    }
+
+    pub(super) fn replace(
+        dir: &PrivateDirectory,
+        lease: &dyn StoreProtection,
+        previous: Option<&Self>,
+        bytes: &[u8],
+    ) -> Result<File> {
         let mut file = dir.create_file(SWITCH).map_err(io_error)?;
         cut!(BeforeMarkerWrite);
-        file.write_all(&bytes).map_err(io_error)?;
+        file.write_all(bytes).map_err(io_error)?;
         cut!(AfterMarkerWrite);
         sync(&file)?;
         cut!(AfterMarkerSync);
@@ -254,7 +407,9 @@ impl Head {
         }
         let parent = dir.reopen().map_err(io_error)?;
         dir.recheck_file(SWITCH, &file).map_err(io_error)?;
-        if read(&file)? != bytes {
+        let mut written = vec![0; bytes.len()];
+        file.read_exact_at(&mut written, 0).map_err(io_error)?;
+        if file.metadata().map_err(io_error)?.len() != bytes.len() as u64 || written != bytes {
             return Err(LocalStoreError::OutcomeUnknown);
         }
         cut!(BeforeRename);
@@ -265,12 +420,7 @@ impl Head {
         cut!(AfterRename);
         sync(&parent)?;
         cut!(AfterRenameSync);
-        let head = Self {
-            file,
-            bytes,
-            decision,
-        };
-        head.check(dir)?;
-        Ok(head)
+        dir.recheck_file(HEAD, &file).map_err(io_error)?;
+        Ok(file)
     }
 }
