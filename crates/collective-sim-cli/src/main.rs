@@ -14,7 +14,7 @@
 //!   `filesystem-benchmark`, `compression-experiment`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
 //!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`, `hosting-experiment`, `hosting-breakdown`, `scale-experiment`, `repair-experiment`, `coordination-experiment`, `absence-experiment`, `sensitivity-experiment`, `fairness-experiment`,
 //!   `publication-experiment`, `catch-up-experiment`, `recipient-experiment`, `content-encryption-experiment`, `dpc-experiment`,
-//!   `calendar-experiment`, `population-experiment`, `compare`, `product-evidence`, `record`, and `history`.
+//!   `calendar-experiment`, `population-experiment`, `personal-web-experiment`, `compare`, `product-evidence`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
 //! - `reconnect`: verified returns to a known service with and without scoped updates.
 //! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
@@ -244,6 +244,9 @@ fn main() -> ExitCode {
             finish_experiment(traffic::repair::breakdown::execute(output.as_deref()))
         }
         Ok(CliCommand::ScaleExperiment(args)) => finish_experiment(args.execute()),
+        Ok(CliCommand::PersonalWebExperiment { seeds, output }) => {
+            finish_experiment(hosting::personal_web::execute(&seeds, output.as_deref()))
+        }
         Ok(CliCommand::RepairExperiment { seeds, output }) => {
             finish_experiment(traffic::repair::execute(&seeds, output.as_deref()))
         }

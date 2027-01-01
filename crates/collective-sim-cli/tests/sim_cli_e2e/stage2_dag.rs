@@ -20,6 +20,111 @@ fn hosting_experiment_rejects_protected_seeds_and_scale_overrides() {
 }
 
 #[test]
+fn personal_web_experiment_rejects_out_of_scope_inputs() {
+    for arg in [
+        "--seeds=90000",
+        "--seeds=1000..=1005",
+        "--seeds=1001,1001",
+        "--days=90",
+        "--profile=direct",
+    ] {
+        assert_eq!(
+            run_cli(&["personal-web-experiment", arg]).status.code(),
+            Some(2)
+        );
+    }
+}
+
+#[test]
+#[ignore = "explicit HE-11 paired personal web replay outside PR Smoke"]
+fn personal_web_experiment_pairs_three_profiles_and_keeps_monthly_bills_unknown() {
+    let dir = TempTestDir::new("personal-web");
+    let run = |file| {
+        let path = dir.path(file);
+        let output = Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args(["personal-web-experiment", "--seeds=1000", "--output"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_compare_succeeded("personal web", &output);
+        fs::read_to_string(path).unwrap()
+    };
+    let raw = run("first.json");
+    assert!(raw == run("second.json"));
+    let report = TestJson::parse_and_assert_canonical_key_order(&raw);
+    let root = report.obj();
+    assert_eq!(root["schema_version"].as_u64(), 1);
+    assert!(root["calibrated_estimates"].arr().is_empty());
+    let mut paired = None;
+    for name in ["direct", "tor", "dual"] {
+        let p = root["profiles"].obj()[name].obj();
+        assert!(p["whole_graph_projection"].is_null());
+        let unknown = p["monthly_whole_graph"].obj();
+        assert_eq!(unknown["status"].as_str(), "unsupported");
+        assert!(unknown["reason"].as_str().contains("HE-10"));
+        for phase in unknown["phases"].obj().values() {
+            assert!(phase.obj()["tx_bytes"].is_null() && phase.obj()["rx_bytes"].is_null());
+        }
+        let run = p["runs"].arr()[0].obj();
+        let schedule = run["paired_schedule_sha256"].as_str();
+        assert_eq!(*paired.get_or_insert(schedule), schedule);
+        let result = run["result"].obj();
+        let reads = result["sampled_reads"].obj();
+        let mut bytes = 0;
+        for (collection, row) in reads["collections"].obj() {
+            let input = root["inputs"].obj()["collections"].obj()[collection].obj();
+            let size = input["payload"].obj()["initial_logical_bytes"].as_u64();
+            let sample = row.obj()["sample"].obj();
+            let positions = sample["sampled_leaf_ordinals"].arr();
+            assert_eq!(positions[0].as_u64(), 0);
+            assert_eq!(
+                (positions[3].as_u64() + 1) * row.obj()["leaf_bytes"].as_u64(),
+                size
+            );
+            assert_eq!(sample["verified_requests"].as_u64(), 4);
+            assert!(sample["whole_graph_projection"].is_null());
+            bytes += size;
+        }
+        assert_eq!(bytes, 1_360_100_000_000);
+        assert_eq!(reads["aggregate"].obj()["logical_bytes"].as_u64(), bytes);
+        for key in ["copies_2", "copies_3"] {
+            let policy = result["policies"].obj()[key].obj();
+            let small = policy["bounded_device_loss"].obj();
+            let wire = small["transport"].obj();
+            let tor = wire["tor_circuits_opened"].as_u64() + wire["tor_circuits_reused"].as_u64();
+            assert_eq!(tor > 0, name != "direct");
+            assert_eq!(tor < wire["requests_succeeded"].as_u64(), name != "tor");
+            let exact = small["accounting"].obj();
+            for bill in exact["community"].obj()["collections"].obj().values() {
+                let service = bill.obj()["service"].obj();
+                assert_eq!(service["status"].as_str(), "exact");
+                assert!(service["value"].obj()["verified_older"].as_u64() > 0);
+                assert!(service["value"].obj()["verified_new"].as_u64() > 0);
+            }
+            for month in policy["months"].obj().values() {
+                assert!(month.obj()["whole_graph_projection"].is_null());
+                let ledger = month.obj()["inventory"].obj()["accounting"].obj();
+                let mut time = 0;
+                for home in ledger["households"].obj().values() {
+                    let total = home.obj()["aggregate"].obj();
+                    time += total["durable_byte_ns"].as_u128();
+                    assert_eq!(
+                        total["used_bytes"].as_u64() + home.obj()["spare_bytes"].as_u64(),
+                        home.obj()["capacity_bytes"].as_u64()
+                    );
+                    assert!(total["service"].obj()["value"].is_null());
+                }
+                assert_eq!(
+                    time,
+                    ledger["community"].obj()["aggregate"].obj()["durable_byte_ns"].as_u128()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn scale_experiment_refuses_unbounded_combinations_and_protected_seeds() {
     let temp = TempTestDir::new("scale-args");
     let dir = temp.path("unused");

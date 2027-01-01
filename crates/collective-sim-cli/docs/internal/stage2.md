@@ -161,6 +161,29 @@ never synthesize a root or hand a size to a host as an object. Check
 both interfaces against encoded requests and real replies. See the
 [reproduction and resume instructions](../external/scale-experiment.md#reproduce).
 
+## Account for two homes
+
+For HE-20 and HE-21, start at [`hosting::personal_web`](../../src/hosting/personal_web/mod.rs).
+Use [Workload](../../src/hosting/personal_web/workload.rs) for the same
+daily offers, payloads and input hash. [Window::intervals and Workload::month](../../src/hosting/personal_web/month.rs)
+reuse population hours, not future information available to a host.
+Reserve all five collections together. Keep the post-loss feasibility
+answer separate from the surviving inventory.
+
+The [small trial](../../src/hosting/personal_web/bounded.rs) closes both
+interfaces after each serial operation. [Accounting](../../src/hosting/personal_web/accounting.rs)
+integrates the preceding state before changing a holding. Reconcile each
+axis before export. Do not combine `Service::Unsupported` with measured
+charges. [Coverage](../../src/hosting/personal_web/coverage.rs) tracks
+both objectives even with an open deficit at the cutoff. See the
+[JSON keys and units](../external/personal-web-experiment.md#json-contract-for-he-20-and-he-21).
+
+```sh
+cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
+  --test sim_cli_e2e -- --include-ignored hosting::personal_web \
+  stage2_dag::personal_web_experiment
+```
+
 ## Join repair decisions to costs
 
 [`repair-experiment`](../external/repair-experiment.md) enables the

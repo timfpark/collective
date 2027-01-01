@@ -97,3 +97,8 @@ The byte counts cover **all** contacts. These examples are not baselines.
 **Follow-up:** [HE-18](./coordination-experiment.md#why-test-this-race)
 extends the matched and shifted office cases with competing repairs
 around the campus disk loss. The original population trial only reads.
+
+**Follow-up:** [HE-11](./personal-web-experiment.md#what-fits)
+extends the weekday, weekend and continuous schedules to five disks in
+two homes. A sleeping backup still occupies space even when it cannot
+answer reads or take an update.

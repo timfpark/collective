@@ -149,3 +149,8 @@ run (macOS arm64, Rust 1.100.0) completed 170 replayed cells in 359.87 s
 wall time, 358.62 s CPU, with 162,070,528 B peak resident memory. The
 6,033 B manifest's compact sorted JSON SHA-256 is
 `eda56bd68b5a6c931afa760338b55b83ac2470cecb600f0ad2485ab039142010`.
+
+**Follow-up:** [HE-11](./personal-web-experiment.md#what-ran)
+extends the four-position read to each of Sam's decimal collection sizes
+and to mixed links. It does not extend the calibration or predict a
+monthly network bill.

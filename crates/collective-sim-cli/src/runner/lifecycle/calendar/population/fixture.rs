@@ -18,7 +18,7 @@ const HOME_POWER: &str = "home_power";
 const OFFICE_OPERATOR: &str = "office_operator";
 
 #[derive(Clone, Copy)]
-pub(super) enum Routine {
+pub(crate) enum Routine {
     Continuous,
     Weekdays,
     EveningsAndWeekends,
@@ -69,9 +69,31 @@ impl Member {
             sample_every: 1,
         }
     }
+}
 
-    fn sessions(self, device: &mut Device, rng: &ChaCha20RngSource, shift: bool) {
-        let mut clock = rng.derive_chacha(self.name);
+impl Routine {
+    /// Expand the same population hours for a shorter, driver-only inventory
+    /// window. The disk starts awake; absence overrides even continuous hours.
+    pub(crate) fn power_changes(
+        self,
+        name: &str,
+        rng: &ChaCha20RngSource,
+        end: u64,
+        away: Option<(u64, u64)>,
+    ) -> Vec<(u64, bool)> {
+        let mut device = Device::default();
+        self.sessions(name, &mut device, rng, false);
+        device.away.extend(away);
+        let mut changes = Vec::new();
+        device.power(READER, end, &mut changes);
+        changes
+            .into_iter()
+            .map(|(minute, action)| (minute, action == Action::Wake(READER)))
+            .collect()
+    }
+
+    fn sessions(self, name: &str, device: &mut Device, rng: &ChaCha20RngSource, shift: bool) {
+        let mut clock = rng.derive_chacha(name);
         let daily = &[0, 1, 2, 3, 4, 5, 6];
         let hours = |weekdays, start, length| Weekly {
             weekdays,
@@ -80,7 +102,7 @@ impl Member {
             phase: 0,
             jitter: 0,
         };
-        match self.routine {
+        match self {
             Routine::Continuous => device.awake.push((0, END)),
             Routine::Weekdays => {
                 let work = |start| hours(&[0, 1, 2, 3, 4], start, 9);
@@ -107,7 +129,9 @@ impl Member {
             Routine::Daytime => device.repeat(0..END, hours(daily, 6, 16), &mut clock),
         }
     }
+}
 
+impl Member {
     pub fn config(self, profile: &LinkProfileConfig) -> Result<HostConfig, Error> {
         let (mut network, mode) = profile.resolve_cohort(Some(self.link), self.inbound)?;
         if let Some(bps) = self.uplink_bps {
@@ -203,7 +227,12 @@ pub(super) fn events(case: Case, source: &ChaCha20RngSource) -> Vec<(u64, Action
     for (i, member) in MEMBERS.iter().enumerate() {
         let id = ids[i];
         let device = &mut calendar.devices[i];
-        member.sessions(device, &rng, id == twin && case == Case::ChangedRoutine);
+        member.routine.sessions(
+            member.name,
+            device,
+            &rng,
+            id == twin && case == Case::ChangedRoutine,
+        );
         if member.arrival > 0 {
             device.away.push((0, member.arrival));
         }

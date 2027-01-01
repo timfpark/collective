@@ -32,6 +32,7 @@ use super::schedule::{self, Action, DAY, END, READER, WEEK};
 use super::{
     BUDGET, Error, INTERVAL, MAX_STEPS, fixture_leaf, instant, read, seed_disk, simulator,
 };
+pub(crate) use fixture::Routine;
 use fixture::{CASES, Case, LEARN_END, MEMBERS, TARGET, disk};
 use history::History;
 use score::Window;

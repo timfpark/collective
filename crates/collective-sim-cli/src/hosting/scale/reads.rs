@@ -6,7 +6,7 @@ use std::sync::Arc;
 use collective_host::{CachePolicy, DagNode, GetObjectRequest, HostPeerHandler};
 use collective_object::{EncodedObject, WriteEncryption};
 use collective_runtime::{DeterministicRng, InstantNs};
-use collective_sim::{HostId, SimConfig, Simulator, TraceMode};
+use collective_sim::{HostConfig, HostId, OperationWireTelemetry, SimConfig, Simulator, TraceMode};
 use collective_storage::pin_record_bytes;
 use sha2::{Digest, Sha256};
 
@@ -18,7 +18,41 @@ use crate::stage2::verified_durable_object;
 
 use super::{Error, Json, MAX_STEPS, object};
 
-const BUDGET: u64 = 8 << 20;
+pub(in crate::hosting) const BUDGET: u64 = 8 << 20;
+
+pub(in crate::hosting) struct Sample {
+    pub row: Json,
+    pub schedule_sha256: String,
+    pub source: OperationWireTelemetry,
+    pub readers: OperationWireTelemetry,
+    pub requests: u64,
+    pub verified: u64,
+    pub stored: u64,
+}
+
+/// HE-11 reuses the four-position archive trial, including both edge
+/// positions. Never round a decimal collection up to a fictitious last leaf.
+pub(in crate::hosting) fn sample_archive(
+    logical_bytes: u64,
+    leaf_bytes: u64,
+    source: HostConfig,
+    reader: HostConfig,
+    seed: u64,
+) -> Result<Sample, Error> {
+    if !(1..=1 << 20).contains(&leaf_bytes)
+        || logical_bytes > 1_000_000_000_000
+        || !logical_bytes.is_multiple_of(leaf_bytes)
+        || logical_bytes / leaf_bytes < 4
+    {
+        return Err("invalid personal web archive bounds".into());
+    }
+    Reads {
+        leaves: logical_bytes / leaf_bytes,
+        leaf_bytes,
+        ..ARCHIVE
+    }
+    .measure(source, reader, seed)
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Reads {
@@ -30,18 +64,17 @@ pub(super) struct Reads {
     width: u64,
 }
 
+const ARCHIVE: Reads = Reads {
+    leaves: 1 << 20,
+    leaf_bytes: 1 << 20,
+    peers: 2,
+    hours: 1,
+    waves: 4,
+    width: 1,
+};
+
 pub(super) const CASES: [(&str, Reads); 3] = [
-    (
-        "tib_reads",
-        Reads {
-            leaves: 1 << 20,
-            leaf_bytes: 1 << 20,
-            peers: 2,
-            hours: 1,
-            waves: 4,
-            width: 1,
-        },
-    ),
+    ("tib_reads", ARCHIVE),
     (
         "population_reads",
         Reads {
@@ -92,6 +125,17 @@ impl Reads {
     }
 
     pub(super) fn run(self, links: &Links, profile: &str, seed: u64) -> Result<Json, Error> {
+        let (_, source_config) = links.broadband(profile, BUDGET)?;
+        let (_, reader_config) = links.broadband(profile, 0)?;
+        Ok(self.measure(source_config, reader_config, seed)?.row)
+    }
+
+    fn measure(
+        self,
+        source_config: HostConfig,
+        reader_config: HostConfig,
+        seed: u64,
+    ) -> Result<Sample, Error> {
         let mut sim = Simulator::new(
             SimConfig::new(seed)
                 .without_wall_clock_epoch()
@@ -110,8 +154,6 @@ impl Reads {
                 self.leaves - 1,
             ]
         };
-        let (_, source_config) = links.broadband(profile, BUDGET)?;
-        let (_, reader_config) = links.broadband(profile, 0)?;
         let source = sim.add_host_with_id(HostId::new(0), source_config)?;
         if !source.register_handler(Arc::new(HostPeerHandler::new(source.store().clone()))) {
             return Err("cannot serve scale sample".into());
@@ -223,12 +265,10 @@ impl Reads {
         {
             return Err("scale requests or exact interface charges do not reconcile".into());
         }
-        Ok(object([
+        let schedule_sha256 = format!("{:x}", schedule.finalize());
+        let row = object([
             ("mode", Json::string("exact_sampled_leaf_reads")),
-            (
-                "schedule_sha256",
-                Json::string(format!("{:x}", schedule.finalize())),
-            ),
+            ("schedule_sha256", Json::string(&schedule_sha256)),
             (
                 "trace_sha256",
                 Json::string(sim.trace_fingerprint().to_hex()),
@@ -250,7 +290,23 @@ impl Reads {
             ("sum_wave_duration_ns", Json::uint(busy_ns)),
             ("uplink_queue_wait_ns", Json::uint128(wait_ns)),
             ("whole_graph_projection", Json::Null),
-        ]))
+        ]);
+        let source = source.transport().telemetry();
+        Ok(Sample {
+            row,
+            schedule_sha256,
+            source: OperationWireTelemetry {
+                tx_bytes: source.tx_bytes,
+                rx_bytes: source.rx_bytes,
+            },
+            readers: OperationWireTelemetry {
+                tx_bytes: tx - source.tx_bytes,
+                rx_bytes: rx - source.rx_bytes,
+            },
+            requests,
+            verified,
+            stored,
+        })
     }
 }
 
@@ -266,7 +322,7 @@ mod tests {
     {
         let reads = Reads {
             leaf_bytes: 1024,
-            ..CASES[0].1
+            ..ARCHIVE
         };
         assert!(reads.leaf(reads.leaves).is_err());
         assert!(reads.leaf(u64::MAX).is_err());
