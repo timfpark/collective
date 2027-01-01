@@ -75,6 +75,11 @@ While a read stalled, status took 81.7/107.7 microseconds and the first
 No live-heap profiler was supplied. The short idle window, missing
 allocation data and two repetitions support **no winner or gain claim**.
 
+**Follow-up:** [SCM-6](../../../../scorecard/records/scm-6/README.md#machine-rehearsal)
+extends this rehearsal with a new build and separate simulation results.
+It found a standalone shutdown warning. Do not pool the two rehearsals
+or count either as a reference run.
+
 ## Operator run for SCM-6
 
 Use one clean revision on the [reference machine](../../../../docs/adrs/0045-joined-snapshot-membership.md#matched-runs):
