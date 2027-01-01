@@ -135,6 +135,46 @@ assertion; a passing retry does not erase the first failure. Do not mix
 retries, failed checks, missing conditions or gaps into the baseline of
 20 comparable first runs on distinct `main` revisions.
 
+## Import measurements by UTC date
+
+To recover one day of checks, builds and coverage, or backfill a range
+for just one source, run the [importer](../tools/dx/import.js) from a
+trusted checkout. Use Node.js, `unzip` and a `GH_TOKEN` with read access
+to Actions in `timfpark/collective`. No check or benchmark runs.
+
+```sh
+node tools/dx/import.js --start 2026-12-29 --end 2026-12-30 \
+  --source all --out target/dx-day
+node tools/dx/import.js --start 2026-12-01 --end 2027-01-01 \
+  --source build --out target/dx-builds
+```
+
+`--start` is inclusive and `--end` is exclusive. Request 1 to 90 days
+at a time. Choose `check`, `build`, `coverage` or `all`. The importer
+pages through `main` runs, including jobs queued the day before the
+range. Checks must be pushes. Scheduled builds and coverage trials can
+skip an unchanged revision. A manual run qualifies only when it measured
+the workflow's `main` commit. Neither diagnostics nor the rolling
+`comparison.dx` window supplies extra observations.
+
+Choose a **new** output directory. It contains two UTF-8 JSON Lines files:
+
+- `records.jsonl` has one complete, validated `collective.dx` v1 document
+  per line, ordered by measurement `time`. Use only `ok` samples. Optional
+  gaps such as a pending `ci.job` stay in the original record.
+- `gaps.jsonl` has only `day`, `source`, `status` and `run`. The status is
+  `failed`, `partial`, `missing`, `skipped` (including retries) or `expired`.
+  Use the measurement day when available, otherwise the run's creation
+  day. A day without a run for that source has `missing` and `run: null`;
+  otherwise `run` is the decimal Actions ID as a string. Never count a
+  gap as zero.
+
+A failed request, short page or invalid artifact stops the import with
+a nonzero exit and publishes neither file. Keep the previous directory
+until the new one is ready. Keep run data out of Git. To replay the
+[mock Actions responses](../tools/tests/import.test.js) offline, run
+`node --test tools/tests/import.test.js` without credentials.
+
 ## Investigate a change
 
 The Linux check and build benchmark append an advisory table to the
