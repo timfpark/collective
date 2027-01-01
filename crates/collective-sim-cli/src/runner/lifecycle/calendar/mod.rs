@@ -3,6 +3,7 @@
 //! samples the same peers at the same phases even after permanent loss.
 
 mod evidence;
+pub(crate) mod population;
 mod schedule;
 #[cfg(test)]
 mod tests;
@@ -10,7 +11,7 @@ mod tests;
 use std::sync::{Arc, Mutex};
 
 use collective_host::{CachePolicy, DagNode, Host, HostPeerHandler, PeerClientError};
-use collective_object::{Cid, WriteEncryption};
+use collective_object::{Cid, EncodedObject, WriteEncryption};
 use collective_runtime::InstantNs;
 use collective_sim::{HostConfig, HostContext, HostId, SimConfig, Simulator, TraceMode};
 use collective_transport::{PeerId, TransportError};
@@ -40,6 +41,30 @@ fn instant(minute: u64) -> InstantNs {
     InstantNs::from_nanos(minute * MINUTE_NS)
 }
 
+fn simulator(seed: u64) -> Simulator {
+    Simulator::new(
+        SimConfig::new(seed)
+            .without_wall_clock_epoch()
+            .with_trace_mode(TraceMode::FingerprintOnly)
+            .with_max_steps(MAX_STEPS),
+    )
+}
+
+fn fixture_leaf() -> Result<EncodedObject, Error> {
+    Ok(encode_fixture_node(
+        &DagNode::leaf(vec![7; 1024]),
+        WriteEncryption::None,
+    )?)
+}
+
+fn seed_disk(sim: &mut Simulator, ctx: &HostContext, leaf: &EncodedObject) -> Result<(), Error> {
+    let store = ctx.store().clone();
+    let pin = leaf.cid().clone();
+    let object = (pin.clone(), Arc::from(leaf.raw_bytes()));
+    sim.block_on(async move { seed_store_objects(&store, &[object], &[pin]).await })??;
+    Ok(())
+}
+
 fn serve(ctx: &HostContext) -> Result<(), RunError> {
     let handler = HostPeerHandler::new(ctx.store().clone());
     if !ctx.register_handler(Arc::new(handler)) {
@@ -59,6 +84,14 @@ impl Action {
             Self::Wake(id) => sim.wake_host(id)?,
             Self::Cut(a, b) => sim.partition_hosts(a, b)?,
             Self::Heal(a, b) => sim.heal_partition(a, b)?,
+            Self::CutOneWay(a, b) => sim.partition_one_way(a, b)?,
+            Self::HealOneWay(a, b) => sim.heal_one_way_partition(a, b)?,
+            Self::Offer(id) => serve(&sim.host_context(id)?)?,
+            Self::Withdraw(id) => {
+                if !sim.clear_handler(id)? {
+                    return Err(RunError::new(format!("no offer to withdraw on {id}")));
+                }
+            }
         }
         Ok(())
     }
@@ -127,7 +160,7 @@ async fn read(reader: &Host, cid: &Cid) -> Result<Vec<Observation>, PeerClientEr
     Ok(observations)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Samples {
     verified: u64,
     unreachable: u64,
@@ -179,14 +212,11 @@ impl Driver {
         let ctx = sim.add_host_with_id(READER, config.clone())?;
         let reader = read_sim::host(&ctx, 0, CachePolicy::Disabled)?;
         reader.set_known_peers(PROVIDERS.map(|id| id.to_peer_id()));
-        let leaf = encode_fixture_node(&DagNode::leaf(vec![7; 1024]), WriteEncryption::None)?;
+        let leaf = fixture_leaf()?;
         let cid = leaf.cid().clone();
         for id in PROVIDERS {
             let ctx = sim.add_host_with_id(id, config.clone())?;
-            let store = ctx.store().clone();
-            let object = (cid.clone(), Arc::from(leaf.raw_bytes()));
-            let pin = cid.clone();
-            sim.block_on(async move { seed_store_objects(&store, &[object], &[pin]).await })??;
+            seed_disk(&mut sim, &ctx, &leaf)?;
             serve(&ctx)?;
         }
 
@@ -263,12 +293,7 @@ impl Driver {
 }
 
 fn run(seed: u64, config: &HostConfig) -> Result<Json, Error> {
-    let sim = Simulator::new(
-        SimConfig::new(seed)
-            .without_wall_clock_epoch()
-            .with_trace_mode(TraceMode::FingerprintOnly)
-            .with_max_steps(MAX_STEPS),
-    );
+    let sim = simulator(seed);
     let calendar = schedule::fixture(sim.scenario_rng());
     Driver::new(sim, config, calendar)?.measure()
 }

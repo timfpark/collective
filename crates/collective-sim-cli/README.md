@@ -35,6 +35,7 @@ Opt-in
 [whole-DAG replica timelines](./docs/external/replica-experiment.md),
 [repair decisions and costs](./docs/external/repair-experiment.md),
 [90-day sleep and return schedules](./docs/external/calendar-experiment.md),
+[shared outages and available capacity](./docs/external/population-experiment.md),
 [partition experiments](./docs/external/shard-experiments.md),
 [shard transfers](./docs/external/transfer-experiment.md), and
 [paired recovery experiments](./docs/external/recovery-experiments.md)

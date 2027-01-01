@@ -31,6 +31,10 @@ pub(super) enum Action {
     Wake(HostId),
     Cut(HostId, HostId),
     Heal(HostId, HostId),
+    CutOneWay(HostId, HostId),
+    HealOneWay(HostId, HostId),
+    Offer(HostId),
+    Withdraw(HostId),
 }
 
 /// Unlike the simulator trace, these ordered boundaries must match across
@@ -47,6 +51,10 @@ pub(super) fn fingerprint(events: &[(u64, Action)]) -> String {
             Action::Wake(h) => (5, h, None),
             Action::Cut(a, b) => (6, a, Some(b)),
             Action::Heal(a, b) => (7, a, Some(b)),
+            Action::CutOneWay(a, b) => (8, a, Some(b)),
+            Action::HealOneWay(a, b) => (9, a, Some(b)),
+            Action::Offer(h) => (10, h, None),
+            Action::Withdraw(h) => (11, h, None),
         };
         hash.update([tag]);
         hash.update(minute.to_le_bytes());
@@ -68,12 +76,12 @@ pub(super) struct Device {
     pub outages: Vec<Span>,
 }
 
-struct Weekly {
-    weekdays: &'static [u64],
-    start: u64,
-    length: u64,
-    phase: i64,
-    jitter: u64,
+pub(super) struct Weekly {
+    pub weekdays: &'static [u64],
+    pub start: u64,
+    pub length: u64,
+    pub phase: i64,
+    pub jitter: u64,
 }
 
 impl Device {
@@ -83,7 +91,7 @@ impl Device {
 
     /// Shift a whole session, not its duration. Include adjacent weeks so
     /// an offset or overnight session can straddle either end of an era.
-    fn repeat(&mut self, era: Range<u64>, window: Weekly, rng: &mut ChaCha20Rng) {
+    pub(super) fn repeat(&mut self, era: Range<u64>, window: Weekly, rng: &mut ChaCha20Rng) {
         for week in -1..=(END / WEEK) as i64 + 1 {
             for &day in window.weekdays {
                 let jitter =
@@ -95,6 +103,18 @@ impl Device {
                 if start < end {
                     self.awake.push((start as u64, end as u64));
                 }
+            }
+        }
+    }
+
+    pub(super) fn add_irregular_sessions(&mut self, rng: &ChaCha20RngSource) {
+        let mut attendance = rng.derive_chacha("irregular/attendance");
+        let mut hours = rng.derive_chacha("irregular/hours");
+        for day in 0..END / DAY {
+            let start = day * DAY + hours.gen_range_u64(0, DAY);
+            let duration = hours.gen_range_u64(HOUR, 9 * HOUR);
+            if attendance.gen_range_u64(0, 3) != 0 {
+                self.awake.push((start, start + duration));
             }
         }
     }
@@ -142,12 +162,25 @@ impl Device {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Calendar {
-    pub devices: [Device; PROVIDERS.len()],
+pub(super) struct Calendar<const N: usize = { PROVIDERS.len() }> {
+    providers: [HostId; N],
+    pub devices: [Device; N],
 }
 
-impl Calendar {
+impl Default for Calendar {
+    fn default() -> Self {
+        Self::new(PROVIDERS)
+    }
+}
+
+impl<const N: usize> Calendar<N> {
+    pub fn new(providers: [HostId; N]) -> Self {
+        Self {
+            providers,
+            devices: std::array::from_fn(|_| Device::default()),
+        }
+    }
+
     pub fn outage(&mut self, group: &[usize], span: Span) {
         for &slot in group {
             self.devices[slot].outages.push(span);
@@ -157,12 +190,12 @@ impl Calendar {
     pub fn expand(mut self) -> Vec<(u64, Action)> {
         let mut events = Vec::new();
         let reader = Device::default();
-        for (i, id) in PROVIDERS.into_iter().enumerate() {
+        for (i, id) in self.providers.into_iter().enumerate() {
             self.devices[i].power(id, END, &mut events);
             // Union cuts per link, independent of power. Neither endpoint
             // can heal a link still down at the other end.
             let device = &self.devices[i];
-            let earlier = PROVIDERS.into_iter().zip(&self.devices[..i]);
+            let earlier = self.providers.into_iter().zip(&self.devices[..i]);
             for (peer, other) in std::iter::once((READER, &reader)).chain(earlier) {
                 let cuts = device
                     .outages
@@ -228,15 +261,7 @@ pub(super) fn fixture(source: &ChaCha20RngSource) -> Calendar {
         .crashes
         .push((32 * DAY + 11 * HOUR, 32 * DAY + 15 * HOUR));
 
-    let mut attendance = rng.derive_chacha("irregular/attendance");
-    let mut hours = rng.derive_chacha("irregular/hours");
-    for day in 0..END / DAY {
-        let start = day * DAY + hours.gen_range_u64(0, DAY);
-        let duration = hours.gen_range_u64(HOUR, 9 * HOUR);
-        if attendance.gen_range_u64(0, 3) != 0 {
-            irregular.awake.push((start, start + duration));
-        }
-    }
+    irregular.add_irregular_sessions(&rng);
     server.awake.push((0, END));
     server.lost_at = Some(60 * DAY + 12 * HOUR);
     calendar.outage(&[0, 1], (3 * WEEK + 2 * HOUR, 3 * WEEK + 13 * HOUR));

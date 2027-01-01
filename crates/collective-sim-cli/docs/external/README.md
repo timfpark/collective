@@ -160,6 +160,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`calendar-experiment`](./calendar-experiment.md) replays 90 synthetic
   days of sleep, returns, outages and disk loss. Resume a long run at
   the first unfinished scenario, profile and seed.
+- [`population-experiment`](./population-experiment.md) compares ten
+  schedules for the same households, offices and volunteers. Separate
+  local uptime, reachable capacity and verified replies.
 - [`shard-experiment`](./shard-experiments.md) pairs partition, index and
   routing trials.
 - [`transfer-experiment`](./transfer-experiment.md) compares individual
