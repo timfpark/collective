@@ -158,6 +158,27 @@ not receipt, and reassign surplus when a copy disappears. The
 of the totals. See the [fault and missing-charge tests](../../src/traffic/repair/tests.rs)
 and [independent report join](../../tests/sim_cli_e2e/stage2_dag.rs).
 
+## Isolate link and timer effects
+
+The [sensitivity driver](../../src/traffic/repair/sensitivity/mod.rs)
+derives [four cases](../../src/traffic/repair/sensitivity/inputs.rs)
+from the locked smoke inputs. Freeze the existing `workload-schedule`
+stream in request sequence order before any arm runs. Use the same
+[observed and ordinary replays](../../src/traffic/repair/mod.rs) as
+`repair-experiment`. Never count replay as a second seed.
+
+[Attribution](../../src/traffic/repair/sensitivity/attribution.rs)
+matches each object's first, second and subsequent copy slots over time,
+not disk IDs across arms. Keep same-tick event order for matching a
+decision to a flush. Ignore zero-duration states for billing. Reconcile
+the signed differences against both the object and total storage bills
+before [publishing](../external/sensitivity-experiment.md).
+
+```sh
+cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
+  --test sim_cli_e2e sensitivity
+```
+
 ## Measure capacity and upload time
 
 For [`fairness-experiment`](../external/fairness-experiment.md), register

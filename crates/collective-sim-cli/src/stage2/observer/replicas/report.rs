@@ -88,7 +88,7 @@ impl Report {
         (actual.deficit, actual.surplus)
     }
 
-    pub(super) fn window(&self, start: u64, end: u64, k: usize) -> Json {
+    pub(crate) fn window(&self, start: u64, end: u64, k: usize) -> Json {
         let mut actual = Exposure::default();
         let mut reachable = Exposure::default();
         let mut domains = Exposure::default();

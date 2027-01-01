@@ -68,8 +68,9 @@ hypothetical failure domain.
 Compare `surplus_byte_ns` with [actual replica exposure](./replica-experiment.md)
 and `durable_byte_ns` with [all storage](./storage-experiment.md).
 Surplus byte-hours charge each extra copy only while above target.
-Surplus is not permission to delete. For the small fault and timing
-fixtures, run:
+Surplus is not permission to delete. To isolate the effect of a slower
+link or a different timeout, run the [matched sensitivity trials](./sensitivity-experiment.md).
+For the small fault and timing fixtures, run:
 
 ```sh
 cargo test --locked -p collective-sim-cli --bin collective-sim-cli \

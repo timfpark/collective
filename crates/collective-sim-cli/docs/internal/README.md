@@ -57,6 +57,8 @@ The optional [traffic](../external/traffic-experiment.md),
 path and check the result against an unmetered replay.
 The [hosting sweep](./stage2.md#separate-scale-effects) combines storage
 and traffic observation on a fixed set of generated manifests.
+The [transport sensitivity study](./stage2.md#isolate-link-and-timer-effects)
+reuses those checks on derived inputs, not new scorecard scenarios.
 The [90-day calendar](./stage2.md#replay-a-synthetic-calendar) uses the
 same simulator and lifecycle actions outside the scorecard suites.
 The [population trial](./stage2.md#compare-correlated-availability)

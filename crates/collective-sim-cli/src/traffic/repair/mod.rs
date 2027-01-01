@@ -4,6 +4,7 @@
 
 mod report;
 mod score;
+pub(crate) mod sensitivity;
 #[cfg(test)]
 mod tests;
 
@@ -18,11 +19,65 @@ use collective_sim::{HostId, SimClock};
 use collective_transport::PeerId;
 
 use super::{Ledger, MAX_ATTEMPTS, OP_GET_OBJECT, OP_HAS_OBJECT, Outcome, Probe};
-use crate::runner::RunError;
+use crate::config::{LinkProfileConfig, ScenarioManifest};
+use crate::runner::{Experiment, RunError, run_single_seed, run_single_seed_inner};
 use crate::scorecard::SeedRunResult;
-use crate::stage2::{WireByteSplit, is_control_plane_op, replicas::Moment};
+use crate::stage2::{WireByteSplit, is_control_plane_op, replicas, replicas::Moment, storage};
 
 pub(crate) use report::execute;
+
+const SCENARIO: &str = "stage2-edits-and-departures";
+
+struct Replay {
+    result: SeedRunResult,
+    ledger: Ledger,
+    replicas: replicas::Report,
+    storage: storage::Report,
+    work: Work,
+    score: score::Score,
+}
+
+/// Keep one observation only after an ordinary, fresh simulator agrees on
+/// the trace, scores, safety and all Stage 2 telemetry for this exact input.
+fn replay(
+    manifest: &ScenarioManifest,
+    profile: &LinkProfileConfig,
+    seed: u64,
+) -> Result<Replay, RunError> {
+    let probe = Probe::for_repairs();
+    let mut replicas = replicas::Report::default();
+    let mut storage = storage::Report::default();
+    let result = run_single_seed_inner(
+        manifest,
+        profile,
+        seed,
+        None,
+        Some(Experiment::Repairs {
+            traffic: &probe,
+            replicas: &mut replicas,
+            storage: &mut storage,
+        }),
+        #[cfg(test)]
+        false,
+    )?;
+    if !result.safety.all_passed() || result != run_single_seed(manifest, profile, seed)? {
+        return Err(RunError::new(format!(
+            "{}/{}/{seed}: unsafe run or repair observation changed replay",
+            manifest.name, profile.name
+        )));
+    }
+    let ledger = std::mem::take(&mut *probe.ledger());
+    let work = Work::checked(&ledger, &result)?;
+    let score = score::Score::checked(&result, &ledger, &work, &replicas, &storage)?;
+    Ok(Replay {
+        result,
+        ledger,
+        replicas,
+        storage,
+        work,
+        score,
+    })
+}
 
 enum Event {
     Local(HostId, u64, Cid, Cid, Signal),

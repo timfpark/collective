@@ -35,6 +35,7 @@ Opt-in
 [filesystem reads](./docs/external/filesystem-read.md),
 [whole-DAG replica timelines](./docs/external/replica-experiment.md),
 [repair decisions and costs](./docs/external/repair-experiment.md),
+[transport sensitivity](./docs/external/sensitivity-experiment.md),
 [90-day sleep and return schedules](./docs/external/calendar-experiment.md),
 [shared outages and available capacity](./docs/external/population-experiment.md),
 [partition experiments](./docs/external/shard-experiments.md),
