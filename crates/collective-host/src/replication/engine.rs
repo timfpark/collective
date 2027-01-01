@@ -71,6 +71,8 @@ impl ReplicationCancel {
 
 pub(crate) struct ReplicationEngine {
     pub(crate) observer: Option<Box<ReplicationObserver>>,
+    #[cfg(feature = "replication-trial")]
+    pub(crate) deferral: Option<Box<dyn super::DiagnosticDeferral>>,
     config: ReplicationConfig,
     pub(super) request_timeout: DurationNs,
     pub(super) max_retries_per_peer: u32,
@@ -119,6 +121,8 @@ impl ReplicationEngine {
     ) -> Self {
         Self {
             observer: None,
+            #[cfg(feature = "replication-trial")]
+            deferral: None,
             config,
             request_timeout,
             max_retries_per_peer,
@@ -595,7 +599,23 @@ impl ReplicationEngine {
             return Ok(None);
         }
 
-        if !volunteered && root_probe.complete_copy_count >= self.config.k_target {
+        let at_target = root_probe.complete_copy_count >= self.config.k_target;
+        #[cfg(feature = "replication-trial")]
+        let deferred = !volunteered
+            && !at_target
+            && !has_volatile_objects
+            && initial_usage.durable_object_bytes == 0
+            && self.deferral.as_ref().is_some_and(|trial| {
+                trial.defer(
+                    root_cid,
+                    &root_probe.present_holders,
+                    root_probe.complete_copy_count,
+                    self.config.k_target,
+                )
+            });
+        #[cfg(not(feature = "replication-trial"))]
+        let deferred = false;
+        if !volunteered && (at_target || deferred) {
             return Ok(Some(RootReconciliationReport {
                 root_cid: root_cid.clone(),
                 local_status: initial_local_status,
@@ -607,7 +627,7 @@ impl ReplicationEngine {
                 flushed: false,
                 budget_exhausted: false,
                 unknown_envelope_cids: Vec::new(),
-                skipped_healthy: true,
+                skipped_healthy: at_target,
             }));
         }
 

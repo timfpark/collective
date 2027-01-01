@@ -23,9 +23,12 @@ use crate::scorecard::SIMULATOR_VERSION;
 use crate::suite::{DEFAULT_FULL_ADR_SEEDS, DEFAULT_PR_SMOKE_SEEDS, SuiteTier};
 use inputs::{Arm, CASES, FACTORS, Trial};
 
-type Error = Box<dyn std::error::Error + Send + Sync>;
+pub(super) use inputs::freeze_demand;
+pub(super) use report::{check_fixture, measurements};
 
-fn digest(value: &Json) -> Result<Json, Error> {
+pub(super) type Error = Box<dyn std::error::Error + Send + Sync>;
+
+pub(super) fn digest(value: &Json) -> Result<Json, Error> {
     Ok(Json::string(sha256_hex(
         value.to_canonical_compact()?.as_bytes(),
     )))
@@ -168,7 +171,7 @@ impl Args {
                     .dir
                     .as_ref()
                     .map(|dir| dir.join(format!("{case}-{seed}.json")));
-                let row = checkpoint(path.as_deref(), &settings, key, || {
+                let row = checkpoint("sensitivity", path.as_deref(), &settings, key, || {
                     report::run(&trial, &control, &reference, &arms)
                 })
                 .map_err(|err| format!("sensitivity {case} seed {seed}: {err}"))?;
@@ -178,15 +181,15 @@ impl Args {
             }
         }
         if let Some(path) = &self.output {
-            crate::evidence::save(path, &document(&settings, runs)?)?;
+            crate::evidence::save(path, &document("sensitivity", &settings, runs)?)?;
         }
         Ok(())
     }
 }
 
-fn document(settings: &Json, runs: Vec<Json>) -> Result<String, Error> {
+fn document(kind: &str, settings: &Json, runs: Vec<Json>) -> Result<String, Error> {
     Ok(object([
-        ("kind", Json::string("sensitivity_experiment")),
+        ("kind", Json::string(format!("{kind}_experiment"))),
         ("schema_version", Json::uint(1)),
         ("simulator_version", Json::string(SIMULATOR_VERSION)),
         ("observation_parity", Json::Bool(true)),
@@ -196,7 +199,8 @@ fn document(settings: &Json, runs: Vec<Json>) -> Result<String, Error> {
     .to_canonical_compact()?)
 }
 
-fn checkpoint(
+pub(super) fn checkpoint(
+    kind: &str,
     path: Option<&Path>,
     settings: &Json,
     key: Json,
@@ -219,7 +223,7 @@ fn checkpoint(
             .take(LIMIT + 1)
             .read_to_string(&mut bytes)?;
         if bytes.len() as u64 > LIMIT {
-            return Err("oversized sensitivity checkpoint".into());
+            return Err(format!("oversized {kind} checkpoint").into());
         }
         let saved = Json::parse(&bytes)?;
         let fields = saved
@@ -228,27 +232,27 @@ fn checkpoint(
             .and_then(Json::as_array)
             .and_then(|rows| rows.first())
             .and_then(Json::as_object)
-            .ok_or("invalid sensitivity checkpoint")?;
+            .ok_or_else(|| format!("invalid {kind} checkpoint"))?;
         if fields.get("key") != Some(&key) {
-            return Err("stale inputs or mixed-build sensitivity checkpoint".into());
+            return Err(format!("stale inputs or mixed-build {kind} checkpoint").into());
         }
         let row = seal(
             fields
                 .get("result")
-                .ok_or("missing sensitivity result")?
+                .ok_or_else(|| format!("missing {kind} result"))?
                 .clone(),
         )?;
-        if document(settings, vec![row.clone()])? != bytes {
-            return Err("damaged sensitivity checkpoint".into());
+        if document(kind, settings, vec![row.clone()])? != bytes {
+            return Err(format!("damaged {kind} checkpoint").into());
         }
         println!("Reused {}", path.display());
         return Ok(row);
     }
     let row = seal(run()?)?;
     if let Some(path) = path {
-        let bytes = document(settings, vec![row.clone()])?;
+        let bytes = document(kind, settings, vec![row.clone()])?;
         if bytes.len() as u64 > LIMIT {
-            return Err("sensitivity checkpoint exceeds size limit".into());
+            return Err(format!("{kind} checkpoint exceeds size limit").into());
         }
         let mut file =
             tempfile::NamedTempFile::new_in(path.parent().ok_or("missing run directory")?)?;

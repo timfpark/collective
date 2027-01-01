@@ -196,6 +196,13 @@ pub(crate) struct Report {
 }
 
 impl Report {
+    pub(crate) fn measured_by_host(&self) -> impl Iterator<Item = (HostId, u128)> {
+        self.measurement
+            .hosts
+            .iter()
+            .map(|(&id, c)| (id, c.durable()))
+    }
+
     pub(crate) fn measured_charges(&self) -> &Charges {
         &self.measurement.aggregate
     }

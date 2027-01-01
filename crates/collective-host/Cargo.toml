@@ -11,6 +11,9 @@ description = "Core runtime-neutral host protocol orchestration, peer wire facad
 kind = "implementation"
 runtime = "deterministic"
 
+[features]
+replication-trial = []
+
 [dependencies]
 collective-object = { path = "../collective-object" }
 collective-runtime = { path = "../collective-runtime" }

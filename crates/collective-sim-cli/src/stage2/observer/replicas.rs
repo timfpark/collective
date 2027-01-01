@@ -50,6 +50,7 @@ impl Stage2ObserverState {
                 &self.honest_stores,
                 &self.sleeping_hosts,
                 &self.departed_hosts,
+                self.isolated,
             )
         {
             self.replicas = Some(Err(err));
@@ -97,6 +98,7 @@ pub(crate) struct Holding {
     reachable: bool,
     pub(crate) pinned: bool,
     pub(crate) sleeping: bool,
+    pub(crate) isolated: bool,
 }
 
 type Holders = BTreeMap<HostId, Holding>;
@@ -106,9 +108,10 @@ type Union = BTreeMap<Cid, Arc<[u8]>>;
 type Histogram = BTreeMap<usize, u64>;
 
 #[derive(Default)]
-struct Availability {
-    complete_root_copies: u64,
-    roots_in_union: u64,
+pub(crate) struct Availability {
+    pub(crate) complete_root_copies: u64,
+    pub(crate) independent_root_copies: u64,
+    pub(crate) roots_in_union: u64,
     paths_in_union: u64,
 }
 
@@ -184,6 +187,12 @@ pub(crate) struct Report {
 }
 
 impl Report {
+    pub(crate) fn roots(&self) -> impl Iterator<Item = (u64, &Availability, &Availability)> {
+        self.samples
+            .iter()
+            .map(|(&ns, s)| (ns, &s.durable, &s.accessible))
+    }
+
     fn check_bounds(&self) -> Result<(), RunError> {
         if self.samples.len() > MAX_BOUNDARIES
             || self.spare.len() > MAX_BOUNDARIES
@@ -209,7 +218,7 @@ impl Timeline {
         let mut report = Report::default();
         let mut peers = BTreeMap::new();
         let caller = sim.host_network_profile(OBSERVER)?;
-        // Smoke has fixed links, no partition events and one store per slot.
+        // This is static route eligibility. Apply outages at each sample.
         // Adjacent slots share a hypothetical site only in the domain score.
         for spec in &manifest.hosts.honest_hosts {
             let id = HostId::new(spec.index as u64);
@@ -260,6 +269,7 @@ impl Timeline {
         stores: &BTreeMap<HostId, SimLocalStore>,
         sleeping: &BTreeSet<HostId>,
         departed: &BTreeSet<HostId>,
+        isolation: Option<HostId>,
     ) -> Result<(), RunError> {
         if editions.is_empty() {
             return Ok(()); // Publication flush precedes the initial fixture registration.
@@ -308,10 +318,14 @@ impl Timeline {
                 .entry(site.disk)
                 .or_insert_with(|| HostDepartureCapacitySnapshot::from_store(store));
             let asleep = sleeping.contains(&host);
-            if at.1 != 0 && site.participant && !asleep {
+            let isolated = isolation == Some(host);
+            if at.1 != 0 && site.participant && !asleep && !isolated {
                 spare.insert(host, store.usage_snapshot().available_bytes());
             }
-            let reachable = sample.observer_running && !asleep && site.dialable;
+            let reachable = sample.observer_running
+                && !asleep
+                && site.dialable
+                && (host == OBSERVER || (!isolated && isolation != Some(OBSERVER)));
             for (cid, holders) in &mut inventory {
                 let Some(raw) = verified_durable_object(store, cid) else {
                     continue;
@@ -322,6 +336,7 @@ impl Timeline {
                         reachable,
                         pinned: snapshot.mandatory_cids.contains_key(cid),
                         sleeping: asleep,
+                        isolated,
                     },
                 );
                 if reachable {
@@ -391,6 +406,11 @@ impl Timeline {
                 }
             }
             result.complete_root_copies += complete.len() as u64;
+            result.independent_root_copies += complete
+                .iter()
+                .map(|id| self.report.sites[id].domain())
+                .collect::<BTreeSet<_>>()
+                .len() as u64;
         }
         result
     }

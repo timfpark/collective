@@ -17,6 +17,24 @@ fn observe(trial: &Trial, name: &str, arm: &Arm) -> Result<Replay, Error> {
         .reconcile_interval = arm.interval;
     m.validate_against_profile(&arm.profile)?;
     let run = replay(&m, &arm.profile, seed)?;
+    check_fixture(&m, &run)?;
+    let measured = &run.score.exposure[1];
+    let reads = &run.result.opening_speed;
+    println!(
+        "{}/{seed}/{name}: {} durable byte-ns, {:.3} surplus byte-hours, {}/{} verified reads",
+        m.name,
+        measured.durable,
+        replicas::hours(measured.surplus),
+        reads.verified_complete_reads,
+        reads.eligible_read_attempts
+    );
+    Ok(run)
+}
+
+pub(in crate::traffic::repair) fn check_fixture(
+    m: &crate::config::ScenarioManifest,
+    run: &Replay,
+) -> Result<(), Error> {
     let expected = m.dataset.initial_holder_hosts();
     let reads = &run.result.opening_speed;
     let stage = &run.result.stage2;
@@ -45,16 +63,7 @@ fn observe(trial: &Trial, name: &str, arm: &Arm) -> Result<Replay, Error> {
     {
         return Err("initial placement changed".into());
     }
-    let measured = &run.score.exposure[1];
-    println!(
-        "{}/{seed}/{name}: {} durable byte-ns, {:.3} surplus byte-hours, {}/{} verified reads",
-        m.name,
-        measured.durable,
-        replicas::hours(measured.surplus),
-        reads.verified_complete_reads,
-        reads.eligible_read_attempts
-    );
-    Ok(run)
+    Ok(())
 }
 
 fn traffic(run: &Replay) -> Json {
@@ -94,7 +103,7 @@ fn traffic(run: &Replay) -> Json {
     ])
 }
 
-fn measurements(run: &Replay) -> Json {
+pub(in crate::traffic::repair) fn measurements(run: &Replay) -> Json {
     let stage = &run.result.stage2;
     let time = &stage.storage_timeline;
     let reads = &run.result.opening_speed;

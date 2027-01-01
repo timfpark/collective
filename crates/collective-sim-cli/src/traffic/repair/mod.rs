@@ -2,6 +2,7 @@
 //! what the serialized reconciler did and which unscoped RPCs it started.
 //! Join to the replica history in `score` after the simulator has stopped.
 
+pub(crate) mod absence;
 mod report;
 mod score;
 pub(crate) mod sensitivity;
@@ -20,7 +21,9 @@ use collective_transport::PeerId;
 
 use super::{Ledger, MAX_ATTEMPTS, OP_GET_OBJECT, OP_HAS_OBJECT, Outcome, Probe};
 use crate::config::{LinkProfileConfig, ScenarioManifest};
-use crate::runner::{Experiment, RunError, run_single_seed, run_single_seed_inner};
+use crate::runner::{
+    Experiment, Isolation, RepairCapture, RunError, run_single_seed, run_single_seed_inner,
+};
 use crate::scorecard::SeedRunResult;
 use crate::stage2::{WireByteSplit, is_control_plane_op, replicas, replicas::Moment, storage};
 
@@ -44,6 +47,16 @@ fn replay(
     profile: &LinkProfileConfig,
     seed: u64,
 ) -> Result<Replay, RunError> {
+    replay_under(manifest, profile, seed, None, None)
+}
+
+fn replay_under(
+    manifest: &ScenarioManifest,
+    profile: &LinkProfileConfig,
+    seed: u64,
+    isolation: Option<Isolation>,
+    diagnostic: Option<&absence::Diagnostic>,
+) -> Result<Replay, RunError> {
     let probe = Probe::for_repairs();
     let mut replicas = replicas::Report::default();
     let mut storage = storage::Report::default();
@@ -53,14 +66,40 @@ fn replay(
         seed,
         None,
         Some(Experiment::Repairs {
-            traffic: &probe,
-            replicas: &mut replicas,
-            storage: &mut storage,
+            capture: Some(RepairCapture {
+                traffic: &probe,
+                replicas: &mut replicas,
+                storage: &mut storage,
+            }),
+            isolation,
+            diagnostic,
         }),
         #[cfg(test)]
         false,
     )?;
-    if !result.safety.all_passed() || result != run_single_seed(manifest, profile, seed)? {
+    let fresh = diagnostic.map(absence::Diagnostic::fresh);
+    let unmetered = if isolation.is_none() && diagnostic.is_none() {
+        run_single_seed(manifest, profile, seed)?
+    } else {
+        run_single_seed_inner(
+            manifest,
+            profile,
+            seed,
+            None,
+            Some(Experiment::Repairs {
+                capture: None,
+                isolation,
+                diagnostic: fresh.as_ref(),
+            }),
+            #[cfg(test)]
+            false,
+        )?
+    };
+    if !result.safety.all_passed()
+        || result != unmetered
+        || diagnostic.map(absence::Diagnostic::audit).transpose()?
+            != fresh.as_ref().map(absence::Diagnostic::audit).transpose()?
+    {
         return Err(RunError::new(format!(
             "{}/{}/{seed}: unsafe run or repair observation changed replay",
             manifest.name, profile.name

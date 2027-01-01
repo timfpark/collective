@@ -143,6 +143,27 @@ not receipt, and reassign surplus when a copy disappears. The
 of the totals. See the [fault and missing-charge tests](../../src/traffic/repair/tests.rs)
 and [independent report join](../../tests/sim_cli_e2e/stage2_dag.rs).
 
+## Separate sleep from loss
+
+Keep A and all deployable trials on the ordinary host path. The
+[driver](../../src/traffic/repair/absence/mod.rs) alone constructs a
+[diagnostic](../../src/traffic/repair/absence/diagnostic.rs) for the
+reference. The scorer projects only current absence causes by peer.
+Keep its disk map, inventories, schedules and deadlines out of that view.
+Never use the output-only repair log to make a choice. Compare each
+metered run with a fresh unmetered run, including the same network cut.
+
+The [protection scorer](../../src/traffic/repair/absence/protection.rs)
+counts independent sites with an entire edition, not replies or partial
+copies. Start the access clock even when there is no durable deficit.
+Keep the first loss clock through cancelled work. See the
+[paired cases and reproduction steps](../external/absence-experiment.md).
+
+```sh
+cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
+  --test sim_cli_e2e absence
+```
+
 ## Isolate link and timer effects
 
 The [sensitivity driver](../../src/traffic/repair/sensitivity/mod.rs)
