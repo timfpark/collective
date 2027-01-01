@@ -47,6 +47,34 @@ SCM_TRIAL_OWNER="$owner" cargo test --locked --release \
   ten_thousand_real_joins_and_drains -- --ignored
 ```
 
+### One rehearsal, not qualification
+
+At `18f7d8aa3544`, the `smoke` command above used `target/release`,
+Rust 1.100.0 (`0ef1bc386`), Apple M5 Max (18 cores), 128 GiB and macOS
+**26.7.5**, not the reference OS. Data seed 205, request seed 285,
+trial IDs 1000 and 1001. SHA-256 prefixes: driver `70950d1b81eb`,
+owner `009e4493135d`, plan `01f2feb67302`. For 1,000 roots: fixture
+`49809e88ce6e`, inputs `cc0a7c7030ad`, operations `3a9433648bbb`.
+
+All 40 primary trials completed. None of the 16 matched pairs added
+read requests or bytes. This extract shows **p50/p95 microseconds**
+(with two trials, just the minimum and maximum), worst idle and peak
+RSS in bytes and median owner CPU microseconds through drain.
+
+| Owner | Joins | Arm | Cold page | Warm page | Idle / peak RSS | CPU |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Host | 8 | Control | 1552.7/2164.5 | 119.7/125.7 | 9748480/10321920 | 13711 |
+| Host | 8 | Catalog | 1498.4/1569.7 | 100.7/104.7 | 9273344/9928704 | 13458 |
+| Host | 1,000 | Catalog | 1409.0/1713.8 | 115.8/116.7 | 10321920/10960896 | 148840 |
+| Standalone | 1,000 | Catalog | 1382.0/2340.8 | 108.8/421.5 | 9781248/10338304 | 152027 |
+
+At 1,000 the host used at most 11 comparisons per point lookup.
+While a read stalled, status took 81.7/107.7 microseconds and the first
+128 names took 106.1/134.3. Both idle samples showed two tasks,
+13 descriptors, the one confirmed listener and no TCP connections.
+No live-heap profiler was supplied. The short idle window, missing
+allocation data and two repetitions support **no winner or gain claim**.
+
 ## Operator run for SCM-6
 
 Use one clean revision on the [reference machine](../../../../docs/adrs/0045-joined-snapshot-membership.md#matched-runs):
