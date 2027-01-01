@@ -8,7 +8,7 @@ mod network;
 use std::collections::BTreeMap;
 
 use super::plan::{Metric, Plan, Schedule, Source, Suite};
-use super::{Error, Json, digest, object, sha256_hex};
+use super::{Error, Json, digest, object, profile, sha256_hex};
 use crate::compare::json_helpers::{
     reject_unknown_keys, require_field, require_object, require_sha256_hex, require_str,
     require_u64,
@@ -59,15 +59,6 @@ fn members(metric: &Metric) -> Result<usize, Error> {
         Some("1000_to_999") => Ok(1_000),
         _ => Err("unregistered membership change".into()),
     }
-}
-
-fn profile(name: &str) -> Result<&'static str, Error> {
-    Ok(match name {
-        "direct" => include_str!("../../../../../../scenarios/profiles/direct.json"),
-        "tor" => include_str!("../../../../../../scenarios/profiles/tor.json"),
-        "dual" => include_str!("../../../../../../scenarios/profiles/dual.json"),
-        _ => return Err("unregistered access profile".into()),
-    })
 }
 
 pub(super) fn plan(suite: Suite) -> Result<Plan, Error> {
