@@ -189,6 +189,10 @@ impl StoreKeyProvider for MacKeychain {
         self.create_item(SodiumProtection::fresh_identity(previous)?)
     }
 
+    fn provision_restore(&self) -> Result<Box<dyn StoreProtection>> {
+        self.create_item(SodiumProtection::fresh_identity(None)?)
+    }
+
     fn unlock(&self, identity: StoreIdentity) -> Result<Box<dyn StoreProtection>> {
         self.bind(SodiumProtection::unlock(
             identity,

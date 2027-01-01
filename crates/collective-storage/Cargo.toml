@@ -14,6 +14,7 @@ runtime = "deterministic"
 [dependencies]
 collective-object = { path = "../collective-object" }
 collective-runtime = { path = "../collective-runtime" }
+zeroize.workspace = true
 
 [lints]
 workspace = true

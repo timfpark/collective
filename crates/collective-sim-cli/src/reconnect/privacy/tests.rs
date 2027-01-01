@@ -9,12 +9,18 @@ use collective_transport::{Bytes, TransportKind};
 
 use super::*;
 use crate::config::LoadedLinkProfile;
+use crate::reconnect::{Arm, run};
 
-fn fixture() -> (Rules, Evidence) {
+fn dual() -> Network {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios/profiles/dual.json");
     let profile = LoadedLinkProfile::from_path(&path).unwrap();
-    let network = Network::new(&profile, "dual").unwrap();
-    let (rules, evidence, _) = roles::exercise(&network, 1000).unwrap();
+    Network::new(&profile, "dual").unwrap()
+}
+
+fn fixture() -> (Rules, Evidence) {
+    let (rules, evidence, _) = roles::exercise(&dual(), 1000).unwrap();
+    let coverage = evidence.inspect(&rules).expect("clean verified reads");
+    assert!(coverage.requests > coverage.established && coverage.circuit_reuses > 0);
     (rules, evidence)
 }
 
@@ -28,15 +34,49 @@ fn fails(rules: &Rules, evidence: &Evidence, expected: &str) -> String {
     };
     let reason = check();
     assert_eq!(reason, check());
-    assert!(reason.contains(expected), "{reason}");
+    assert!(reason.starts_with(expected), "{reason}");
     reason
+}
+
+#[test]
+fn hygiene_requires_both_the_verified_reads_and_the_dropped_attempt() {
+    let network = dual();
+    let plan = Plan::new(network.scope, Case::Move);
+    let mut moved = run(&network, &plan, 1000, Arm::Scoped, true)
+        .unwrap()
+        .privacy
+        .unwrap();
+    let (mut rules, evidence, _) = roles::exercise(&network, 1000).unwrap();
+    let mut roles = evidence.inspect(&rules).unwrap();
+    hygiene::fixture(&rules, &roles, &moved).unwrap();
+    let gap = |rules: &Rules, roles: &Coverage, moved: &Coverage| {
+        let check = || {
+            hygiene::fixture(rules, roles, moved)
+                .unwrap_err()
+                .to_string()
+        };
+        let reason = check();
+        assert!(reason.starts_with(COVERAGE), "{reason}");
+        assert_eq!(reason, check());
+    };
+    let dropped = std::mem::take(&mut moved.dropped_requests);
+    gap(&rules, &roles, &moved);
+    moved.dropped_requests = dropped;
+    let streams = std::mem::take(&mut roles.reused_streams);
+    gap(&rules, &roles, &moved);
+    roles.reused_streams = streams;
+    let checks = std::mem::take(&mut roles.checks);
+    gap(&rules, &roles, &moved);
+    roles.checks = checks;
+    rules.keys.pop().unwrap();
+    gap(&rules, &evidence.inspect(&rules).unwrap(), &moved);
+    rules.keys.clear();
+    fails(&rules, &evidence, COVERAGE);
 }
 
 #[test]
 fn same_window_reuses_the_channel_but_switch_reset_expiry_and_publications_cannot() {
     let (rules, mut e) = fixture();
-    let coverage = e.inspect(&rules).unwrap();
-    assert!(coverage.requests > coverage.established && coverage.circuit_reuses > 0);
     let mut readers = Vec::new();
     let mut publishers = Vec::new();
     let publisher = rules
@@ -258,6 +298,22 @@ fn leaked_keys_and_extra_pin_fields_fail_with_only_run_local_diagnostics() {
 #[test]
 fn a_clean_subset_of_the_trace_or_frame_log_is_not_a_clean_audit() {
     let (rules, mut e) = fixture();
+    let reuse = e
+        .events
+        .iter()
+        .position(|event| {
+            matches!(
+                event.kind,
+                Event::Transfer {
+                    kind: Some(collective_transport::CallKind::OpenStream),
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let event = e.events.remove(reuse);
+    fails(&rules, &e, COVERAGE);
+    e.events.insert(reuse, event);
     let last = e.events.pop().unwrap();
     fails(&rules, &e, COVERAGE);
     e.events.push(last);
@@ -278,11 +334,11 @@ fn a_clean_subset_of_the_trace_or_frame_log_is_not_a_clean_audit() {
         fails(&rules, &e, COVERAGE);
         e.capture.frames.insert(i, frame);
     }
-    e.telemetry
-        .per_host
-        .values_mut()
-        .next()
-        .unwrap()
-        .tor_circuits_reused += 1;
+    let host = *e.telemetry.per_host.keys().next().unwrap();
+    e.telemetry.per_host.get_mut(&host).unwrap().requests_failed += 1;
+    fails(&rules, &e, COVERAGE);
+    let counters = e.telemetry.per_host.get_mut(&host).unwrap();
+    counters.requests_failed -= 1;
+    counters.tor_circuits_reused += 1;
     fails(&rules, &e, COVERAGE);
 }

@@ -56,7 +56,12 @@ impl fmt::Display for LinuxCustodyError {
                     or restore a verified backup",
                 self.0
             ),
-            CannotVerifyStore | EntropyUnavailable | LookupCollision => self.0.fmt(f),
+            CannotVerifyStore
+            | EntropyUnavailable
+            | LookupCollision
+            | InvalidBackupKey
+            | CannotVerifyBackup
+            | ReconciliationRequired => self.0.fmt(f),
         }
     }
 }
@@ -179,6 +184,11 @@ impl StoreKeyProvider for LinuxSecretService {
             self.verify_uninitialized()?;
         }
         self.create_item(SodiumProtection::fresh_identity(previous)?)
+    }
+
+    fn provision_restore(&self) -> Result<Box<dyn StoreProtection>> {
+        self.confirm.as_ref().ok_or(ProtectionError::Denied)?;
+        self.create_item(SodiumProtection::fresh_identity(None)?)
     }
 
     fn unlock(&self, identity: StoreIdentity) -> Result<Box<dyn StoreProtection>> {

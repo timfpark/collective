@@ -76,7 +76,9 @@ impl Session {
     }
 
     pub(super) fn dirty(&self) -> bool {
-        !self.staged.is_empty() || self.live.pages.len() != self.flushed.pages.len()
+        !self.staged.is_empty()
+            || self.live.pages.len() != self.flushed.pages.len()
+            || self.live.pending_restore != self.flushed.pending_restore
     }
 
     pub(super) fn usage(&mut self) -> Result<StorageUsage> {
@@ -316,6 +318,7 @@ impl Session {
         }
         self.lease.recheck()?;
         self.db.files.check()?;
+        self.owner.check()?;
         let pending = self
             .head
             .decision
@@ -326,6 +329,7 @@ impl Session {
             self.head = Head::install(
                 &self.db.files.dir,
                 self.lease.as_ref(),
+                &self.owner,
                 Some(&self.head),
                 pending,
             )?;
@@ -355,6 +359,7 @@ impl Session {
         self.head = Head::install(
             &self.db.files.dir,
             self.lease.as_ref(),
+            &self.owner,
             Some(&self.head),
             selected,
         )?;

@@ -25,14 +25,21 @@ Opt-in
 [public and keyed library reads](./docs/external/README.md#replay-the-library-fixtures),
 [offline recipient envelopes](./docs/external/recipient-experiment.md),
 [traffic attribution](./docs/external/traffic-experiment.md),
+[per-host capacity and sender load](./docs/external/fairness-experiment.md),
 [durable storage breakdowns](./docs/external/storage-experiment.md),
+[hosting costs at different scales](./docs/external/hosting-experiment.md),
+[cost calibration and sparse reads at scale](./docs/external/scale-experiment.md),
 [separate blog publication history](./docs/external/publication-experiment.md),
 [catching up after an absence](./docs/external/catch-up-experiment.md),
 [first-peer searches](./docs/external/bootstrap-experiment.md),
 [verified reconnects and scoped traffic audits](./docs/external/reconnect-experiment.md),
 [filesystem reads](./docs/external/filesystem-read.md),
 [whole-DAG replica timelines](./docs/external/replica-experiment.md),
+[repair decisions and costs](./docs/external/repair-experiment.md),
+[sleep versus permanent loss](./docs/external/absence-experiment.md),
+[transport sensitivity](./docs/external/sensitivity-experiment.md),
 [90-day sleep and return schedules](./docs/external/calendar-experiment.md),
+[shared outages and available capacity](./docs/external/population-experiment.md),
 [partition experiments](./docs/external/shard-experiments.md),
 [shard transfers](./docs/external/transfer-experiment.md), and
 [paired recovery experiments](./docs/external/recovery-experiments.md)
@@ -41,6 +48,10 @@ The [public archive corpus](./docs/external/filesystem-corpus.md) generates
 shared filesystem inputs, checks the draft reader, compares fixed and
 content-defined file cuts and tests whether [incremental edits](./docs/external/filesystem-corpus.md#incremental-rechunking)
 publish the same snapshot as a clean import.
+Its [membership fixtures](./docs/external/filesystem-corpus.md#many-snapshots-few-active-reads)
+vary the number of distinct snapshots independently of active reads.
+The [membership experiment](./docs/external/membership-experiment.md)
+replays them against the temporary catalog and an eight-slot control.
 The [archive experiment](./docs/external/filesystem-experiment.md) measures
 those reads before and after browsing and with the data retained. Its
 [personal web cases](./docs/external/filesystem-experiment.md#personal-web)

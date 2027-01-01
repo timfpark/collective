@@ -10,11 +10,11 @@
 //! Core modules:
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
-//!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `filesystem-experiment`, `directory-experiment`,
+//!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `membership-experiment`, `filesystem-experiment`, `directory-experiment`,
 //!   `filesystem-benchmark`, `compression-experiment`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
-//!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`,
+//!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`, `hosting-experiment`, `scale-experiment`, `repair-experiment`, `absence-experiment`, `sensitivity-experiment`, `fairness-experiment`,
 //!   `publication-experiment`, `catch-up-experiment`, `recipient-experiment`, `content-encryption-experiment`, `dpc-experiment`,
-//!   `calendar-experiment`, `compare`, `product-evidence`, `record`, and `history`.
+//!   `calendar-experiment`, `population-experiment`, `compare`, `product-evidence`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
 //! - `reconnect`: verified returns to a known service with and without scoped updates.
 //! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
@@ -45,7 +45,8 @@
 //! - `filesystem`: supplemental verified reads and a layout-independent archive corpus.
 //! - `recovery`: separate full-copy vs hybrid trials on fixed ADR 0015 cuts.
 //! - `transfer`: paired shard admissions under source loss, optionally pipelined.
-//! - `traffic`: opt-in per-request attribution for the whole-DAG smoke scenario.
+//! - `traffic`: whole-DAG request attribution, repair costs and transport sensitivity.
+//! - `hosting`: matched whole-DAG storage, traffic and protocol-state measurements.
 //! - `fixture`: internal Stage 1 library workload fixture
 //!   (`Collection` -> `Book` -> `Page`) in the namespaced draft
 //!   (`0x82`) layered over `collective-host`'s schema-agnostic Merkle
@@ -74,7 +75,7 @@
 //!   Merkle-path survival verification and retirement orphan reconciliation
 //!   (`survival.rs`), bounded exact post-departure redundancy placement search
 //!   (`placement.rs`), opt-in whole-DAG replica timelines (`observer/replicas.rs`),
-//!   durable storage attribution (`observer/storage.rs`),
+//!   durable storage attribution (`observer/storage.rs`), per-host load (`observer/fairness.rs`),
 //!   and separated unit tests (`tests.rs`).
 //! - `suite`: ADR 0008 `smoke`, `full`, and `holdout` suite orchestration with
 //!   repeatable `--scenario` filtering, `--extra-seeds` holdout injection,
@@ -92,6 +93,7 @@ mod filesystem;
 mod fixture;
 #[cfg(test)]
 mod fixture_tests;
+mod hosting;
 mod json;
 mod library_replay;
 mod milestone;
@@ -145,6 +147,16 @@ fn main() -> ExitCode {
         Ok(CliCommand::FilesystemCorpus { case, output }) => {
             finish_experiment(filesystem::corpus::execute(case, output.as_deref()))
         }
+        Ok(CliCommand::MembershipCorpus {
+            count,
+            max_generated,
+            output,
+        }) => finish_experiment(filesystem::corpus::membership::execute(
+            count,
+            max_generated,
+            output.as_deref(),
+        )),
+        Ok(CliCommand::MembershipExperiment(args)) => finish_experiment(args.execute()),
         Ok(CliCommand::FilesystemBenchmark(args)) => finish_experiment(args.execute()),
         #[cfg(feature = "dpc-trial")]
         Ok(CliCommand::DpcExperiment(args)) => finish_experiment(args.execute()),
@@ -222,6 +234,26 @@ fn main() -> ExitCode {
         Ok(CliCommand::TrafficExperiment { seeds, output }) => {
             finish_experiment(traffic::execute(&seeds, output.as_deref()))
         }
+        Ok(CliCommand::HostingExperiment { seeds, output }) => {
+            finish_experiment(hosting::execute(&seeds, output.as_deref()))
+        }
+        Ok(CliCommand::ScaleExperiment(args)) => finish_experiment(args.execute()),
+        Ok(CliCommand::RepairExperiment { seeds, output }) => {
+            finish_experiment(traffic::repair::execute(&seeds, output.as_deref()))
+        }
+        Ok(CliCommand::AbsenceExperiment {
+            seeds,
+            run_dir,
+            output,
+        }) => finish_experiment(traffic::repair::absence::execute(
+            seeds,
+            run_dir.as_deref(),
+            output.as_deref(),
+        )),
+        Ok(CliCommand::SensitivityExperiment(args)) => finish_experiment(args.execute()),
+        Ok(CliCommand::FairnessExperiment { seeds, output }) => {
+            finish_experiment(stage2::fairness::execute(&seeds, output.as_deref()))
+        }
         Ok(CliCommand::PublicationExperiment { output }) => {
             finish_experiment(filesystem::corpus::publication::execute(output.as_deref()))
         }
@@ -236,6 +268,9 @@ fn main() -> ExitCode {
             filesystem::corpus::content::execute(local, output.as_deref()),
         ),
         Ok(CliCommand::CalendarExperiment(args)) => finish_experiment(args.execute()),
+        Ok(CliCommand::PopulationExperiment { seeds, output }) => finish_experiment(
+            runner::calendar::population::execute(&seeds, output.as_deref()),
+        ),
         Ok(CliCommand::ShardExperiment(args)) => finish_experiment(experiment::execute(&args)),
         Ok(CliCommand::Compare(args)) => execute_compare(&args),
         Ok(CliCommand::ProductEvidence(args)) => finish_experiment(args.execute()),

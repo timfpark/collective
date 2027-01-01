@@ -11,7 +11,7 @@ use collective_object::{Cid, FormatPolicy, ObjectError, ObjectRef};
 use zeroize::Zeroizing;
 
 use super::directory::{Directory, EntryKind};
-use super::file::{Data, File, FilePart, FileSchema};
+use super::file::{Data, File, FilePart, FileSchema, MAX_FILE_BYTES};
 use super::{path_components, require_draft};
 use crate::EntityError;
 
@@ -385,6 +385,15 @@ impl File {
                         source,
                     })?,
             };
+            // Uneven parts can make Vec double past the entire draft file
+            // budget. Grow from verified slices, capping that last resize.
+            if bytes.capacity() > MAX_FILE_BYTES as usize / 2
+                && slice.len() > bytes.capacity() - bytes.len()
+                && range.end - range.start <= MAX_FILE_BYTES
+            {
+                let remaining = (range.end - range.start) as usize - bytes.len();
+                bytes.reserve_exact(remaining);
+            }
             bytes.extend_from_slice(&data.as_bytes()[slice]);
             if index < last_use[cid] {
                 repeated.insert(cid, data);

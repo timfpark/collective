@@ -2,6 +2,7 @@
 //! `Stage2ObserverState`), active edition state (`LogicalLeafEntry`,
 //! `ActiveEdition`), and `SamplingLocalStore` wrapper (ADR 0008).
 
+pub(crate) mod fairness;
 pub(crate) mod replicas;
 pub(crate) mod storage;
 
@@ -14,7 +15,7 @@ use collective_runtime::{BoxFuture, CancellationToken, Clock};
 use collective_sim::{HostId, HostNetworkTelemetry, SimLocalStore, SimPeerTransport};
 use collective_storage::{LocalStore, LocalStoreError, MetadataNamespace, StorageUsage};
 
-use crate::traffic::{Origin, Probe};
+use crate::traffic::{Origin, Probe, repair::absence::Diagnostic};
 
 use super::placement::{
     DepartureWaveError, HostDepartureCapacitySnapshot, MAX_PLACEMENT_SEARCH_NODES,
@@ -189,6 +190,9 @@ struct ActiveEditTracker {
 
 struct Stage2ObserverState {
     traffic: Option<Probe>,
+    diagnostic: Option<Diagnostic>,
+    isolated: Option<HostId>,
+    fairness: Option<fairness::Capture>,
     honest_stores: BTreeMap<HostId, SimLocalStore>,
     honest_transports: BTreeMap<HostId, SimPeerTransport>,
     sleeping_hosts: BTreeSet<HostId>,
@@ -291,6 +295,13 @@ impl Stage2ObserverState {
     }
 
     fn record_diagnostics_locked(&mut self, at_ns: u64) {
+        if let Some(reference) = &self.diagnostic {
+            reference.update(
+                self.sleeping_hosts.iter().map(|id| id.to_peer_id()),
+                self.isolated.map(|id| id.to_peer_id()),
+                self.departed_hosts.iter().map(|id| id.to_peer_id()),
+            );
+        }
         self.record_replicas(at_ns);
         self.record_storage_breakdown(at_ns);
     }
@@ -481,6 +492,9 @@ impl Stage2Observer {
         Self {
             inner: Arc::new(Mutex::new(Stage2ObserverState {
                 traffic: None,
+                diagnostic: None,
+                isolated: None,
+                fairness: None,
                 honest_stores,
                 honest_transports,
                 sleeping_hosts: BTreeSet::new(),
@@ -520,6 +534,19 @@ impl Stage2Observer {
             .lock()
             .expect("stage2 observer lock poisoned")
             .traffic = Some(probe);
+    }
+
+    pub(crate) fn enable_diagnostic(&self, reference: Diagnostic) {
+        self.inner
+            .lock()
+            .expect("stage2 observer lock poisoned")
+            .diagnostic = Some(reference);
+    }
+
+    pub(crate) fn on_isolation(&self, host: Option<HostId>, at_ns: u64) {
+        let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
+        state.isolated = host;
+        state.record_diagnostics_locked(at_ns);
     }
 
     #[cfg(test)]
@@ -763,22 +790,16 @@ impl Stage2Observer {
         if !usage.is_within_budget() || durable_bytes > usage.budget_bytes {
             state.departed_budget_violations = state.departed_budget_violations.saturating_add(1);
         }
-        let durable_pins = store.durable_pinned_cids();
-        let live_cids = store.live_object_cids();
-        if let Some(expected_pins) = state.expected_pinned_cids.get(&host_id).cloned() {
-            let expected_present = state
-                .expected_pinned_objects
-                .get(&host_id)
-                .cloned()
-                .unwrap_or_default();
-            for pin_cid in &expected_pins {
-                let pin_intact = durable_pins.contains(pin_cid);
-                let obj_intact = !expected_present.contains(pin_cid)
-                    || (store.contains_durable_object(pin_cid) && live_cids.contains(pin_cid));
-                if !pin_intact || !obj_intact {
-                    state.departed_pinned_evictions =
-                        state.departed_pinned_evictions.saturating_add(1);
-                }
+        if let Some(expected) = state.expected_pinned_cids.get(&host_id) {
+            let present = state.expected_pinned_objects.get(&host_id);
+            let checked_present = present.is_some();
+            let evictions = pinned_evictions(&store, &store.live_object_cids(), expected, present);
+            state.departed_pinned_evictions =
+                state.departed_pinned_evictions.saturating_add(evictions);
+            if checked_present && let Some(capture) = &mut state.fairness {
+                capture
+                    .departed_pins
+                    .insert(host_id, (usage.pinned_count, evictions));
             }
         }
         for cid in store.durable_object_cids() {
@@ -1238,9 +1259,11 @@ impl Stage2Observer {
         let mut per_host_window_wire = BTreeMap::new();
         let mut community_window_wire = WireByteSplit::default();
         let mut community_total_wire = WireByteSplit::default();
+        let mut total_uplink_queue_wait_ns = 0;
 
         for (&host_id, transport) in &state.honest_transports {
             let tel_end = transport.telemetry();
+            total_uplink_queue_wait_ns += tel_end.uplink_queue_wait_ns;
             let total_split = WireByteSplit::from_per_operation(&tel_end.per_operation);
             community_total_wire = community_total_wire.saturating_add(total_split);
 
@@ -1366,6 +1389,7 @@ impl Stage2Observer {
             repair_window_wire,
             steady_state_window_wire,
             community_total_wire,
+            total_uplink_queue_wait_ns,
             replication,
             editions,
             departures,
@@ -1375,6 +1399,23 @@ impl Stage2Observer {
             sleep_outages: state.sleep_outages.clone(),
         })
     }
+}
+
+pub(crate) fn pinned_evictions(
+    store: &SimLocalStore,
+    live_cids: &BTreeSet<Cid>,
+    expected: &BTreeSet<Cid>,
+    expected_present: Option<&BTreeSet<Cid>>,
+) -> u64 {
+    let durable_pins = store.durable_pinned_cids();
+    expected
+        .iter()
+        .filter(|cid| {
+            !durable_pins.contains(*cid)
+                || (expected_present.is_some_and(|set| set.contains(*cid))
+                    && !(store.contains_durable_object(cid) && live_cids.contains(*cid)))
+        })
+        .count() as u64
 }
 
 // ---------------------------------------------------------------------------

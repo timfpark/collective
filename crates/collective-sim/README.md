@@ -10,7 +10,8 @@
 `collective-sim` runs single-threaded discrete-event simulations with virtual
 time, seeded per-host randomness, task groups, crash-consistent storage, and
 simulated peer transport. It records trace fingerprints and wire traffic for
-repeatable comparisons. An opt-in experiment runs several scoped services,
+repeatable comparisons. A scenario can also measure each host's time online,
+uploads and storage peaks. An opt-in experiment runs several scoped services,
 readers, and publishers on one simulated machine
 ([ADR 0005](../../docs/adrs/0005-deterministic-simulated-network.md),
 [ADR 0006](../../docs/adrs/0006-transport-independent-service-interfaces.md),

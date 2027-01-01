@@ -16,9 +16,9 @@ use super::{
     RetentionSource, Rotation, STORE, io_error, lock, retirement,
 };
 #[cfg(target_os = "linux")]
-use crate::LinuxSecretService as Provider;
+pub(super) use crate::LinuxSecretService as Provider;
 #[cfg(target_os = "macos")]
-use crate::MacKeychain as Provider;
+pub(super) use crate::MacKeychain as Provider;
 use crate::signing::{DailyKey, Lookup, SigningProvider};
 use crate::{PrivateDirectory, Result};
 
@@ -57,8 +57,8 @@ impl<P: Custody + SigningProvider> SigningProvider for AccountSigners<'_, P> {
 /// Reserve the stable account directory *before* connecting to a key
 /// provider. Opening or provisioning consumes this same lock without a gap.
 pub struct LockedAccount<'a> {
-    account: &'a PrivateDirectory,
-    owner: AccountLock,
+    pub(super) account: &'a PrivateDirectory,
+    pub(super) owner: AccountLock,
 }
 
 impl LockedAccount<'_> {
@@ -200,7 +200,18 @@ impl FsLocalStore {
     pub(crate) fn retire(self, provider: &impl GenerationProvider) -> Result<()> {
         self.apply(|store| {
             provider.authorize_change()?;
-            self.flush_locked(store)?;
+            let needs_flush = store.access(|s| {
+                if s.flushed.pending_restore.is_none() {
+                    Ok(true)
+                } else if s.dirty() {
+                    Err(LocalStoreError::Busy)
+                } else {
+                    Ok(false)
+                }
+            })?;
+            if needs_flush {
+                self.flush_locked(store)?;
+            }
             retirement::begin(
                 store.0.take().ok_or(LocalStoreError::OutcomeUnknown)?,
                 provider,
@@ -214,12 +225,12 @@ impl FsLocalStore {
     pub fn collect_garbage(&self) -> Result<StorageUsage> {
         self.apply(|store| {
             store
-                .access(|s| s.collect(self.retentions.as_deref()))?
+                .write(|s| s.collect(self.retentions.as_deref()))?
                 .into_result()
         })
     }
 
-    fn apply<T>(&self, op: impl FnOnce(&mut ObjectStore) -> Result<T>) -> Result<T> {
+    pub(super) fn apply<T>(&self, op: impl FnOnce(&mut ObjectStore) -> Result<T>) -> Result<T> {
         let mut state = self
             .gate
             .lock()
@@ -257,7 +268,7 @@ impl FsLocalStore {
 
     fn flush_locked(&self, store: &mut ObjectStore) -> Result<()> {
         store
-            .access(|s| match s.check_deletions(self.retentions.as_deref()) {
+            .write(|s| match s.check_deletions(self.retentions.as_deref()) {
                 Ok(Step::Done(())) => Ok(Step::Done(())),
                 Ok(Step::Refused(error)) => {
                     s.discard_batch();
@@ -317,7 +328,7 @@ impl LocalStore for FsLocalStore {
         self.run(move |store| {
             super::check_cid(cid)?;
             store
-                .access(|s| s.check_delete(cid, self.retentions.as_deref()))?
+                .write(|s| s.check_delete(cid, self.retentions.as_deref()))?
                 .into_result()?;
             store.delete_object(cid)
         })

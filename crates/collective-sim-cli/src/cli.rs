@@ -16,12 +16,14 @@ use crate::evidence::Evidence;
 use crate::experiment::ExperimentArgs;
 use crate::filesystem::corpus::benchmark::Benchmark;
 use crate::filesystem::corpus::shards::Factor;
-use crate::filesystem::corpus::{Case, directories, gate};
+use crate::filesystem::corpus::{Case, directories, gate, membership};
+use crate::hosting::scale;
 use crate::milestone::{MetricSelector, normalize_suite_name, validate_milestone_id};
 #[cfg(feature = "recipient-trial")]
 use crate::recipient::Mode as RecipientMode;
 use crate::runner::calendar;
 use crate::suite::DEFAULT_PR_SMOKE_SEEDS;
+use crate::traffic::repair::sensitivity;
 
 /// Maximum seeds expanded by a single `--seeds start..=end` range token to
 /// guard against accidental multi-million allocations.
@@ -49,6 +51,12 @@ pub enum CliCommand {
         case: Case,
         output: Option<PathBuf>,
     },
+    MembershipCorpus {
+        count: u32,
+        max_generated: u32,
+        output: Option<PathBuf>,
+    },
+    MembershipExperiment(membership::trial::Args),
     FilesystemBenchmark(Benchmark),
     #[cfg(feature = "dpc-trial")]
     DpcExperiment(crate::filesystem::corpus::dpc::Args),
@@ -104,6 +112,25 @@ pub enum CliCommand {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
     },
+    HostingExperiment {
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
+    ScaleExperiment(scale::Args),
+    RepairExperiment {
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
+    AbsenceExperiment {
+        seeds: Vec<u64>,
+        run_dir: Option<PathBuf>,
+        output: Option<PathBuf>,
+    },
+    SensitivityExperiment(sensitivity::Args),
+    FairnessExperiment {
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
     PublicationExperiment {
         output: Option<PathBuf>,
     },
@@ -120,6 +147,10 @@ pub enum CliCommand {
         output: Option<PathBuf>,
     },
     CalendarExperiment(calendar::Args),
+    PopulationExperiment {
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
     ShardExperiment(Box<ExperimentArgs>),
     Compare(CompareArgs),
     ProductEvidence(product::Args),
@@ -256,6 +287,8 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli library-replay [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-read [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli filesystem-corpus [--case <quick|personal-web-tiny|personal-web|edits|parts|million|history|fill|chunks|hybrid|sizes|trees|combined|catalogs|manifests>] [--output <json>]\n  \
+     collective-sim-cli filesystem-corpus --memberships <n> [--max-generated <n>] [--output <json>]\n  \
+     collective-sim-cli membership-experiment <smoke|full|stress> --output <json>\n  \
      collective-sim-cli filesystem-benchmark --case <sizes|trees|combined|quick|million|personal-web-tiny|personal-web> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--fsx-19 <dry-run|measure>] [--output <json>]\n  \
      collective-sim-cli compression-experiment [--case <personal-web-tiny|personal-web>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli dpc-experiment <smoke|full> --run-dir <dir> [--jobs <n>]\n  \
@@ -277,11 +310,18 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli replica-experiment [--diagnostics] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli storage-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli traffic-experiment [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli hosting-experiment [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli scale-experiment --run-dir <dir> [--seeds <list>] [--check]\n  \
+     collective-sim-cli repair-experiment [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli absence-experiment [--seeds <list>] [--run-dir <dir>] [--output <json>]\n  \
+     collective-sim-cli sensitivity-experiment [--case <name>] [--vary <factor>] [--seeds <list>] [--run-dir <dir>] [--output <json>]\n  \
+     collective-sim-cli fairness-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli publication-experiment [--output <json>]\n  \
      collective-sim-cli catch-up-experiment [--output <json>]\n  \
      collective-sim-cli recipient-experiment [--seeds <list> | --benchmark <mlkem768|xwing>] [--output <json>]\n  \
      collective-sim-cli content-encryption-experiment [--local] [--output <json>]\n  \
      collective-sim-cli calendar-experiment --run-dir <dir> [--seeds <list>] [--partition <I/N> | --check]\n  \
+     collective-sim-cli population-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli shard-experiment <smoke|full|holdout> --vary <factor> --output <json> [--jobs <n>] [--target-bytes <n>] [--scenario <name>]... [--seeds <list>] [--shape <deep|wide>]\n  \
      collective-sim-cli recovery-experiment <smoke|full|holdout> --output <json> [--k <sources>] [--m <parity>] [--hot-replicas <n>] [--boundary-tier <off|coded|full>] [--jobs <n>] [--scenario <name>]... [--seeds <list>]\n  \
      collective-sim-cli compare --baseline <path> --candidate <path> --thresholds <path> [--markdown-out <path>] [--json-out <path>] [--allow-rebaseline-audit]\n  \
@@ -308,6 +348,8 @@ pub fn usage_text() -> &'static str {
        --output <json>            Optional output path for combined canonical JSON scorecard\n\n\
      Public archive inputs (outside the scorecard):\n  \
        filesystem-corpus          Generate logical editions and check public snapshot identity locally\n  \
+       --memberships <n>          Instead of --case, generate 0..=1000000 distinct snapshot bindings and access answers, not joins\n  \
+       --max-generated <n>        Stop after n bindings; a truncated fixture fails without a replay fingerprint\n  \
        filesystem-benchmark       Local CPU, peak RSS and temporary I/O only; 3..=9 repeats (default 5)\n  \
        --fsx-19 <dry-run|measure> Combined only, 5 repeats. Check resources or collect matched cold-read proxies.\n  \
                                   Use private local TMPDIR; macOS requires --features macos-cold-io.\n  \
@@ -326,6 +368,7 @@ pub fn usage_text() -> &'static str {
      Supplemental fixtures (paired direct and simulated Tor, outside the scorecard):\n  \
        library-replay             Verify public and keyed library citations\n  \
        filesystem-read            List, open and reread a verified file\n  \
+       membership-experiment      Replay eight slots vs the temporary catalog; fixed seeds, no Holdout. Stress is bounded and unscored.\n  \
        filesystem-experiment      Measure cold, after-listing and retained reads; --case parallel compares one vs four concurrent index page requests; --case batch adds bounded multi-get\n  \
        filesystem-shard-experiment Compare one public layout choice on fixed full-copy shard placement\n  \
        directory-experiment       Compare directory proofs, listings and edits\n  \
@@ -339,6 +382,16 @@ pub fn usage_text() -> &'static str {
        --diagnostics              Include bounded synthetic host/CID changes in replica-experiment JSON\n  \
        storage-experiment         Break down Stage 2 smoke durable byte-time by content and retention\n  \
        traffic-experiment         Attribute Stage 2 smoke traffic by initiating work and charged interface\n  \
+       hosting-experiment         Separate hosting costs in a bounded, matched Stage 2 scale sweep\n  \
+       scale-experiment           Calibrate costs and replay sparse reads at scale; --check verifies a completed run\n  \
+       repair-experiment          Match whole-DAG repair decisions to durable copies and wire costs\n  \
+       absence-experiment         Pair ordinary repair with a diagnostic sleep/loss reference (1000..=1004)\n  \
+       sensitivity-experiment     Vary one condition at a time on the same disks and requests\n  \
+       --case <name>              no-churn, sleep, permanent-loss, simultaneous-repair (default: all)\n  \
+       --vary <factor>            latency, bandwidth, loss, nat, request-timeout, reconcile-interval (default: all)\n  \
+       --run-dir <dir>            Resume by case and seed; required for sensitivity seeds 10000..=10019\n  \
+       fairness-experiment        Measure per-host capacity and sender load on the Stage 2 smoke control\n  \
+       population-experiment      Replay 90 days of correlated availability, contact observations and capacity\n  \
        publication-experiment     Compare separate and public-only blog histories (fixed 20 pairs; no --seeds)\n  \
        catch-up-experiment        Compare fixed, following and every-release blog reads (fixed 20 pairs; no --seeds)\n  \
        recipient-experiment       With --features recipient-trial: compare synthetic offline grants; --benchmark measures one profile locally instead\n  \
@@ -372,7 +425,7 @@ pub fn usage_text() -> &'static str {
        --json-out <path>          Optional output path for canonical JSON comparison record\n  \
        --allow-rebaseline-audit   Permit provenance drift for explicit re-baseline audits\n\n\
      Product evidence (opt-in, separate from compare):\n  \
-       --case <id>                synthetic-v1, synthetic-v2, public-preview-v1 or access-revocation-v1\n  \
+       --case <id>                synthetic-v1, synthetic-v2, public-preview-v1, access-revocation-v1 or membership-v1\n  \
        --control                  Produce the synthetic control instead of the change\n  \
        --baseline-case <id>       Validate the reference against a previous registered plan\n\n\
      Record options:\n  \
@@ -421,7 +474,10 @@ where
         "full" => parse_full_args(&items[1..]),
         "holdout" => parse_holdout_args(&items[1..]),
         "calendar-experiment" => calendar::Args::parse(&items[1..]),
+        "scale-experiment" => scale::Args::parse(&items[1..]),
+        "sensitivity-experiment" => sensitivity::Args::parse(&items[1..]),
         "filesystem-benchmark" => Benchmark::parse(&items[1..]),
+        "membership-experiment" => membership::trial::Args::parse(&items[1..]),
         #[cfg(feature = "compression-trial")]
         "compression-experiment" => parse_fixture_args("compression-experiment", &items[1..]),
         #[cfg(not(feature = "compression-trial"))]
@@ -470,6 +526,11 @@ where
         | "replica-experiment"
         | "storage-experiment"
         | "traffic-experiment"
+        | "hosting-experiment"
+        | "repair-experiment"
+        | "absence-experiment"
+        | "fairness-experiment"
+        | "population-experiment"
         | "publication-experiment"
         | "catch-up-experiment"
         | "content-encryption-experiment"
@@ -480,7 +541,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'hosting-experiment', 'scale-experiment', 'repair-experiment', 'absence-experiment', 'sensitivity-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -488,7 +549,10 @@ where
 
 fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, CliError> {
     let mut seeds = None;
+    let mut run_dir = None;
     let mut case = None;
+    let mut memberships = None;
+    let mut max_generated = None;
     let mut factor = None;
     let mut layouts: Option<&[Layout]> = None;
     let mut output = None;
@@ -505,6 +569,23 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             .map_or((token.as_str(), None), |(f, v)| (f, Some(v)));
         match flag {
             "-h" | "--help" => return Ok(CliCommand::Help),
+            "--memberships" | "--max-generated" if command == "filesystem-corpus" => {
+                let value = if flag == "--memberships" {
+                    &mut memberships
+                } else {
+                    &mut max_generated
+                };
+                if value.is_some() {
+                    return Err(CliError::new(format!("duplicate {flag}")));
+                }
+                let raw = take_flag_value(items, &mut idx, inline, flag)?;
+                *value = Some(
+                    raw.parse::<u32>()
+                        .ok()
+                        .filter(|&n| n <= membership::MAX_MEMBERSHIPS)
+                        .ok_or_else(|| CliError::new(format!("expected {flag} 0..=1000000")))?,
+                );
+            }
             "--vary" if command == "filesystem-shard-experiment" => {
                 if factor.is_some() {
                     return Err(CliError::new("duplicate --vary"));
@@ -619,8 +700,20 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                 }
                 diagnostics = true;
             }
+            "--run-dir" if command == "absence-experiment" && run_dir.is_none() => {
+                let path = take_flag_value(items, &mut idx, inline, flag)?;
+                if inline.is_none() && path.starts_with('-') {
+                    return Err(CliError::new("missing --run-dir value"));
+                }
+                run_dir = Some(PathBuf::from(path));
+            }
             "--seeds" if seeds.is_none() => {
-                let selected = parse_seed_list(&take_flag_value(items, &mut idx, inline, flag)?)?;
+                let raw = take_flag_value(items, &mut idx, inline, flag)?;
+                let selected = if command == "absence-experiment" {
+                    parse_bounded_seeds(&raw, flag, DEFAULT_PR_SMOKE_SEEDS.len())?
+                } else {
+                    parse_seed_list(&raw)?
+                };
                 if selected.iter().any(|s| !DEFAULT_PR_SMOKE_SEEDS.contains(s)) {
                     return Err(CliError::new(format!(
                         "{command} seeds must be in 1000..=1004"
@@ -629,9 +722,11 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                 seeds = Some(selected);
             }
             "--output" if output.is_none() => {
-                output = Some(PathBuf::from(take_flag_value(
-                    items, &mut idx, inline, flag,
-                )?));
+                let path = take_flag_value(items, &mut idx, inline, flag)?;
+                if command == "absence-experiment" && inline.is_none() && path.starts_with('-') {
+                    return Err(CliError::new("missing --output value"));
+                }
+                output = Some(PathBuf::from(path));
             }
             "--seeds" | "--output" => return Err(CliError::new(format!("duplicate {flag}"))),
             _ => {
@@ -641,6 +736,21 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
         idx += 1;
     }
     if command == "filesystem-corpus" {
+        if let Some(count) = memberships {
+            if case.is_some() {
+                return Err(CliError::new(
+                    "--memberships cannot be combined with --case",
+                ));
+            }
+            return Ok(CliCommand::MembershipCorpus {
+                count,
+                max_generated: max_generated.unwrap_or(membership::MAX_MEMBERSHIPS),
+                output,
+            });
+        }
+        if max_generated.is_some() {
+            return Err(CliError::new("--max-generated requires --memberships"));
+        }
         return Ok(CliCommand::FilesystemCorpus {
             case: case.unwrap_or(Case::Quick),
             output,
@@ -675,6 +785,15 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
         "bootstrap-experiment" => CliCommand::BootstrapExperiment { seeds, output },
         "storage-experiment" => CliCommand::StorageExperiment { seeds, output },
         "traffic-experiment" => CliCommand::TrafficExperiment { seeds, output },
+        "hosting-experiment" => CliCommand::HostingExperiment { seeds, output },
+        "repair-experiment" => CliCommand::RepairExperiment { seeds, output },
+        "absence-experiment" => CliCommand::AbsenceExperiment {
+            seeds,
+            run_dir,
+            output,
+        },
+        "fairness-experiment" => CliCommand::FairnessExperiment { seeds, output },
+        "population-experiment" => CliCommand::PopulationExperiment { seeds, output },
         "reconnect-experiment" => CliCommand::ReconnectExperiment {
             seeds,
             output,

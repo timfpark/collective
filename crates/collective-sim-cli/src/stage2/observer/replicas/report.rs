@@ -17,7 +17,7 @@ use super::{Availability, Histogram, OBSERVER, Report, Sample};
 const SCENARIO: &str = "stage2-edits-and-departures";
 const NS_PER_HOUR: u64 = 3_600_000_000_000;
 
-fn hours(byte_ns: u128) -> f64 {
+pub(crate) fn hours(byte_ns: u128) -> f64 {
     byte_ns as f64 / NS_PER_HOUR as f64
 }
 
@@ -70,17 +70,31 @@ impl Exposure {
 }
 
 impl Report {
-    pub(super) fn window(&self, start: u64, end: u64, k: usize) -> Json {
+    fn intervals(&self, start: u64, end: u64) -> impl Iterator<Item = (&Sample, u64)> {
+        self.samples
+            .iter()
+            .zip(self.samples.iter().skip(1))
+            .filter_map(move |((&at, sample), (&next, _))| {
+                let dt = next.min(end).saturating_sub(at.max(start));
+                (dt > 0).then_some((sample, dt))
+            })
+    }
+
+    pub(crate) fn actual_byte_ns(&self, start: u64, end: u64, k: usize) -> (u128, u128) {
+        let mut actual = Exposure::default();
+        for (sample, dt) in self.intervals(start, end) {
+            actual.add(&sample.actual, k, u128::from(dt));
+        }
+        (actual.deficit, actual.surplus)
+    }
+
+    pub(crate) fn window(&self, start: u64, end: u64, k: usize) -> Json {
         let mut actual = Exposure::default();
         let mut reachable = Exposure::default();
         let mut domains = Exposure::default();
         let mut feasible = BTreeMap::new();
         let mut segments = Vec::new();
-        for ((&at, sample), (&next, _)) in self.samples.iter().zip(self.samples.iter().skip(1)) {
-            let dt = next.min(end).saturating_sub(at.max(start));
-            if dt == 0 {
-                continue;
-            }
+        for (sample, dt) in self.intervals(start, end) {
             *feasible.entry(sample.feasible_k).or_insert(0u64) += dt;
             let dt = u128::from(dt);
             actual.add(&sample.actual, k, dt);
@@ -230,7 +244,7 @@ impl Report {
                 ("volunteer", Json::Bool(site.volunteer)),
             ])
         });
-        let requirements = self.requirements.iter().map(|((t, cid), required)| {
+        let requirements = self.requirements.iter().map(|(((t, _), cid), required)| {
             object([
                 ("at_ns", Json::uint(*t)),
                 ("cid", Json::string(cid.to_text())),
@@ -238,7 +252,7 @@ impl Report {
                 ("required", Json::Bool(*required)),
             ])
         });
-        let changes = self.changes.iter().map(|((t, host, cid), holding)| {
+        let changes = self.changes.iter().map(|(((t, _), host, cid), holding)| {
             object([
                 ("at_ns", Json::uint(*t)),
                 ("host", Json::uint(host.as_u64())),

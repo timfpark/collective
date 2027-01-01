@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use collective_object::{Cid, ObjectBounds};
+pub(super) use collective_storage::protection::TemporaryValue as Value;
 use collective_storage::{
     CapacityBudget, CheckpointId, LookupToken, ProtectionError, RecordContext, RecordKey,
     RecordPurpose, SealedInventory, StoreProtection, StoreRecord, len_to_u64, metadata_entry_bytes,
@@ -16,7 +17,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::capacity::{Limits, full};
 use super::database::{read, sql_error};
-use super::{AccountLock, check_cid, corrupt, take, verify_object};
+use super::{AccountLock, BackupSnapshot, check_cid, corrupt, take, verify_object};
 use crate::Result;
 use crate::protection::PROOF_LEN;
 use crate::record::{FRAME_OVERHEAD, kind, purpose};
@@ -87,25 +88,6 @@ impl Charges {
     }
 }
 
-// Only names and charges are retained in memory, never a plaintext copy
-// of the database. Wipe temporary values unless returned to the caller.
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct Value(pub Arc<[u8]>);
-
-impl Value {
-    pub(super) fn into_bytes(self) -> Arc<[u8]> {
-        self.0.clone()
-    }
-}
-
-impl Drop for Value {
-    fn drop(&mut self) {
-        if let Some(bytes) = Arc::get_mut(&mut self.0) {
-            bytes.zeroize();
-        }
-    }
-}
-
 pub(super) struct Page {
     pub key: RecordKey,
     pub bytes: u64,
@@ -130,15 +112,18 @@ impl Page {
         bytes: u64,
     ) -> Result<(Arc<Self>, Arc<[u8]>)> {
         let ctx = context(lease, token, revision, record.key.purpose());
-        let row = lease.seal(ctx, &record)?;
-        let inventory = SealedInventory::from([(token, row.clone())]);
-        let proof = lease.seal_checkpoint(ctx.checkpoint, &inventory)?;
-        let page = Self {
+        let row = lease.seal(ctx, &record);
+        drop(Value(record.value));
+        let mut page = Self {
             bytes,
             key: record.key,
             revision,
-            proof: proof.as_ref().try_into().map_err(|_| corrupt())?,
+            proof: [0; PROOF_LEN],
         };
+        let row = row?;
+        let inventory = SealedInventory::from([(token, row.clone())]);
+        let proof = lease.seal_checkpoint(ctx.checkpoint, &inventory)?;
+        page.proof = proof.as_ref().try_into().map_err(|_| corrupt())?;
         Ok((Arc::new(page), row))
     }
 
@@ -201,6 +186,7 @@ fn context(
 pub(super) struct Index {
     pub limits: Limits,
     pub revision: u64,
+    pub pending_restore: Option<BackupSnapshot>,
     pub charges: Charges,
     pub pages: BTreeMap<LookupToken, Arc<Page>>,
 }
@@ -210,6 +196,7 @@ impl Index {
         Self {
             limits,
             revision: 0,
+            pending_restore: None,
             charges: Charges::default(),
             pages: BTreeMap::new(),
         }
@@ -219,7 +206,11 @@ impl Index {
         let key = control();
         let token = lease.lookup_token(&key)?;
         let ctx = context(lease, token, self.revision, key.purpose());
-        let mut entries = Zeroizing::new(Vec::with_capacity(directory_len(self.pages.len())?));
+        let extra = self
+            .pending_restore
+            .map_or(0, |_| BackupSnapshot::MARKER_LEN);
+        let mut entries =
+            Zeroizing::new(Vec::with_capacity(directory_len(self.pages.len())? + extra));
         for n in [
             self.limits.logical.budget_bytes(),
             self.limits.disk.budget_bytes(),
@@ -227,6 +218,9 @@ impl Index {
             self.charges.metadata,
         ] {
             entries.extend(n.to_be_bytes());
+        }
+        if let Some(snapshot) = self.pending_restore {
+            snapshot.encode_marker(&mut entries);
         }
         for (token, page) in &self.pages {
             entries.extend(token.0);
@@ -244,7 +238,7 @@ impl Index {
         )?;
         let inventory = SealedInventory::from([(ctx.token, sealed.clone())]);
         let proof = lease.seal_checkpoint(ctx.checkpoint, &inventory)?;
-        let mut root = Vec::with_capacity(root_len(self.pages.len())?);
+        let mut root = Vec::with_capacity(root_len(self.pages.len())? + extra);
         root.extend(self.revision.to_be_bytes());
         root.extend_from_slice(&proof);
         root.extend_from_slice(&sealed);
@@ -272,7 +266,7 @@ impl Index {
         lease.verify_checkpoint(ctx.checkpoint, &inventory, &proof)?;
         let record = lease.open(ctx, root)?;
         let directory = Value(record.value);
-        if record.key != key || directory.0.len() > INDEX_LIMIT {
+        if record.key != key || directory.0.len() > INDEX_LIMIT + BackupSnapshot::MARKER_LEN {
             return Err(corrupt());
         }
         let mut entries = directory.0.as_ref();
@@ -284,6 +278,18 @@ impl Index {
         };
         let mut index = Self::empty(limits);
         index.revision = revision;
+        // Previously written directories have exactly N fixed-size entries.
+        // A restore adds a distinct authenticated prefix, never a metadata
+        // name that ordinary puts or deletes could change.
+        const { assert!(BackupSnapshot::MARKER_LEN < ENTRY_LEN) };
+        match entries.len() % ENTRY_LEN {
+            0 => {}
+            BackupSnapshot::MARKER_LEN => {
+                index.pending_restore = Some(BackupSnapshot::decode_marker(&mut entries)?);
+            }
+            _ => return Err(corrupt()),
+        }
+        directory_len(entries.len() / ENTRY_LEN).map_err(|_| corrupt())?;
         while !entries.is_empty() {
             owner.check()?;
             let token = LookupToken(take(&mut entries)?);

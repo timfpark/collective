@@ -2,6 +2,7 @@
 //! The preview only accepts an isolated control directory in debug builds.
 #![cfg(all(debug_assertions, any(target_os = "linux", target_os = "macos")))]
 
+mod membership;
 mod relay;
 mod simulated;
 mod standalone;
@@ -202,7 +203,7 @@ async fn verified_reads_match_standalone_processes() {
     let expected = simulated::run(&fixture);
     tokio::time::timeout(
         Duration::from_secs(30),
-        standalone::check(&binary, &fixture, &expected),
+        standalone::check(binary, &fixture, &expected),
     )
     .await
     .expect("standalone filesystem parity timed out");

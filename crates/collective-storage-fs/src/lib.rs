@@ -23,7 +23,8 @@ pub use keys::{GenerationKey, SodiumProtection};
 #[cfg(feature = "parity-harness")]
 pub use objects::parity_harness;
 pub use objects::{
-    FsLocalStore, Limits, LockedAccount, PendingRotation, RetentionSource, Rotation,
+    ArchiveLocation, BackupPipe, BackupSnapshot, FsLocalStore, Limits, LockedAccount,
+    PendingRotation, RetentionSource, Rotation, VerifiedBackup,
 };
 pub use private::{PrivateDirectory, PrivateLocation, account_home};
 pub use protection::VerifiedInventory;

@@ -43,7 +43,7 @@ const SCOPES: [ContactScope; 5] = [
 const IDLE: DurationNs = DurationNs::from_secs(6);
 const DRAFT: FormatPolicy = FormatPolicy::AllowDraft;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Edition {
     pub scope: ContactScope,
     pub entry: Cid,

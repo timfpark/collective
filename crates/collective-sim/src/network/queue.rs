@@ -16,6 +16,7 @@ use std::task::{Context, Poll, Waker};
 use collective_runtime::{CancellationToken, DurationNs, Either, InstantNs, select_biased};
 use collective_transport::{OperationId, TransportError};
 
+use crate::activity::UplinkCapture;
 use crate::executor::{EventId, SimScheduler};
 use crate::network::profile::{serialization_delay_ns, serialized_bytes_in};
 use crate::network::telemetry::OutboundWireCounter;
@@ -174,6 +175,7 @@ impl ActiveTx {
 
 struct WaitingTx {
     id: u64,
+    queued_at: InstantNs,
     bytes: u64,
     bits_per_sec: u64,
     delay: DurationNs,
@@ -193,6 +195,8 @@ type ZeroDelayReadyEntry = (
 struct LinkQueueState {
     next_tx_id: u64,
     completed_bytes: u64,
+    settled_wait_ns: u128,
+    capture: Option<Box<UplinkCapture>>,
     completed_bytes_by_op: BTreeMap<OperationId, u64>,
     completed_unscoped_bytes_by_op: BTreeMap<OperationId, u64>,
     active: Option<ActiveTx>,
@@ -204,11 +208,15 @@ struct LinkQueueState {
 impl LinkQueueState {
     fn record_completed_bytes(
         &mut self,
+        started_at: InstantNs,
         bytes: u64,
         op: Option<&OperationId>,
         counter_scoped: bool,
     ) {
         self.completed_bytes = self.completed_bytes.saturating_add(bytes);
+        if let Some(capture) = &mut self.capture {
+            capture.sent(started_at, bytes);
+        }
         if bytes > 0
             && let Some(op_id) = op
         {
@@ -239,6 +247,8 @@ impl LinkQueue {
             state: Mutex::new(LinkQueueState {
                 next_tx_id: 0,
                 completed_bytes: 0,
+                settled_wait_ns: 0,
+                capture: None,
                 completed_bytes_by_op: BTreeMap::new(),
                 completed_unscoped_bytes_by_op: BTreeMap::new(),
                 active: None,
@@ -247,6 +257,26 @@ impl LinkQueue {
                 zero_delay_ready: BTreeMap::new(),
             }),
         })
+    }
+
+    pub(crate) fn begin_capture(&self, capture: UplinkCapture) {
+        self.state.lock().expect("link queue lock poisoned").capture = Some(Box::new(capture));
+    }
+
+    pub(super) fn set_online(&self, running: bool) {
+        let mut state = self.state.lock().expect("link queue lock poisoned");
+        if let Some(capture) = &mut state.capture {
+            capture.set_online(self.scheduler.now(), running);
+        }
+    }
+
+    pub(crate) fn take_capture(&self, now: InstantNs) -> Option<UplinkCapture> {
+        let mut state = self.state.lock().expect("link queue lock poisoned");
+        let mut capture = state.capture.take()?;
+        if let Some(active) = &state.active {
+            capture.sent(active.started_at, active.bytes_at(now));
+        }
+        Some(*capture)
     }
 
     pub(super) fn active_bytes_for(&self, counter: &OutboundWireCounter, now: InstantNs) -> u64 {
@@ -262,12 +292,8 @@ impl LinkQueue {
             .map_or(0, |a| a.bytes_at(now))
     }
 
-    /// Return total exact integer bytes serialized onto this link up through
-    /// the current monotonic simulation timestamp, along with exact
-    /// per-[`OperationId`] totals including any in-flight active
-    /// transmission's partial elapsed bytes.
-    pub(crate) fn serialized_bytes_now_by_op(&self) -> (u64, BTreeMap<OperationId, u64>) {
-        let now = self.scheduler.now();
+    /// Include partial serialization and still-queued frames at the same cut.
+    pub(crate) fn snapshot(&self, now: InstantNs) -> (u64, BTreeMap<OperationId, u64>, u128) {
         let state = self.state.lock().expect("link queue lock poisoned");
         let mut by_op = state.completed_bytes_by_op.clone();
         let active_bytes = state.active.as_ref().map_or(0, |a| {
@@ -280,7 +306,14 @@ impl LinkQueue {
             }
             partial
         });
-        (state.completed_bytes.saturating_add(active_bytes), by_op)
+        let wait_ns = state.waiting.iter().fold(state.settled_wait_ns, |sum, tx| {
+            sum + u128::from(now.saturating_duration_since(tx.queued_at).as_nanos())
+        });
+        (
+            state.completed_bytes.saturating_add(active_bytes),
+            by_op,
+            wait_ns,
+        )
     }
 
     /// Return exact per-[`OperationId`] bytes serialized onto this link up
@@ -348,6 +381,8 @@ impl LinkQueue {
             let Some(next) = state.waiting.pop_front() else {
                 break;
             };
+            state.settled_wait_ns +=
+                u128::from(now.saturating_duration_since(next.queued_at).as_nanos());
             if next.delay.is_zero() {
                 // Defer committing `next.bytes` until `StartTxFuture::poll`
                 // observes readiness so a simultaneous cancellation before poll
@@ -383,7 +418,12 @@ impl LinkQueue {
                 return;
             }
             let active = state.active.take().expect("checked active tx must exist");
-            state.record_completed_bytes(active.bytes, active.op.as_ref(), active.counter_scoped);
+            state.record_completed_bytes(
+                active.started_at,
+                active.bytes,
+                active.op.as_ref(),
+                active.counter_scoped,
+            );
             if let Some(counter) = &active.tx_counter {
                 counter.add_tx(active.bytes);
             }
@@ -414,7 +454,12 @@ impl LinkQueue {
             } else if state.active.as_ref().is_some_and(|a| a.id == tx_id) {
                 let active = state.active.take().expect("checked active tx must exist");
                 let partial = active.bytes_at(now);
-                state.record_completed_bytes(partial, active.op.as_ref(), active.counter_scoped);
+                state.record_completed_bytes(
+                    active.started_at,
+                    partial,
+                    active.op.as_ref(),
+                    active.counter_scoped,
+                );
                 if let Some(counter) = &active.tx_counter {
                     counter.add_tx(partial);
                 }
@@ -423,6 +468,8 @@ impl LinkQueue {
                 (Some(active.event_id), active.finish_waker, wake_list)
             } else if let Some(pos) = state.waiting.iter().position(|w| w.id == tx_id) {
                 let removed = state.waiting.remove(pos).expect("position must exist");
+                state.settled_wait_ns +=
+                    u128::from(now.saturating_duration_since(removed.queued_at).as_nanos());
                 (None, Some(removed.start_waker), Vec::new())
             } else {
                 (None, None, Vec::new())
@@ -474,7 +521,7 @@ impl Future for StartTxFuture {
                 if let Some((started_at, tx_counter, op, counter_scoped)) =
                     state.zero_delay_ready.remove(&id)
                 {
-                    state.record_completed_bytes(this.bytes, op.as_ref(), counter_scoped);
+                    state.record_completed_bytes(now, this.bytes, op.as_ref(), counter_scoped);
                     if let Some(counter) = &tx_counter {
                         counter.add_tx(this.bytes);
                     }
@@ -528,7 +575,7 @@ impl Future for StartTxFuture {
                 let counter_scoped = this.counter_scoped;
                 if state.active.is_none() && state.waiting.is_empty() {
                     if this.delay.is_zero() {
-                        state.record_completed_bytes(this.bytes, op.as_ref(), counter_scoped);
+                        state.record_completed_bytes(now, this.bytes, op.as_ref(), counter_scoped);
                         if let Some(counter) = &tx_counter {
                             counter.add_tx(this.bytes);
                         }
@@ -565,6 +612,7 @@ impl Future for StartTxFuture {
                 } else {
                     state.waiting.push_back(WaitingTx {
                         id,
+                        queued_at: now,
                         bytes: this.bytes,
                         bits_per_sec: this.bits_per_sec,
                         delay: this.delay,

@@ -22,8 +22,8 @@ macos-cold-io = ["dep:swift-bridge", "dep:swift-bridge-build"]
 recipient-trial = ["dep:chacha20", "dep:hpke"]
 
 [dependencies]
-collective-fs = { path = "../collective-fs" }
-collective-host = { path = "../collective-host" }
+collective-fs = { path = "../collective-fs", features = ["membership-trial"] }
+collective-host = { path = "../collective-host", features = ["replication-trial"] }
 collective-object = { path = "../collective-object" }
 collective-runtime = { path = "../collective-runtime" }
 collective-sim = { path = "../collective-sim" }

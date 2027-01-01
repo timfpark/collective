@@ -20,7 +20,7 @@ const WAL_PADDING: u64 = 65_536 + WAL_FRAME;
 
 /// Independent ceilings for logical inventory bytes and peak account-store
 /// allocation, including the WAL and space to recover on the same volume.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub logical: CapacityBudget,
     pub disk: CapacityBudget,

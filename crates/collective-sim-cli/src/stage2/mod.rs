@@ -18,6 +18,7 @@
 //!   mandatory durable-pin capacity accounting.
 //! - `observer::replicas`: separate whole-DAG observation and exposure report.
 //! - `observer::storage`: opt-in attribution of durable byte-time on the same control.
+//! - `observer::fairness`: opt-in per-host capacity and upload timelines.
 
 mod observer;
 mod placement;
@@ -37,7 +38,7 @@ use collective_transport::OperationId;
 
 pub(crate) use self::observer::{
     ActiveEdition, LogicalLeafEntry, SamplingLocalStore, Stage2Observer, WeakStage2Observer,
-    replicas, storage,
+    fairness, pinned_evictions, replicas, storage,
 };
 #[allow(unused_imports)]
 pub(crate) use self::placement::{DepartureWaveError, PlacementSearchError};
@@ -550,6 +551,8 @@ pub struct SeedStage2Telemetry {
     /// `[t_warm, t_end]` (`community_window_wire - repair_window_wire`).
     pub steady_state_window_wire: WireByteSplit,
     pub community_total_wire: WireByteSplit,
+    /// Honest sender FIFO wait through t_end, for replay and supplemental trials only.
+    pub total_uplink_queue_wait_ns: u128,
     pub replication: ReplicationConvergenceTelemetry,
     pub editions: Vec<EditionTelemetry>,
     pub departures: Vec<DepartureRepairTelemetry>,

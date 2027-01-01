@@ -147,7 +147,7 @@ impl ObjectStore {
             spare: None,
             ..head.layout
         };
-        let head = head.transition(&dir, lease.as_ref(), head.decision, layout)?;
+        let head = head.transition(&dir, lease.as_ref(), &owner, head.decision, layout)?;
         *self = Self::start(owner, db, head, lease, root, index)?;
         Ok(if reservation.is_some() {
             Rotation::Rotated
@@ -176,6 +176,7 @@ impl Session {
         self.head = self.head.transition(
             dir,
             self.lease.as_ref(),
+            &self.owner,
             self.head.decision,
             Layout {
                 active: old,
@@ -233,6 +234,7 @@ impl Session {
         let head = self.head.transition(
             dir,
             persisted.as_ref(),
+            &self.owner,
             decision,
             Layout {
                 active: next,
@@ -248,6 +250,7 @@ impl Session {
     fn reseal(&self, conn: &Connection, fresh: &dyn StoreProtection) -> Result<Arc<[u8]>> {
         let mut index = Index::empty(self.flushed.limits);
         index.revision = self.flushed.revision;
+        index.pending_restore = self.flushed.pending_restore;
         index.charges = self.flushed.charges;
         for (&old, page) in &self.flushed.pages {
             self.owner.check()?;

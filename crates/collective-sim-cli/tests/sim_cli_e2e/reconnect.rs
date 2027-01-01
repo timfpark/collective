@@ -8,6 +8,14 @@ use super::harness::{
 
 type Row = BTreeMap<String, TestJson>;
 
+const HYGIENE: [(&str, &str); 5] = [
+    ("identity_or_endpoint_overlap_count", "dial_windows"),
+    ("outsider_private_leak_count", "private_membership_checks"),
+    ("wire_key_or_pin_leak_count", "key_or_pin_frames"),
+    ("circuit_isolation_violation_count", "transfers"),
+    ("forbidden_direct_dials", "tor_only_dials"),
+];
+
 fn decisions(row: &Row) -> Vec<&str> {
     row["update_attempts"]
         .arr()
@@ -34,34 +42,49 @@ fn scoped_audit_covers_both_arms_and_shared_roles_without_changing_the_trial() {
     };
     let plain = TestJson::parse_and_assert_canonical_key_order(&run(false));
     let first = run(true);
-    assert_eq!(first, run(true));
+    assert!(first == run(true), "audit replay changed");
     let report = TestJson::parse_and_assert_canonical_key_order(&first);
-    let check = |audit: &Row| {
+    let check = |audit: &Row, profile: &str| {
         assert_eq!(audit["emitted_events"], audit["inspected_events"]);
         assert!(audit["emitted_events"].as_u64() > 0);
-        for field in [
-            "identity_or_endpoint_overlap_count",
-            "outsider_private_leak_count",
-            "wire_key_or_pin_leak_count",
-            "circuit_isolation_violation_count",
-            "forbidden_direct_dials",
-        ] {
-            assert_eq!(audit[field].as_u64(), 0);
+        assert_eq!(audit["closed_sessions"], audit["dials"]);
+        let coverage = audit["coverage"].obj();
+        assert_eq!(coverage["dial_windows"], audit["dials"]);
+        assert_eq!(
+            coverage["transfers"].as_u64(),
+            audit["handshakes"].as_u64() + audit["requests"].as_u64()
+        );
+        for (field, unit) in HYGIENE {
+            let exercised = match unit {
+                "private_membership_checks" => profile == "dual",
+                "tor_only_dials" => profile != "direct",
+                "key_or_pin_frames" => audit["requests"].as_u64() > 0,
+                _ => true,
+            };
+            if exercised {
+                assert!(coverage[unit].as_u64() > 0);
+                assert_eq!(audit[field].as_u64(), 0);
+            } else {
+                assert!(coverage[unit].is_null() && audit[field].is_null());
+            }
         }
     };
     for (name, profile) in report.obj()["profiles"].obj() {
         let original = plain.obj()["profiles"].obj()[name].obj();
+        assert_eq!(profile.obj()["summary"], original["summary"]);
         for (case, trials) in profile.obj()["cases"].obj() {
             let baseline = original["cases"].obj()[case].obj()["pairs"].arr()[0].obj();
             let pair = trials.obj()["pairs"].arr()[0].obj();
             for arm in ["fixed_contacts", "scoped_updates"] {
                 let row = pair[arm].obj();
-                assert_eq!(
-                    row["trace_fingerprint"],
-                    baseline[arm].obj()["trace_fingerprint"]
-                );
+                for (field, value) in baseline[arm].obj() {
+                    assert!(
+                        row[field] == *value,
+                        "audit changed {name}/{case}/{arm}/{field}"
+                    );
+                }
                 let audit = row["audit"].obj();
-                check(audit);
+                check(audit, name);
                 assert_eq!(audit["retries"], row["update_retries"]);
                 assert_eq!(
                     audit["requests"].as_u64(),
@@ -78,18 +101,78 @@ fn scoped_audit_covers_both_arms_and_shared_roles_without_changing_the_trial() {
                 }
                 if case == "move" && arm == "scoped_updates" {
                     assert!(audit["tx_bytes"].as_u64() > audit["rx_bytes"].as_u64());
+                    assert_eq!(audit["dropped_requests"].as_u64(), 1);
+                } else {
+                    assert_eq!(audit["dropped_requests"].as_u64(), 0);
                 }
             }
         }
     }
-    let roles = report.obj()["profiles"].obj()["dual"].obj()["shared_roles"].arr()[0].obj();
+    let dual = report.obj()["profiles"].obj()["dual"].obj();
+    let roles = dual["shared_roles"].arr()[0].obj();
     let audit = roles["audit"].obj();
-    check(audit);
+    check(audit, "dual");
     assert!(audit["chunks"].as_u64() > 0 && audit["circuit_reuses"].as_u64() > 0);
     assert!(audit["connection_reuses"].as_u64() > 0);
     assert!(audit["publication_windows"].as_u64() > 1);
     assert_eq!(audit["advertisements"], audit["publication_windows"]);
     assert_eq!(audit["tx_bytes"], audit["rx_bytes"]);
+
+    let moved =
+        dual["cases"].obj()["move"].obj()["pairs"].arr()[0].obj()["scoped_updates"].obj()["audit"]
+            .obj();
+    check_hygiene(roles["privacy_hygiene"].obj(), audit, moved);
+}
+
+fn check_hygiene(fixture: &Row, audit: &Row, moved: &Row) {
+    assert_eq!(fixture["fixture_id"].as_str(), "scoped_sessions");
+    assert_eq!(fixture["version"].as_u64(), 1);
+    assert_eq!(
+        fixture["case_ids"]
+            .arr()
+            .iter()
+            .map(TestJson::as_str)
+            .collect::<Vec<_>>(),
+        ["shared_roles", "move/scoped_updates"]
+    );
+    let invariants = fixture["invariants"].obj();
+    assert_eq!(invariants.len(), HYGIENE.len());
+    for (field, unit) in HYGIENE {
+        let row = invariants[field].obj();
+        assert_eq!(row.len(), 2);
+        assert_eq!(row["violations"].as_u64(), 0);
+        assert_eq!(
+            row[unit].as_u64(),
+            audit["coverage"].obj()[unit].as_u64() + moved["coverage"].obj()[unit].as_u64()
+        );
+    }
+    let totals = [
+        "emitted_events",
+        "inspected_events",
+        "closed_sessions",
+        "connections",
+        "connection_reuses",
+        "dropped_requests",
+        "failed_dials",
+        "retries",
+        "publication_windows",
+        "circuits",
+        "circuit_reuses",
+        "reused_streams",
+        "chunks",
+        "visible_links",
+    ];
+    for field in totals {
+        assert!(fixture[field].as_u64() > 0, "{field}");
+        assert_eq!(
+            fixture[field].as_u64(),
+            audit[field].as_u64() + moved[field].as_u64()
+        );
+    }
+    assert_eq!(fixture["key_markers"].as_u64(), 10);
+    assert_eq!(fixture["private_pools"].as_u64(), 2);
+    assert!(fixture["scope_switches"].as_u64() > 0);
+    assert_eq!(fixture.len(), totals.len() + 7, "unexpected fixture fields");
 }
 
 fn check_return(case: &str, inputs: &Row, pair: &Row, deadline: u64) {
@@ -98,6 +181,7 @@ fn check_return(case: &str, inputs: &Row, pair: &Row, deadline: u64) {
     assert!(!fixed.contains_key("audit") && !scoped.contains_key("audit"));
     assert_eq!(fixed["original_service_ns"], scoped["original_service_ns"]);
     assert_eq!(fixed["remembered_route"], scoped["remembered_route"]);
+    assert_eq!(inputs["initial_peer"].as_str(), "original");
     assert!(decisions(fixed).is_empty());
     let refusal = matches!(case, "conflict" | "withdrawal" | "key_loss");
     assert_eq!(inputs["eligible"].as_bool(), !refusal);
@@ -115,6 +199,10 @@ fn check_return(case: &str, inputs: &Row, pair: &Row, deadline: u64) {
         }
         let verified = row["verified"].obj();
         assert_eq!(verified["peer"], inputs["expected_peer"]);
+        assert!(matches!(
+            verified["peer"].as_str(),
+            "original" | "replacement"
+        ));
         assert_eq!(verified["revision"], inputs["expected_revision"]);
         assert_eq!(row["elapsed_ns"], row["verified_ns"]);
         assert!((1..deadline).contains(&row["verified_ns"].as_u64()));

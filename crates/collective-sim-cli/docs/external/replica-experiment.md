@@ -48,7 +48,8 @@ leaf never substitutes for a missing parent on another path.
 verified bytes to the observer within one reconciliation interval. A
 claim alone does not count. This is evidence of recent access, not flush
 or independence. `host_local_estimate` and `in_flight_reservations` are
-`null` (unknown): the control exposes neither per-CID decision signal.
+`null` (unknown) in this report. Use the [repair experiment](./repair-experiment.md)
+to match the reconciler's own probes and pulls to these inventories.
 
 ## Joining the synthetic diagnostics
 

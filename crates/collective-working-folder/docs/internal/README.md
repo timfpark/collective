@@ -11,6 +11,9 @@ component before descent. Files in the tree never configure the registry.
   prevent inode reuse after exit. See the [remount checks and proposed
   rebinding policy](./identity.md). The account store seals and blinds
   both keys and values. Use its lock, never a second lock or a sidecar.
+  Recovery can decode `BindingRecord` without opening a path. Its
+  `check_location` uses the same physical identity checks as full open;
+  never build a partial writable catalog from individual successes.
 - [Catalog](../../src/catalog.rs): Check the binding revision, saved
   base and [pending tip](../../../collective-storage/src/pending.rs)
   against the ordered receipts. Numbers can skip forward; a receipt

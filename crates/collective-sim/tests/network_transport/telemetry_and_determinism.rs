@@ -5,7 +5,7 @@ use collective_runtime::{BoxFuture, Clock, DurationNs, InstantNs};
 use collective_sim::{
     HostConfig, HostId, LinkProfile, NetworkProfile, NetworkTelemetrySnapshot, OutboundWireCounter,
     SimConfig, SimFaultAction, Simulator, TieBreakingMode, TorCircuitProfile, TraceFingerprint,
-    TraceMode, gbps, mbps, serialized_bytes_in,
+    TraceMode, UploadSpan, gbps, mbps, serialized_bytes_in,
 };
 use collective_transport::{
     BoxChunkStream, Bytes, CallOptions, OperationId, PeerContext, PeerHandler, PeerTransport,
@@ -309,6 +309,67 @@ fn identical_seed_produces_bit_identical_network_trace_fingerprints_and_telemetr
         NetworkProfile::tor_default()
     );
     assert_eq!(gbps(1), 1_000_000_000);
+}
+
+#[test]
+fn host_activity_keeps_the_start_of_a_reply_in_flight_across_both_cuts() {
+    let run = |observe| {
+        let mut sim = Simulator::with_seed(471);
+        let link = LinkProfile::new(0, 0, DurationNs::ZERO);
+        let client = sim
+            .add_host(HostConfig::new(0).with_link_profile(link))
+            .unwrap();
+        let server = sim
+            .add_host(HostConfig::new(0).with_link_profile(link.with_uplink_bps(12)))
+            .unwrap();
+        let id = server.host_id();
+        server.register_handler(StaticResponseHandler::new(
+            Bytes::from_static(b"abcdef"),
+            vec![],
+        ));
+        let call = sim
+            .spawn_scenario(async move {
+                client
+                    .transport()
+                    .request(
+                        server.peer_id(),
+                        OP_GET_OBJ,
+                        Bytes::new(),
+                        CallOptions::default().with_timeout(DurationNs::from_secs(10)),
+                    )
+                    .await
+            })
+            .unwrap();
+        sim.run_before(InstantNs::from_nanos(1_000_000_000))
+            .unwrap();
+        assert_eq!(sim.host_network_telemetry(id).unwrap().tx_bytes, 1);
+        if observe {
+            sim.begin_host_activity(id, 2).unwrap();
+        }
+        sim.run_until(InstantNs::from_nanos(2_000_000_000)).unwrap();
+        assert_eq!(sim.host_network_telemetry(id).unwrap().tx_bytes, 3);
+        if observe {
+            let capture = sim.take_host_activity(id).unwrap();
+            assert!(!capture.truncated);
+            assert_eq!(
+                capture.uploads,
+                [UploadSpan {
+                    start: InstantNs::from_nanos(0),
+                    bytes: 3
+                }]
+            );
+        }
+        assert!(sim.take_host_activity(id).is_none());
+        let reply = sim.block_on(call).unwrap().unwrap().unwrap();
+        assert_eq!(sim.host_network_telemetry(id).unwrap().tx_bytes, 6);
+        (
+            reply,
+            sim.trace_events(),
+            sim.trace_fingerprint(),
+            sim.network_telemetry(),
+        )
+    };
+    assert_eq!(run(false), run(true));
 }
 
 #[test]

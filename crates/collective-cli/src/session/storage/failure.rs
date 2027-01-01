@@ -11,6 +11,18 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum Failure {
     Terminal,
     ChangeTerminal,
+    RecoveryTerminal,
+    RecoveryDeclined,
+    HostRunning,
+    KeyPipe,
+    Archive,
+    NewTarget,
+    InvalidBackup,
+    Limits,
+    Pending,
+    Evidence,
+    NotRestored,
+    Output,
     Declined,
     ChangeDeclined,
     Retiring,
@@ -56,6 +68,9 @@ impl From<ProtectionError> for Failure {
             ProtectionError::MissingKey | ProtectionError::IncompleteCreation => Self::Missing,
             ProtectionError::CannotVerifyStore => Self::Mismatch,
             ProtectionError::LookupCollision => Self::Corrupt,
+            ProtectionError::InvalidBackupKey => Self::KeyPipe,
+            ProtectionError::CannotVerifyBackup => Self::InvalidBackup,
+            ProtectionError::ReconciliationRequired => Self::Pending,
         }
     }
 }
@@ -88,6 +103,38 @@ impl Failure {
             Self::Terminal => "Run collective storage init in a terminal first.",
             Self::ChangeTerminal => {
                 "Changing or retiring storage requires confirmation in a terminal."
+            }
+            Self::RecoveryTerminal => {
+                "Run storage restore or storage reconcile in a terminal. No piped approval."
+            }
+            Self::RecoveryDeclined => "Declined. No store or key changed.",
+            Self::HostRunning => {
+                "Stop the foreground host before backup, restore or reconciliation."
+            }
+            Self::KeyPipe => {
+                "Use --key-fd above 2 for a private readable pipe from a separate vault. Send exactly 32 random bytes then EOF."
+            }
+            Self::Archive => {
+                "Cannot safely access the archive. Use a private 0700 directory on a mounted local volume, no links or ACLs, and a new name for export. An existing archive must be a 0600 regular file. Keep the archive and store outside working folders."
+            }
+            Self::NewTarget => {
+                "Restore needs a new, empty --store-dir. Preserve existing stores, keys and files."
+            }
+            Self::InvalidBackup => {
+                "Cannot verify this backup with this key. Check the archive and its separate recovery key. Preserve both."
+            }
+            Self::Limits => {
+                "The restored data must fit the logical limit. Disk must cover that limit, recovery and at least 4 MiB."
+            }
+            Self::Pending => {
+                "Restored store remains read-only. Check folder identities, history and rollback evidence with collective storage reconcile."
+            }
+            Self::Evidence => {
+                "Cannot prove this snapshot matches the current original. Check --known-store-dir, newer saves and rollback limits. The restored store stays read-only."
+            }
+            Self::NotRestored => "This store has no pending restore. Nothing changed.",
+            Self::Output => {
+                "Cannot write the recovery report. Check storage status before retrying."
             }
             Self::Declined => "Storage not prepared. Nothing written.",
             Self::ChangeDeclined => "Storage change declined. Nothing changed.",

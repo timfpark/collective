@@ -9,6 +9,7 @@ macro_rules! cut {
 }
 
 mod adapter;
+mod backup;
 mod batch;
 mod capacity;
 #[cfg(any(test, feature = "parity-harness"))]
@@ -28,6 +29,7 @@ mod retirement;
 pub(crate) mod tests;
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{File, TryLockError};
 use std::io::{self, ErrorKind};
 use std::sync::Arc;
@@ -43,6 +45,7 @@ use zeroize::Zeroize;
 
 use crate::{PrivateDirectory, Result};
 pub use adapter::{FsLocalStore, LockedAccount};
+pub use backup::{ArchiveLocation, BackupPipe, BackupSnapshot, VerifiedBackup};
 pub use capacity::Limits;
 use capacity::PendingPages;
 use database::{Database, read};
@@ -54,6 +57,22 @@ use index::{Index, Value};
 const STORE: &str = "store";
 const HEAD: &str = "head";
 const SELECTORS: usize = 4 + 16 + 16;
+
+// Preparing even an empty child inside another engine's file set would
+// invalidate its disk accounting on the next open.
+pub(crate) fn check_outside_engine(name: &OsStr, dir: &File) -> io::Result<()> {
+    if name.eq_ignore_ascii_case(STORE) || name.eq_ignore_ascii_case(retirement::RETIRING) {
+        let present = |file: &str| match rustix::fs::statat(dir, file, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => Ok(true),
+            Err(rustix::io::Errno::NOENT) => Ok(false),
+            Err(e) => Err(io::Error::from(e)),
+        };
+        if present(HEAD)? || (present(database::DATA)? && present("data-wal")?) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+    }
+    Ok(())
+}
 
 // The contract's scripted protection is for memory stores only.
 pub(crate) trait Custody: StoreKeyProvider {}
@@ -280,10 +299,10 @@ impl ObjectStore {
             return Err(ProtectionError::CannotVerifyStore.into());
         }
         let index = Index::open(&db.conn, lease.as_ref(), &root, &owner)?;
-        let decision = Decision::stable(limits.disk, 0, &root, pages);
+        let decision = Decision::stable(limits.disk, index.revision, &root, pages);
         db.check()?;
         owner.check()?;
-        let head = Head::install(&db.files.dir, lease.as_ref(), None, decision)?;
+        let head = Head::install(&db.files.dir, lease.as_ref(), &owner, None, decision)?;
         Self::start(owner, db, head, lease, root, index)
     }
 
@@ -346,7 +365,9 @@ impl ObjectStore {
             && !error.is_pinned()
             && !matches!(
                 error,
-                LocalStoreError::Busy | LocalStoreError::UnavailableLocally
+                LocalStoreError::Busy
+                    | LocalStoreError::UnavailableLocally
+                    | LocalStoreError::Protection(ProtectionError::ReconciliationRequired)
             )
         {
             return result;
@@ -360,6 +381,15 @@ impl ObjectStore {
         }
         self.0 = Some(session);
         result
+    }
+
+    fn write<T>(&mut self, action: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+        self.access(|session| {
+            if session.flushed.pending_restore.is_some() {
+                return Err(ProtectionError::ReconciliationRequired.into());
+            }
+            action(session)
+        })
     }
 
     pub(crate) fn get_object(&mut self, cid: &Cid) -> Result<Arc<[u8]>> {
@@ -391,12 +421,12 @@ impl ObjectStore {
 
     pub(crate) fn put_object(&mut self, cid: &Cid, bytes: Arc<[u8]>) -> Result<()> {
         verify_object(cid, &bytes)?;
-        self.access(|s| s.stage(RecordKey::Object(cid.clone()), Some(bytes)))
+        self.write(|s| s.stage(RecordKey::Object(cid.clone()), Some(bytes)))
     }
 
     pub(crate) fn delete_object(&mut self, cid: &Cid) -> Result<()> {
         check_cid(cid)?;
-        self.access(|s| {
+        self.write(|s| {
             validate_delete_allowed(cid, &s.pins()?)?;
             s.stage(RecordKey::Object(cid.clone()), None)
         })
@@ -451,11 +481,11 @@ impl ObjectStore {
         key: &[u8],
         value: Arc<[u8]>,
     ) -> Result<()> {
-        self.access(|s| s.stage(RecordKey::Metadata(ns.clone(), key.into()), Some(value)))
+        self.write(|s| s.stage(RecordKey::Metadata(ns.clone(), key.into()), Some(value)))
     }
 
     pub(crate) fn delete_metadata(&mut self, ns: &MetadataNamespace, key: &[u8]) -> Result<()> {
-        self.access(|s| s.stage(RecordKey::Metadata(ns.clone(), key.into()), None))
+        self.write(|s| s.stage(RecordKey::Metadata(ns.clone(), key.into()), None))
     }
 
     pub(crate) fn list_metadata_keys(&mut self, ns: &MetadataNamespace) -> Result<Vec<Arc<[u8]>>> {
@@ -479,12 +509,12 @@ impl ObjectStore {
 
     pub(crate) fn pin_object(&mut self, cid: &Cid) -> Result<()> {
         check_cid(cid)?;
-        self.access(|s| s.stage(RecordKey::Pin(cid.clone()), Some(Arc::from([]))))
+        self.write(|s| s.stage(RecordKey::Pin(cid.clone()), Some(Arc::from([]))))
     }
 
     pub(crate) fn unpin_object(&mut self, cid: &Cid) -> Result<()> {
         check_cid(cid)?;
-        self.access(|s| s.stage(RecordKey::Pin(cid.clone()), None))
+        self.write(|s| s.stage(RecordKey::Pin(cid.clone()), None))
     }
 
     pub(crate) fn is_pinned(&mut self, cid: &Cid) -> Result<bool> {
@@ -501,7 +531,7 @@ impl ObjectStore {
     }
 
     pub(crate) fn flush(&mut self) -> Result<()> {
-        self.access(Session::flush)
+        self.write(Session::flush)
     }
 }
 

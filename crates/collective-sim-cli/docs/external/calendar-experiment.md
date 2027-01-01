@@ -5,6 +5,8 @@ tell from a failed request. This opt-in experiment gives the reader
 the same contacts throughout, including after a disk is lost. It uses
 synthetic data and simulated links only. It does not choose a failure
 detector, change replication or run in PR Smoke.
+To compare shared failures across different kinds of computers, use
+the [population experiment](./population-experiment.md).
 
 From the repository root, run the default seed (`10000`) in two parts:
 

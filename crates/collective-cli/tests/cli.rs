@@ -92,6 +92,9 @@ fn clean_install_runs_without_setup_and_removes_completely() {
         "storage status",
         "storage rotate",
         "storage retire",
+        "storage backup <archive> --key-fd <fd>",
+        "storage restore <archive> --key-fd <fd> --store-dir",
+        "storage reconcile",
         "without prompting",
         "frozen public snapshot",
         "nothing and donates 0 B",
@@ -225,6 +228,64 @@ fn unavailable_commands_never_report_a_session_or_print_a_link() {
         &["join", "collective://envelope/not-for-display?net=tor"],
         "No connection attempted",
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn recovery_requires_explicit_private_input_and_cannot_be_approved_by_a_pipe() {
+    for args in [
+        &["storage", "backup", "not-for-display"][..],
+        &["storage", "backup", "archive", "--key-fd", "0"],
+        &["storage", "backup", "archive", "--key-fd", "2"],
+        &[
+            "storage",
+            "backup",
+            "archive",
+            "--key-fd",
+            "not-for-display",
+        ],
+        &[
+            "storage", "backup", "archive", "--key-fd", "3", "--key-fd", "4",
+        ],
+        &["storage", "restore", "archive", "--key-fd", "3"],
+        &[
+            "storage",
+            "restore",
+            "archive",
+            "--store-dir",
+            "/new",
+            "--key-fd",
+            "3",
+            "--non-interactive",
+        ],
+        &["storage", "reconcile", "--yes"],
+        &["storage", "reconcile", "--non-interactive"],
+    ] {
+        assert_rejected(args, "storage backup");
+    }
+    for args in [
+        &[
+            "storage",
+            "restore",
+            "archive",
+            "--key-fd",
+            "3",
+            "--store-dir",
+            "/not-for-display",
+        ][..],
+        &["storage", "reconcile"],
+    ] {
+        let output = run_command(
+            profile::command(BIN)
+                .args(args)
+                .stdin(std::process::Stdio::null()),
+        )
+        .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("terminal") && !error.contains("not-for-display"));
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

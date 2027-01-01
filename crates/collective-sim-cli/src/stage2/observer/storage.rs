@@ -20,7 +20,7 @@ use super::{ActiveEdition, Stage2Observer, Stage2ObserverState};
 
 pub(crate) use report::execute;
 
-const MAX_HOSTS: usize = 32;
+pub(crate) const MAX_HOSTS: usize = 32;
 
 pub(crate) enum Role {
     Leaf { current: bool, bytes: u64 },
@@ -193,6 +193,49 @@ impl Window {
 pub(crate) struct Report {
     warmup: Window,
     measurement: Window,
+}
+
+impl Report {
+    pub(crate) fn measured_by_host(&self) -> impl Iterator<Item = (HostId, u128)> {
+        self.measurement
+            .hosts
+            .iter()
+            .map(|(&id, c)| (id, c.durable()))
+    }
+
+    pub(crate) fn checked_aggregates(
+        &self,
+        result: &crate::scorecard::SeedRunResult,
+    ) -> Result<[&Charges; 2], RunError> {
+        self.checked_windows(result)?;
+        Ok([&self.warmup.aggregate, &self.measurement.aggregate])
+    }
+
+    pub(crate) fn measured_charges(&self) -> &Charges {
+        &self.measurement.aggregate
+    }
+
+    /// Return (active object, all durable) byte-ns for each checked window.
+    pub(crate) fn checked_windows(
+        &self,
+        result: &crate::scorecard::SeedRunResult,
+    ) -> Result<[(u128, u128); 2], RunError> {
+        let score = result
+            .hosting_cost
+            .as_ref()
+            .ok_or_else(|| RunError::new("missing hosting cost"))?;
+        score
+            .reconcile_storage_windows(
+                &result.stage2.storage_timeline,
+                self.warmup.integrals(),
+                self.measurement.integrals(),
+            )
+            .map_err(|err| RunError::new(err.to_string()))?;
+        Ok([&self.warmup, &self.measurement].map(|w| {
+            let c = &w.aggregate;
+            (c.current + c.history + c.framing, c.durable())
+        }))
+    }
 }
 
 /// Keep one row per honest host, not a history of inventories or payloads.

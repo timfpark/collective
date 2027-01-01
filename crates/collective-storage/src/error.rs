@@ -25,6 +25,12 @@ pub enum ProtectionError {
     IncompleteCreation,
     /// A wrong key and an unauthenticated store header are indistinguishable.
     CannotVerifyStore,
+    /// The recovery pipe did not supply exactly one usable key.
+    InvalidBackupKey,
+    /// A wrong recovery key and damaged archive bytes are indistinguishable.
+    CannotVerifyBackup,
+    /// Restored data is readable, but not yet safe to advance.
+    ReconciliationRequired,
     EntropyUnavailable,
     /// A blinded name is already bound to a different logical record.
     LookupCollision,
@@ -43,6 +49,9 @@ impl fmt::Display for ProtectionError {
                 "incomplete store creation; preserve the store and key for recovery"
             }
             Self::CannotVerifyStore => "Cannot verify this store with this key.",
+            Self::InvalidBackupKey => "expected one 32-byte key from a private pipe",
+            Self::CannotVerifyBackup => "cannot verify this backup with this key",
+            Self::ReconciliationRequired => "restored store is read-only until reconciled",
             Self::EntropyUnavailable => "local protection randomness unavailable",
             Self::LookupCollision => "blinded lookup collision; refusing to substitute a record",
         })

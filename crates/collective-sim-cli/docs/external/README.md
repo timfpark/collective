@@ -51,8 +51,9 @@ ledger, see [`record` and `history`](./milestones.md).
 
 To inspect a measure before it has a floor, use the separate
 [`product-evidence` commands](./reports.md#opt-in-product-evidence).
-Choose the synthetic example, [retained access after revocation](./reports.md#retained-access-and-revocation)
-or the installed public CLI walkthrough. None runs a scorecard suite.
+Choose the synthetic example, [retained access after revocation](./reports.md#retained-access-and-revocation),
+[snapshot switching](./membership-experiment.md#compare-revisions) or the
+installed public CLI walkthrough. None runs a scorecard suite.
 
 ## Supplemental runs
 
@@ -66,9 +67,18 @@ These commands produce separate reports, never inputs to `compare`:
 - [`traffic-experiment`](./traffic-experiment.md) separates reads, placement,
   edits, maintenance, discovery and inventory in the Stage 2 smoke workload.
   Compare bytes sent with the bandwidth charged to honest hosts.
+- [`fairness-experiment`](./fairness-experiment.md) shows each host's
+  capacity, time online, bytes sent, storage peaks and pin outcomes.
+  Its optional JSON supports rolling windows between any two instants.
 - [`storage-experiment`](./storage-experiment.md) shows how much durable
   storage goes to current content, older editions and overhead on each
   simulated disk and across the community.
+- [`hosting-experiment`](./hosting-experiment.md) varies content, object
+  count, peers and time independently. Compare measured storage and traffic
+  with predictions for two reserved 3 MiB cases and see which cases cannot run.
+- [`scale-experiment`](./scale-experiment.md) checks cost predictions
+  against those exact runs. Separately, measure sparse reads from a 1 TiB
+  logical archive, among 10,000 peers or over 90 days.
 - [`publication-experiment`](./publication-experiment.md) compares two
   approved blog releases with and without a separate history of local saves.
   It checks what readers can see and measures storage, recovery and traffic.
@@ -91,11 +101,17 @@ These commands produce separate reports, never inputs to `compare`:
 - [`reconnect-experiment`](./reconnect-experiment.md) measures whether a
   returning laptop verifies the intended service after a move or key change.
   Add [`--audit`](./reconnect-experiment.md#audit-every-scoped-emission) to
-  check every attempt and test several roles sharing one machine.
+  check every attempt and run the [bounded privacy fixture](./reconnect-experiment.md#bounded-privacy-fixture)
+  for several roles sharing one machine.
 - [`filesystem-read`](./filesystem-read.md) measures listing a directory,
   opening a file and reading it again from cache.
+- [`membership-experiment`](./membership-experiment.md) compares eight
+  slots with a temporary catalog under idle, concurrent and faulted reads.
+  Use `full` for 20 seeds through 10,000 verified joins.
 - [`filesystem-corpus`](./filesystem-corpus.md) generates public archives,
-  edit histories and expected answers. Use [the history case](./filesystem-corpus.md#testing-history-independence)
+  edit histories and expected answers. Use [`--memberships`](./filesystem-corpus.md#many-snapshots-few-active-reads)
+  for many independent snapshots, not many names in one directory.
+  Use [the history case](./filesystem-corpus.md#testing-history-independence)
   to check public snapshot identity, [fill](./filesystem-corpus.md#measuring-file-edits)
   to compare editing and publication costs, [chunks](./filesystem-corpus.md#comparing-content-defined-cuts)
   to see when an insertion stops changing downstream file parts or
@@ -144,9 +160,21 @@ These commands produce separate reports, never inputs to `compare`:
 - [`replica-experiment`](./replica-experiment.md) measures how long the
   ordinary Stage 2 replication loop keeps too few or extra copies and
   which copies a contributor can reach.
+- [`repair-experiment`](./repair-experiment.md) shows what led a host to
+  fetch a copy, how many copies already existed and what the transfer
+  and extra storage cost.
+- [`absence-experiment`](./absence-experiment.md) measures what a volunteer
+  could save by distinguishing sleep from loss, and what happens when a
+  second disk fails before the first wakes.
+- [`sensitivity-experiment`](./sensitivity-experiment.md) changes one
+  link or timer setting at a time. Separate earlier flushes from extra
+  copies still on disk after a laptop returns.
 - [`calendar-experiment`](./calendar-experiment.md) replays 90 synthetic
   days of sleep, returns, outages and disk loss. Resume a long run at
   the first unfinished scenario, profile and seed.
+- [`population-experiment`](./population-experiment.md) compares ten
+  schedules for the same households, offices and volunteers. Separate
+  local uptime, reachable capacity and verified replies.
 - [`shard-experiment`](./shard-experiments.md) pairs partition, index and
   routing trials.
 - [`transfer-experiment`](./transfer-experiment.md) compares individual

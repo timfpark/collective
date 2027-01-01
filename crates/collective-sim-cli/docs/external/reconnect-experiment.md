@@ -44,6 +44,8 @@ wake** to prove the intended service's key on a fresh connection.
 In `reconnect_experiment` JSON (schema 1), match `workload` source hashes,
 `simulator_version`, `conditions`, profile hashes and ordered `seeds`.
 Pair by profile, case and seed under `profiles.<name>.cases.<case>.pairs`.
+Peer and lineage labels (`original` or `replacement`) are local to the
+case. They are not serving identities.
 `direct` and simulated `tor` use the separate `broadband` profiles.
 Mixed `dual` uses `fiber`: a private blind helper on Tor shares a machine
 with direct and Tor-only public services. Both other sessions must stay
@@ -99,6 +101,38 @@ private identifiers or visible child links outside the pool, key or pin
 disclosure, shared circuits or connections, and forbidden direct dials.
 Diagnostics use the seed, case and local event or call numbers, not
 credentials or payloads. Only a clean run writes a report.
+
+### Bounded privacy fixture
+
+Run the [Dimension 7 safety checks](../../../../docs/adrs/0034-qualifying-scorecard-dimensions.md#d7-privacy)
+and their failure controls from the repository root:
+
+```sh
+cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
+  --test sim_cli_e2e reconnect
+```
+
+In the `--audit` report, read `profiles.dual.shared_roles[].privacy_hygiene`.
+The `scoped_sessions` fixture (version 1) pairs `shared_roles` with the
+same seed's `move/scoped_updates`. That case includes a failed dial, a
+request dropped after transmission and a retry. Neither the pairing nor
+replay adds traffic or samples. Only generated, in-process data is used.
+
+Each `invariants` entry requires zero `violations` and names its coverage:
+
+| Counter | What was checked |
+| --- | --- |
+| `outsider_private_leak_count` | `private_membership_checks` covers listeners, callers and resolved peers in two private pools. Check all offered frames for misplaced identifiers and verified objects for foreign child links. |
+| `identity_or_endpoint_overlap_count` | `dial_windows` includes failed attempts. Match serving names and endpoints to the listener and keep reader and publisher identities separate across windows. |
+| `wire_key_or_pin_leak_count` | `key_or_pin_frames` counts every shared-role frame scanned for generated keys and every update request and reply checked for extra fields, including the dropped request. |
+| `circuit_isolation_violation_count` | `transfers` counts proofs and calls. Check connection bindings, circuit lifetimes and chunks. `reused_streams` counts streams opened on an already used connection. |
+| `forbidden_direct_dials` | `tor_only_dials` counts all attempts that require simulated Tor, including private ones, whether or not a listener answered. |
+
+Each case must reconcile `inspected_events` with `emitted_events` and
+close every dial, including failures. Missing evidence or an unexercised
+required boundary fails the fixture even if the reads verified. On
+individual `audit` rows, an inapplicable counter and its `coverage` are
+`null`, not zero. For example, a direct-only run has no Tor-only dials.
 
 This checks protocol rules, **not anonymity**. Stage 3 sampled-observer
 scoring remains inactive. Before adoption, [ADR 0008](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md#scenario-tiers-dual-profiles-paired-seeds-and-holdouts)

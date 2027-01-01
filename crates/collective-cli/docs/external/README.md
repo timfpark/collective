@@ -10,10 +10,12 @@ You can't create a living collection or edit one in place. This preview
 has no versioned commits, revision history, publishing or durable backup.
 The [working-folder commands](../../../../docs/adrs/0023-working-folders-and-local-editions.md)
 are a design, not part of the preview. `status` reports sessions only.
-The separate [storage commands](./storage.md) can prepare and check a
-protected account store, rotate its key or retire it. They never save
-a preview snapshot.
+The separate [storage commands](./storage.md) can prepare, check, back
+up and restore a protected account store, rotate its key or retire it.
+They never save a preview snapshot.
 `share` doesn't apply working-folder exclusions or Git ignore rules.
+There is no mount command. The [separate Linux trial](../../../collective-mount/docs/external/README.md)
+cannot open a link or your own files and awaits human verification.
 
 The single-file install below is for the **preview**. For a controlled
 package use the [reader handout](../../../../docs/prototype-packages.md#reader-handout)
@@ -156,6 +158,9 @@ mkdir "$HOME/collective-preview" &&
   [finish pending cleanup](./storage.md#change-the-storage-key).
 - `storage retire` (Linux and macOS): [confirm permanent loss](./storage.md#retire-one-account-store)
   of the selected local store and its storage keys.
+- `storage backup`, `storage restore` and `storage reconcile` (Linux and
+  macOS): [back up or recover account storage](./storage.md#back-up-and-restore-offline)
+  with the foreground host stopped.
 - `join [--as <alias>] <public-link>` (Linux and macOS): verify the root
   directory and keep a temporary reader.
 - `rename <old> <new>` (Linux and macOS): change a joined reader's local name.
@@ -426,8 +431,8 @@ together across all names. `Busy` means try again later. For
 replacing another reader.
 
 An idle reader still uses a slot even if its root leaves the cache.
-[Joining more snapshots without keeping readers running](../../../../docs/adrs/0045-joined-snapshot-membership.md)
-is a design, not an option in this preview.
+The [trial of joining more snapshots](../../../collective-fs/docs/external/README.md#temporary-snapshot-membership)
+is not an option in this preview.
 
 Use exactly one address: `127.0.0.1` or `[::1]` with a decimal port from
 `1` to `65535` and no leading zeros. Keep the fields in the order shown,

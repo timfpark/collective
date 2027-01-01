@@ -109,6 +109,10 @@ the ordinary `compare`, `record` and `history` inputs.
 See [registration and pairing](../internal/scoring.md#register-product-evidence)
 before adding a producer.
 
+For `membership-v1`, [compare a switch between two snapshots](./membership-experiment.md#compare-revisions)
+at fixed population and arm. The separate SCM report compares arms on
+the same build and includes fault costs, contention and stress stops.
+
 ## Retained access and revocation
 
 Can a former reader see a correction? Can a helper read the files just by

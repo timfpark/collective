@@ -4,7 +4,7 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { MAX_BYTES, MAX_SAMPLES, read, revision, validate, validateSample } = require("./index");
+const { MAX_BYTES, MAX_SAMPLES, actionsId, read, revision, validate, validateSample } = require("./index");
 const { shouldMeasure } = require("./benchmark/plan");
 const { completeCoverage } = require("./coverage/report");
 const { WINDOW, BLOCK, advance, ineligible, table } = require("./trends");
@@ -12,12 +12,13 @@ const { WINDOW, BLOCK, advance, ineligible, table } = require("./trends");
 const LIMIT = 2 ** 21;
 const snapshotName = "comparison.dx";
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
-const actionsId = (s) => typeof s === "string" && /^[1-9]\d{0,19}$/.test(s);
 const recordName = (s) => /^(check|coverage|build\.[\w.-]+)\.json$/.test(s);
 const workflows = {
   check: { file: "ci", job: "Repository checks" },
-  build: { file: "build-benchmark", job: "benchmark", title: "Build benchmark" },
-  coverage: { file: "coverage", job: "coverage", title: "Coverage trial" },
+  build: { file: "build-benchmark", job: "benchmark", title: "Build benchmark", step: "Measure isolated builds" },
+  coverage: {
+    file: "coverage", job: "coverage", title: "Coverage trial", step: "Measure coverage within the remaining job budget",
+  },
 };
 
 function requireData(valid) {
@@ -117,19 +118,69 @@ function unpack(bytes) {
   }
 }
 
-function trustedRun(run, repo, kind) {
-  const { file, title } = workflows[kind];
-  if (!positive(run.id) || run.head_branch !== "main" || !revision(run.head_sha) ||
-      run.repository?.full_name !== repo || run.head_repository?.full_name !== repo ||
-      run.conclusion !== "success" || run.path !== `.github/workflows/${file}.yml` ||
-      (kind === "coverage" ? !positive(run.run_attempt) : run.run_attempt !== 1)) return false;
+function mainEvent(run, kind) {
+  if (run.head_branch !== "main") return false;
   return kind === "check" ? run.event === "push" : run.event === "schedule" ||
-    (run.event === "workflow_dispatch" && run.display_title === `${title} ${run.head_sha}`);
+    (run.event === "workflow_dispatch" && run.display_title === `${workflows[kind].title} ${run.head_sha}`);
+}
+
+function validRun(run, repo, kind) {
+  return positive(run.id) && positive(run.run_attempt) && revision(run.head_sha) &&
+    run.repository?.full_name === repo && run.head_repository?.full_name === repo &&
+    run.path === `.github/workflows/${workflows[kind].file}.yml`;
+}
+
+function trustedRun(run, repo, kind) {
+  return validRun(run, repo, kind) && mainEvent(run, kind) && run.conclusion === "success" &&
+    (kind === "coverage" || run.run_attempt === 1);
+}
+
+const artifactName = (run, kind) => `dx-${kind}-${run.id}-${run.run_attempt}`;
+
+function checkArtifact(run, kind, artifact) {
+  const origin = artifact.workflow_run;
+  requireData(artifact.name === artifactName(run, kind) && positive(artifact.id) &&
+    origin?.id === run.id && origin.head_branch === "main" && origin.head_sha === run.head_sha &&
+    (origin.repository_id === undefined || origin.repository_id === run.repository.id) &&
+    (origin.head_repository_id === undefined || origin.head_repository_id === run.head_repository.id) &&
+    (artifact.expired === undefined || typeof artifact.expired === "boolean") &&
+    (artifact.expired === true || (positive(artifact.size_in_bytes) && artifact.size_in_bytes <= LIMIT)));
+}
+
+function workflowJob(run, kind, jobs) {
+  const matches = jobs.filter((j) => j.name === workflows[kind].job);
+  const job = matches[0];
+  requireData(matches.length === 1 && positive(job.id) && job.run_id === run.id &&
+    job.run_attempt === run.run_attempt && job.head_sha === run.head_sha &&
+    (job.head_branch === undefined || job.head_branch === "main") &&
+    (job.status === undefined || job.status === "completed") &&
+    (job.url === undefined || job.url === `https://api.github.com/repos/${run.repository.full_name}/actions/jobs/${job.id}`) &&
+    (run.conclusion !== "success" || job.conclusion === "success"));
+  return job;
+}
+
+function compact(run, kind, job, bytes, unzip = unpack) {
+  const entries = unzip(bytes);
+  const snapshot = entries.get(snapshotName);
+  requireData(entries.has(kind === "build" ? "build.batch.json" : `${kind}.json`));
+  const records = [];
+  for (const [file, document] of entries) {
+    if (file === snapshotName) continue;
+    requireData(kind === "build" ? file.startsWith("build.") : file === `${kind}.json`);
+    const record = validate(document, {
+      repo: run.repository.full_name, source: "actions", revision: run.head_sha, run: String(run.id),
+      job: String(job.id), attempt: run.run_attempt, retry_of: null, pr: null, head: null, invocation: file.slice(0, -5),
+    });
+    requireData(record.recipe.name === kind && (run.conclusion !== "success" || record.outcome.status === "ok"));
+    records.push(record);
+  }
+  if (entries.has(snapshotName)) requireData(checkSnapshot(snapshot, records[0]).onMain);
+  return { records, snapshot };
 }
 
 async function download(run, kind, index, get, unzip) {
   const prefix = `runs/${run.id}`;
-  const name = `dx-${kind}-${run.id}-${run.run_attempt}`;
+  const name = artifactName(run, kind);
   const matches = (item) => item.name === name && item.workflow_run?.id === run.id;
   let artifact = index.artifacts.find(matches);
   // In a busy repository even yesterday's benchmark may be off the first page.
@@ -137,29 +188,9 @@ async function download(run, kind, index, get, unzip) {
     artifact = (await get(`${prefix}/artifacts?name=${name}`)).artifacts.find(matches);
   }
   if (!artifact || artifact.expired) return null;
-  const origin = artifact.workflow_run;
-  requireData(origin.id === run.id && origin.head_branch === "main" && origin.head_sha === run.head_sha &&
-    positive(artifact.id) && positive(artifact.size_in_bytes) && artifact.size_in_bytes <= LIMIT);
+  checkArtifact(run, kind, artifact);
   const [{ jobs }, bytes] = await Promise.all([get(`${prefix}/jobs`), get(`artifacts/${artifact.id}/zip`, true)]);
-  const job = jobs.find((j) => j.name === workflows[kind].job);
-  requireData(positive(job?.id) && job.run_id === run.id && job.run_attempt === run.run_attempt &&
-    job.conclusion === "success" && job.head_sha === run.head_sha);
-  const entries = unzip(bytes);
-  const snapshot = entries.get(snapshotName);
-  entries.delete(snapshotName);
-  requireData(entries.has(kind === "build" ? "build.batch.json" : `${kind}.json`));
-  if (kind === "coverage") requireData(entries.size === 1);
-  const records = [];
-  for (const [file, document] of entries) {
-    const record = validate(document, {
-      repo: run.repository.full_name, source: "actions", revision: run.head_sha, run: String(run.id),
-      job: String(job.id), attempt: run.run_attempt, retry_of: null, pr: null, head: null, invocation: file.slice(0, -5),
-    });
-    requireData(record.recipe.name === kind && record.outcome.status === "ok");
-    records.push(record);
-  }
-  if (snapshot) requireData(checkSnapshot(snapshot, records[0]).onMain);
-  return { records, snapshot };
+  return compact(run, kind, workflowJob(run, kind, jobs), bytes, unzip);
 }
 
 async function history(record, kind, get, unzip = unpack) {
@@ -219,16 +250,22 @@ async function history(record, kind, get, unzip = unpack) {
   return { groups, skipped, through: newest, unavailable: false, measured };
 }
 
-function actions(env) {
-  const signal = AbortSignal.timeout(env.GITHUB_REF === "refs/heads/main" ? 10000 : 2000);
+function actions(env, requestTimeout) {
+  const deadline = requestTimeout ? null : AbortSignal.timeout(env.GITHUB_REF === "refs/heads/main" ? 10000 : 2000);
   return async (endpoint, archive) => {
     const url = `https://api.github.com/repos/${env.GITHUB_REPOSITORY}/actions/${endpoint}`;
+    const signal = deadline ?? AbortSignal.timeout(requestTimeout);
     const response = await fetch(url, { headers: { Authorization: `Bearer ${env.GH_TOKEN}` }, signal });
-    if (!response.ok) throw new Error(`Actions history HTTP ${response.status}`);
+    if (response.status !== 200) throw new Error(`Actions history HTTP ${response.status}`);
     if (!archive) return response.json();
-    const bytes = Buffer.from(await response.arrayBuffer());
-    requireData(bytes.length <= LIMIT);
-    return bytes;
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      requireData(size <= LIMIT);
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
   };
 }
 
@@ -268,4 +305,6 @@ if (require.main === module) {
   });
 }
 
-module.exports = { actions, history, loadHistory, publish, replay };
+module.exports = {
+  actions, history, loadHistory, publish, replay, workflows, mainEvent, validRun, checkArtifact, workflowJob, compact,
+};

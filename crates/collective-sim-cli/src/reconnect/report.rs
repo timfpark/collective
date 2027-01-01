@@ -6,6 +6,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+use collective_transport::PeerId;
+
 use crate::config::{LoadedLinkProfile, sha256_hex};
 use crate::experiment::object;
 use crate::json::JsonValue as Json;
@@ -43,6 +45,10 @@ fn workload(audit: bool) -> Json {
             object([
                 ("driver_sha256", digest(include_bytes!("privacy/mod.rs"))),
                 ("events_sha256", digest(include_bytes!("privacy/events.rs"))),
+                (
+                    "hygiene_sha256",
+                    digest(include_bytes!("privacy/hygiene.rs")),
+                ),
                 ("wire_sha256", digest(include_bytes!("privacy/wire.rs"))),
                 ("roles_sha256", digest(include_bytes!("privacy/roles.rs"))),
             ]),
@@ -71,6 +77,18 @@ fn conditions() -> Json {
     ])
 }
 
+impl Plan {
+    // Only the original service and its replacement can pass check_identity.
+    // Preserve the within-case comparisons without exporting serving identities.
+    fn peer_label(&self, id: &PeerId) -> Json {
+        Json::string(if id == &self.inputs.initial.body().subject.peer_id {
+            "original"
+        } else {
+            "replacement"
+        })
+    }
+}
+
 impl Run {
     fn latency(&self) -> Option<u64> {
         match &self.observation.outcome {
@@ -79,13 +97,13 @@ impl Run {
         }
     }
 
-    fn json(&self) -> Json {
+    fn json(&self, plan: &Plan) -> Json {
         let o = &self.observation;
         let verified = match &o.outcome {
             Outcome::Verified(v) => object([
-                ("peer", Json::string(v.server.peer_id.to_string())),
+                ("peer", plan.peer_label(&v.server.peer_id)),
                 ("revision", Json::uint(v.revision.revision)),
-                ("lineage", Json::string(v.lineage.to_string())),
+                ("lineage", plan.peer_label(&v.lineage)),
                 (
                     "previous_service_ns",
                     Json::opt_uint(v.previous_service.map(|t| t.0)),
@@ -248,10 +266,7 @@ fn case_json(plan: &Plan, pairs: Vec<Json>, counts: &[Counts; 2]) -> Json {
     let expected = plan.service.as_ref().filter(|_| plan.case.eligible());
     object([
         ("eligible", Json::Bool(plan.case.eligible())),
-        (
-            "initial_peer",
-            Json::string(initial.subject.peer_id.to_string()),
-        ),
+        ("initial_peer", plan.peer_label(&initial.subject.peer_id)),
         ("initial_expiry_ns", Json::uint(initial.expires_at.0)),
         ("loss_notice", Json::Bool(plan.inputs.loss_notice)),
         (
@@ -268,9 +283,7 @@ fn case_json(plan: &Plan, pairs: Vec<Json>, counts: &[Counts; 2]) -> Json {
         ),
         (
             "expected_peer",
-            expected.map_or(Json::Null, |n| {
-                Json::string(n.body().subject.peer_id.to_string())
-            }),
+            expected.map_or(Json::Null, |n| plan.peer_label(&n.body().subject.peer_id)),
         ),
         (
             "expected_revision",
@@ -295,6 +308,7 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>, audit: bool) -> Resu
         let network = Network::new(&profile, name)?;
         let mut totals = [Counts::default(), Counts::default()];
         let mut cases = BTreeMap::new();
+        let mut moves = BTreeMap::new();
         for (label, case) in CASES {
             let plan = Plan::new(network.scope, case);
             let mut counts = [Counts::default(), Counts::default()];
@@ -320,7 +334,10 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>, audit: bool) -> Resu
                     start = Some(setup);
                     counts[i].record(case, &sample);
                     totals[i].record(case, &sample);
-                    pair.insert(policy.into(), sample.json());
+                    pair.insert(policy.into(), sample.json(&plan));
+                    if audit && name == "dual" && case == Case::Move && arm == Arm::Scoped {
+                        moves.insert(seed, sample.privacy.ok_or("missing move audit")?);
+                    }
                 }
                 pairs.push(Json::Object(pair));
             }
@@ -354,8 +371,12 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>, audit: bool) -> Resu
             let mut roles = Vec::new();
             for &seed in seeds {
                 roles.push(
-                    privacy::shared_roles(&network, seed)
-                        .map_err(|e| format!("dual / shared roles / seed {seed}: {e}"))?,
+                    privacy::shared_roles(
+                        &network,
+                        seed,
+                        moves.get(&seed).ok_or("missing move audit")?,
+                    )
+                    .map_err(|e| format!("dual / shared roles / seed {seed}: {e}"))?,
                 );
             }
             fields.insert("shared_roles".into(), Json::Array(roles));

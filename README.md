@@ -130,9 +130,12 @@ disk limit. The [working-folder catalog](./crates/collective-working-folder/READ
 uses protected account records to recognize a folder after restart and
 keep each local edition number tied to its original commit. The separate
 [storage commands](./crates/collective-cli/docs/external/storage.md)
-can prepare and verify a protected account store, rotate its local key
-or permanently retire that store after confirmation. The CLI does not yet
-register folders or save editions. The preview needs no storage setup.
+can prepare, verify and back up a protected account store, rotate its
+local key or permanently retire that store after confirmation. An
+offline restore uses a new location and key and stays read-only until
+the original history and folder identities can be checked. The CLI does
+not yet register folders or save editions. The preview needs no storage
+setup.
 The [storage parity check](./crates/collective-parity/docs/external/storage-parity.md)
 compares the same public test objects in memory, in simulation and on
 disk. It interrupts real SQLite writes using disposable keys, not a
@@ -146,7 +149,9 @@ It can verify signed releases offline. The host library also checks
 [public release evidence](./crates/collective-host/docs/external/peer.md#public-release-reads)
 over supplied, verified sessions in memory. The preview still uses drafts.
 Non-loopback TCP, Tor, production-qualified disk storage, durable filesystem
-editions and filesystem mounts are not yet available in `collective`. The
+editions and filesystem mounts are not yet available in `collective`.
+The separate [Linux mount trial](./crates/collective-mount/docs/external/README.md)
+uses only synthetic public snapshots. Native verification is pending. The
 [architecture decision records](./docs/adrs/README.md) track the choices we
 make, the alternatives we consider, and the trade-offs we accept along the way.
 
@@ -245,4 +250,5 @@ and overhead check. [Local coverage](./docs/check-timing.md#measure-coverage-sep
 is a separate, optional run, not part of `./tools/check`.
 The [build benchmark](./docs/check-timing.md#benchmark-a-revision)
 measures clean releases and warm edits separately, nightly on changed
-`main` or on request.
+`main` or on request. [Preview the daily dashboard](./docs/check-timing.md#explore-the-daily-dashboard)
+to compare build, test and coverage measurements by UTC day.

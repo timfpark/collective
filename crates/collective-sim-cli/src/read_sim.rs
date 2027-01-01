@@ -45,12 +45,14 @@ pub(crate) fn host_with_transport(
 pub(crate) struct Links(BTreeMap<&'static str, LoadedLinkProfile>);
 
 impl Links {
-    pub(crate) fn only(&self, name: &'static str) -> Result<Self, Error> {
-        let profile = self
-            .0
+    pub(crate) fn profile(&self, name: &str) -> Result<&LoadedLinkProfile, Error> {
+        self.0
             .get(name)
-            .ok_or("unknown read fixture link profile")?;
-        Ok(Self(BTreeMap::from([(name, profile.clone())])))
+            .ok_or_else(|| "unknown read fixture link profile".into())
+    }
+
+    pub(crate) fn only(&self, name: &'static str) -> Result<Self, Error> {
+        Ok(Self(BTreeMap::from([(name, self.profile(name)?.clone())])))
     }
 
     pub(crate) fn profiles(&self) -> impl Iterator<Item = (&'static str, TransportKind)> {
@@ -81,10 +83,7 @@ impl Links {
         name: &str,
         budget: u64,
     ) -> Result<(&str, SimHostConfig), Error> {
-        let profile = self
-            .0
-            .get(name)
-            .ok_or("unknown read fixture link profile")?;
+        let profile = self.profile(name)?;
         let (link, reachability) = profile.config.resolve_cohort(Some(COHORT), None)?;
         let config = SimHostConfig::new(budget)
             .with_network_profile(link)

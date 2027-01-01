@@ -11,13 +11,14 @@ use collective_storage::{
     CapacityBudget, CheckpointId, LocalStoreError, ProtectionError, RecordContext, RecordKey,
     RecordPurpose, StoreIdentity, StoreProtection, StoreRecord,
 };
-use rustix::fs::renameat;
+use rustix::fs::{RenameFlags, renameat, renameat_with};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::index::Value;
 use super::{
-    Custody, HEAD, PendingRotation, SELECTORS, database, io_error, optional, sync, sync_dir, take,
+    AccountLock, Custody, HEAD, PendingRotation, SELECTORS, database, io_error, optional, sync,
+    sync_dir, take,
 };
 use crate::keys::VERSION;
 use crate::record::FRAME_OVERHEAD;
@@ -305,6 +306,7 @@ impl Head {
     pub(super) fn install(
         dir: &PrivateDirectory,
         lease: &dyn StoreProtection,
+        owner: &AccountLock,
         previous: Option<&Self>,
         decision: Decision,
     ) -> Result<Self> {
@@ -318,26 +320,28 @@ impl Head {
             },
             |head| head.layout,
         );
-        Self::write(dir, lease, previous, decision, layout)
+        Self::write(dir, lease, owner, previous, decision, layout)
     }
 
     pub(super) fn transition(
         &self,
         dir: &PrivateDirectory,
         lease: &dyn StoreProtection,
+        owner: &AccountLock,
         decision: Decision,
         layout: Layout,
     ) -> Result<Self> {
         if self.decision.pending() || decision.pending() {
             return Err(LocalStoreError::OutcomeUnknown);
         }
-        Self::write(dir, lease, Some(self), decision, layout)
+        Self::write(dir, lease, owner, Some(self), decision, layout)
             .map_err(|_| LocalStoreError::OutcomeUnknown)
     }
 
     fn write(
         dir: &PrivateDirectory,
         lease: &dyn StoreProtection,
+        owner: &AccountLock,
         previous: Option<&Self>,
         decision: Decision,
         layout: Layout,
@@ -375,7 +379,7 @@ impl Head {
         #[cfg(feature = "parity-harness")]
         super::cuts::sealed(&sealed);
 
-        let file = Self::replace(dir, lease, previous, &bytes)?;
+        let file = Self::replace(dir, lease, owner, previous, &bytes)?;
         let head = Self {
             file,
             bytes,
@@ -389,6 +393,7 @@ impl Head {
     pub(super) fn replace(
         dir: &PrivateDirectory,
         lease: &dyn StoreProtection,
+        owner: &AccountLock,
         previous: Option<&Self>,
         bytes: &[u8],
     ) -> Result<File> {
@@ -413,10 +418,15 @@ impl Head {
             return Err(LocalStoreError::OutcomeUnknown);
         }
         cut!(BeforeRename);
+        owner.check()?;
         // Always within the same directory: one barrier covers both names.
-        renameat(&parent, SWITCH, &parent, HEAD)
-            .map_err(io::Error::from)
-            .map_err(io_error)?;
+        if previous.is_some() {
+            renameat(&parent, SWITCH, &parent, HEAD)
+        } else {
+            renameat_with(&parent, SWITCH, &parent, HEAD, RenameFlags::NOREPLACE)
+        }
+        .map_err(io::Error::from)
+        .map_err(io_error)?;
         cut!(AfterRename);
         sync(&parent)?;
         cut!(AfterRenameSync);

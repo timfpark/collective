@@ -44,6 +44,44 @@ pub(super) struct ScheduledSleepEvent {
     pub(super) is_sleep: bool,
 }
 
+/// One supplemental network cut. The isolated disk and all its tasks
+/// stay awake. Neither direction can carry a request or reply.
+#[derive(Clone, Copy)]
+pub(crate) struct Isolation {
+    pub host: HostId,
+    pub start_ns: u64,
+    pub end_ns: u64,
+}
+
+impl Isolation {
+    pub(super) fn schedule(
+        self,
+        sim: &mut Simulator,
+        observer: &Stage2Observer,
+        fatal: &Arc<Mutex<Option<RunError>>>,
+    ) -> Result<(), RunError> {
+        for (ns, cut) in [(self.start_ns, true), (self.end_ns, false)] {
+            let obs = observer.clone();
+            let fatal = Arc::clone(fatal);
+            sim.schedule_action_at(InstantNs::from_nanos(ns), move |sim| {
+                for other in sim.host_ids().into_iter().filter(|&id| id != self.host) {
+                    let result = if cut {
+                        sim.partition_hosts(self.host, other)
+                    } else {
+                        sim.heal_partition(self.host, other)
+                    };
+                    if let Err(err) = result {
+                        record_fatal(&fatal, err.into());
+                        return;
+                    }
+                }
+                obs.on_isolation(cut.then_some(self.host), ns);
+            })?;
+        }
+        Ok(())
+    }
+}
+
 /// Schedule Stage 2 sleep/wake temporary outage actions on `sim`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn schedule_sleep_outages(

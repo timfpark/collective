@@ -36,18 +36,22 @@ use crate::scorecard::{
     SeedDurability, SeedEditCost, SeedHostingCost, SeedOpeningSpeed, SeedRunResult,
     SeedSafetyInvariants,
 };
-use crate::stage2::{SamplingLocalStore, Stage2Observer, WeakStage2Observer, replicas, storage};
+use crate::stage2::{
+    SamplingLocalStore, Stage2Observer, WeakStage2Observer, fairness, pinned_evictions, replicas,
+    storage,
+};
 use crate::suite::run_parallel_tasks;
-use crate::traffic::{Origin, Probe};
+use crate::traffic::{Origin, Probe, repair::absence::Diagnostic};
 
-pub(crate) use self::lifecycle::calendar;
 use self::lifecycle::{
     EditScheduleContext, schedule_departures, schedule_edition_retirements, schedule_edits,
     schedule_sleep_outages,
 };
+pub(crate) use self::lifecycle::{Isolation, calendar};
 #[cfg(feature = "dpc-trial")]
 pub(crate) use self::wire::during;
 pub(crate) use self::wire::{AttemptScopedTransport, WithWireCounter};
+pub(crate) use self::workload::seeded_requests;
 use self::workload::{
     CompletedReadEvent, OpeningSpeedAccumulator, ReaderScheduleContext, drain_completed_reads,
     publish_initial_dataset, schedule_reader_workload,
@@ -178,11 +182,27 @@ struct HostileHostInstance {
     include_in_known_peers: bool,
 }
 
+pub(crate) struct RepairCapture<'a> {
+    pub traffic: &'a Probe,
+    pub replicas: &'a mut replicas::Report,
+    pub storage: &'a mut storage::Report,
+}
+
 pub(crate) enum Experiment<'a> {
     Shards(&'a Trial),
     Replicas(&'a mut replicas::Report),
     Storage(&'a mut storage::Report),
     Traffic(&'a Probe),
+    Hosting {
+        traffic: &'a Probe,
+        storage: &'a mut storage::Report,
+    },
+    Repairs {
+        capture: Option<RepairCapture<'a>>,
+        isolation: Option<Isolation>,
+        diagnostic: Option<&'a Diagnostic>,
+    },
+    Fairness(&'a mut Option<fairness::Report>),
 }
 
 pub(super) fn run_single_seed_inner(
@@ -193,12 +213,33 @@ pub(super) fn run_single_seed_inner(
     experiment: Option<Experiment<'_>>,
     #[cfg(test)] force_noop_edit: bool,
 ) -> Result<SeedRunResult, RunError> {
-    let (trial, replica_report, storage_report, traffic) = match experiment {
-        Some(Experiment::Shards(trial)) => (Some(trial), None, None, None),
-        Some(Experiment::Replicas(report)) => (None, Some(report), None, None),
-        Some(Experiment::Storage(report)) => (None, None, Some(report), None),
-        Some(Experiment::Traffic(probe)) => (None, None, None, Some(probe)),
-        None => (None, None, None, None),
+    let (isolation, diagnostic) = match &experiment {
+        Some(Experiment::Repairs {
+            isolation,
+            diagnostic,
+            ..
+        }) => (*isolation, *diagnostic),
+        _ => (None, None),
+    };
+    let (trial, replica_report, storage_report, traffic, fairness_report) = match experiment {
+        Some(Experiment::Shards(trial)) => (Some(trial), None, None, None, None),
+        Some(Experiment::Replicas(report)) => (None, Some(report), None, None, None),
+        Some(Experiment::Storage(report)) => (None, None, Some(report), None, None),
+        Some(Experiment::Traffic(probe)) => (None, None, None, Some(probe), None),
+        Some(Experiment::Hosting { traffic, storage }) => {
+            (None, None, Some(storage), Some(traffic), None)
+        }
+        Some(Experiment::Repairs {
+            capture:
+                Some(RepairCapture {
+                    traffic,
+                    replicas,
+                    storage,
+                }),
+            ..
+        }) => (None, Some(replicas), Some(storage), Some(traffic), None),
+        Some(Experiment::Fairness(report)) => (None, None, None, None, Some(report)),
+        Some(Experiment::Repairs { capture: None, .. }) | None => (None, None, None, None, None),
     };
     let mut sim_cfg = SimConfig::new(seed)
         .with_tie_breaking(manifest.tie_breaking)
@@ -334,6 +375,9 @@ pub(super) fn run_single_seed_inner(
     if let Some(probe) = traffic {
         observer.watch_traffic(probe.clone());
     }
+    if let Some(reference) = diagnostic {
+        observer.enable_diagnostic(reference.clone());
+    }
     if let Some(slot) = observer_weak_out {
         *slot = Some(observer.downgrade());
     }
@@ -406,7 +450,19 @@ pub(super) fn run_single_seed_inner(
             Arc::clone(&scoped_transport),
             sampled_store,
         );
-        let host = Host::new(host_cfg, caps);
+        let mut host = Host::new(host_cfg, caps);
+        if let Some(reference) = diagnostic
+            && replication_participating.contains(&spec.index)
+            && !host.set_diagnostic_deferral(reference.gate(ctx.clock().clone()))
+        {
+            return Err(RunError::new("replication started before diagnostic trial"));
+        }
+        if let Some(probe) = traffic
+            && let Some(sink) = probe.replication_sink(ctx.host_id(), ctx.clock().clone())
+            && !host.observe_replication(sink)
+        {
+            return Err(RunError::new("replication started before observation"));
+        }
         let (host, handler) = if let Some(trial) = trial {
             trial.wire_host(host, ctx.store(), scoped_transport)
         } else {
@@ -516,6 +572,9 @@ pub(super) fn run_single_seed_inner(
     // pinned CIDs/objects across honest hosts at t = 0.
     observer.register_initial_edition(initial_edition, 0);
     observer.record_initial_pins();
+    if fairness_report.is_some() {
+        observer.observe_fairness(&sim, manifest, profile, &replication_participating)?;
+    }
 
     // Start hosts whose startup was deferred until after initial seeding
     // (so background Stage 2 replication loops observe the full initial edition).
@@ -606,6 +665,10 @@ pub(super) fn run_single_seed_inner(
         placement.as_ref(),
         &mut sim,
     )?;
+
+    if let Some(cut) = isolation {
+        cut.schedule(&mut sim, &observer, &fatal_error)?;
+    }
 
     let departure_deadlines = schedule_departures(
         manifest,
@@ -707,6 +770,9 @@ pub(super) fn run_single_seed_inner(
         sim.run_before(InstantNs::from_nanos(t_warm_ns))?;
     }
     observer.snapshot_at_warm(t_warm_ns);
+    if fairness_report.is_some() {
+        observer.begin_fairness_window(&mut sim)?;
+    }
 
     // Step through each repair deadline in [t_warm, t_end] and up to exact
     // t_end, draining every simulator event at each inclusive deadline before
@@ -773,6 +839,9 @@ pub(super) fn run_single_seed_inner(
     }
     if let Some(report) = storage_report {
         *report = observer.take_storage_report()?;
+    }
+    if let Some(report) = fairness_report {
+        *report = Some(observer.take_fairness_report(&mut sim, &stage2)?);
     }
 
     // Aggregate total honest network telemetry across all honest hosts
@@ -1013,18 +1082,10 @@ pub(crate) fn verify_safety_invariants(
         }
         max_honest_durable_bytes = max_honest_durable_bytes.max(durable_bytes);
 
-        let durable_pins = store.durable_pinned_cids();
         let live_cids = store.live_object_cids();
         let (expected_pins, expected_present) = observer.expected_pins_for(host_id);
-        let mut host_pinned_evictions = 0u64;
-        for pin_cid in &expected_pins {
-            let pin_intact = durable_pins.contains(pin_cid);
-            let object_intact = !expected_present.contains(pin_cid)
-                || (store.contains_durable_object(pin_cid) && live_cids.contains(pin_cid));
-            if !pin_intact || !object_intact {
-                host_pinned_evictions = host_pinned_evictions.saturating_add(1);
-            }
-        }
+        let host_pinned_evictions =
+            pinned_evictions(&store, &live_cids, &expected_pins, Some(&expected_present));
         pinned_eviction_count = pinned_eviction_count.saturating_add(host_pinned_evictions);
 
         // Independently verify every durable and volatile live object stored on

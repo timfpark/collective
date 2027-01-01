@@ -24,6 +24,7 @@ comparison nor official milestones.
 | [Explain an adaptive filesystem verdict (FSX-18)](./scoring.md#adaptive-filesystem-verdict) | [`Task::Verdict`](../../src/filesystem/corpus/gate/adaptive.rs) passes sealed evidence to [`verdict::render`](../../src/filesystem/corpus/gate/adaptive/verdict.rs). | [Decision rules](../../src/filesystem/corpus/gate/adaptive/tests.rs), [incomplete evidence and opt-in Smoke](../../tests/sim_cli_e2e/filesystem_adaptive.rs) |
 | [Check a filesystem read](#follow-a-filesystem-read) | [`filesystem::execute`](../../src/filesystem.rs) | [Verified paths and replay](../../tests/sim_cli_e2e/filesystem_read.rs) |
 | [Change the public archive inputs](#reuse-the-public-archive-inputs) | [Corpus generator](../../src/filesystem/corpus.rs) and [logical model](../../src/filesystem/corpus/logical.rs) | [Edit histories and identity](../../tests/sim_cli_e2e/filesystem_corpus.rs) |
+| [Simulate snapshot membership](#replay-membership-under-load) | [Membership driver](../../src/filesystem/corpus/membership/trial/driver.rs) and [report](../../src/filesystem/corpus/membership/trial/report.rs) | [Cross-process replay and companion checks](../../tests/sim_cli_e2e/filesystem_read.rs) |
 | [Register product evidence](./scoring.md#register-product-evidence) | [Case registry](../../src/compare/product/plan.rs) and [comparison](../../src/compare/product/analysis.rs) | [Validation and rollback](../../src/compare/product/tests.rs) |
 
 ## Follow a simulation seed
@@ -49,11 +50,23 @@ comparison nor official milestones.
    The [suite report](../../src/scorecard/suite_report.rs) counts a
    replay mismatch as a safety failure.
 
-The optional [traffic](../external/traffic-experiment.md) and
+The optional [traffic](../external/traffic-experiment.md),
+[per-host load](../external/fairness-experiment.md),
+[repair attribution](./stage2.md#join-repair-decisions-to-costs) and
 [storage](../external/storage-experiment.md) experiments use the same
 path and check the result against an unmetered replay.
+The [hosting sweep](./stage2.md#separate-scale-effects) combines storage
+and traffic observation on a fixed set of generated manifests.
+The [scale trial](./stage2.md#check-a-cost-model) reuses its exact runs
+and keeps large, sparse reads separate from cost predictions.
+The [transport sensitivity study](./stage2.md#isolate-link-and-timer-effects)
+reuses those checks on derived inputs, not new scorecard scenarios.
+The [absence study](./stage2.md#separate-sleep-from-loss) compares that
+same control with one diagnostic-only deferral after a real root probe.
 The [90-day calendar](./stage2.md#replay-a-synthetic-calendar) uses the
 same simulator and lifecycle actions outside the scorecard suites.
+The [population trial](./stage2.md#compare-correlated-availability)
+uses those actions to separate local uptime from verified service.
 
 ## Read a library citation
 
@@ -163,6 +176,12 @@ The [shared-role trial](../../src/reconnect/privacy/roles.rs) uses a fresh
 simulator so its streams cannot perturb return timings. [Negative tests](../../src/reconnect/privacy/tests.rs)
 alter captured evidence, not host decisions.
 
+The [D7 fixture](../../src/reconnect/privacy/hygiene.rs) reconciles each
+counter against the capture. Pair the shared roles with the already
+checked `dual` move and retry by seed, never by completion order. Count
+only verified read windows for scope changes. Keep the evidence and
+replay digest in memory. Export only the [aggregate checks](../external/reconnect-experiment.md#bounded-privacy-fixture).
+
 ## Follow a filesystem read
 
 [`filesystem`](../../src/filesystem.rs) runs a [fixed public snapshot](../external/filesystem-read.md)
@@ -173,7 +192,43 @@ by a pass-through simulator hook. With one reader and no background work,
 reader telemetry deltas isolate each operation. The [process test](../../tests/sim_cli_e2e/filesystem_read.rs)
 rebuilds the snapshot from the report and checks both profiles against it.
 
+## Replay membership under load
+
+The [SCM-5 workload](../../src/filesystem/corpus/membership/trial/workload.rs)
+freezes the [shared inputs](#reuse-the-public-archive-inputs) before
+either arm. Keep [fixed slots](../../src/filesystem/corpus/membership/trial/control.rs)
+independent of the real catalog. Both use the draft path reader and
+the same [simulated GetObject routes](../../src/filesystem/corpus/membership/trial/network.rs).
+Only providers have handlers. Match decoded calls to the oracle, reconcile
+both interfaces and start each access wave on fresh links.
+
+[Pending work](../../src/filesystem/corpus/membership/trial/driver/pending.rs)
+holds actual replies on bounded channels. Start both tasks before waiting.
+The old receiver must be gone before alias reuse; the other task stays
+live. Check [the report](../external/membership-experiment.md) and
+[product projection](./scoring.md#register-product-evidence) with:
+
+```sh
+cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
+  --test sim_cli_e2e membership
+```
+
 ## Reuse the public archive inputs
+
+For [many joined snapshots](../external/filesystem-corpus.md#many-snapshots-few-active-reads),
+use [`membership::Population`](../../src/filesystem/corpus/membership.rs)
+in both drivers. Stream `member(i)` in join order, serve its `inline`
+root by CID and discard the scratch objects. Regenerate on demand.
+`materialize` checks a complete example against the ordinary writer.
+Keep [the schedule and answers](../../src/filesystem/corpus/membership/operations.rs)
+in the driver, not the reader. Never count metadata or a local root
+check as a join. Run the [large uniqueness check](../../src/filesystem/corpus/membership/tests.rs)
+only on request:
+
+```sh
+cargo test --locked --release -p collective-sim-cli \
+  --bin collective-sim-cli membership::tests::stress_prefixes -- --ignored
+```
 
 The [corpus generator](../../src/filesystem/corpus.rs) shares the small
 snapshot inputs, not the network harness. The [logical model](../../src/filesystem/corpus/logical.rs)

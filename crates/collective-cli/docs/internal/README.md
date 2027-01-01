@@ -18,6 +18,12 @@ or saves an edition.
 | [Review a working folder (internal only)](#reviewing-the-whole-folder) | [`Base::read`](../../src/working_folder/review/base.rs), then [`ReviewFolder::review` and `Review::revalidate`](../../src/working_folder/review.rs) | [Offline base, exclusions and changed files](../../src/working_folder/tests/review.rs) |
 | [Check the walkthrough](#walkthrough-evidence) | [Action counter](../../tests/walkthrough/task/mod.rs) and [recorder](../../tests/walkthrough/evidence.rs) | [Synthetic traces](../../tests/walkthrough/task/tests.rs), [installed binary](../../tests/walkthrough.rs) |
 
+The [mount trial example](../../examples/mount-trial.rs) is outside this
+dispatch table. The non-default `mount-trial` feature wires
+[the isolated adapter](../../../collective-mount/docs/internal/README.md)
+to fixed in-memory fixtures, not to `Readers`, account control, storage or
+the peer listener. Never run a native mount as part of automation.
+
 ## Command dispatch
 
 Follow [`parse_command`](../../src/main.rs) into
@@ -34,8 +40,9 @@ setting. Send extra details to stderr, never into the requested result.
 Keep consent, privacy limits, verification and recovery instructions in
 the [short view](../../../../docs/adrs/0035-collection-cli.md#short-output-safe-decisions).
 
-The [public link codec](../../src/link.rs) shares one checked constructor
-between publishers and readers. Use `PublicLink` for both; never let a
+The [public link codec](../../../collective-fs/src/draft/link.rs) is
+[re-exported here](../../src/link.rs) for publishers and readers.
+Use `PublicLink` for both; never let a
 URL library normalize the input or resolve a hostname. The parser checks
 the draft CID format, not the object's contents. Verify the root bytes
 before binding a local alias. The [codec tests](../../src/link/tests.rs)
@@ -235,6 +242,16 @@ Other platforms have no control channel or network fallback.
   disk tests in [parity](../../../collective-parity/docs/external/storage-parity.md).
   Signed and enrolled fresh-process checks remain a
   [separate gate](../../../../docs/adrs/0041-protected-storage-setup.md#verification-and-handoff).
+- [Offline recovery](../../src/session/storage/offline.rs) never attaches.
+  Capture the inherited pipe before `getconf` or runtime startup. Use the
+  standalone slot, blocking owner and caller's terminal. Neither the pipe
+  nor a recovery operation belongs in the serializable `Job`.
+- [Reconciliation](../../src/session/storage/offline/audit.rs) reports
+  individual bindings even when the full catalog refuses to open. Recheck
+  the catalog and frozen public proofs before and after consent. Unknown
+  tips, independent history pins without catalog proof, conflicts or
+  gaps keep the authenticated write block. Never let an archive path
+  select the original account or trigger a rebind.
 
 ## Publisher identity
 
@@ -283,7 +300,9 @@ release.
   even at capacity. Allow two reads total through delivery to the
   client, with a task group and peer route per binding. Never hold
   the slot table across an await. Keep this eight-join control intact
-  when testing [ADR 0045's proposed catalog](../../../../docs/adrs/0045-joined-snapshot-membership.md#how-to-decide).
+  when testing [ADR 0045's catalog](../../../../docs/adrs/0045-joined-snapshot-membership.md#how-to-decide).
+  Only [measurement drivers](../../../collective-fs/docs/external/README.md#temporary-snapshot-membership)
+  enable `membership-trial`. Never share reader bytes with the serving store.
 - Keep `Join::requested` separate from the public link. Check explicit
   collisions against other active and closing readers before duplicate
   detection or dialing. Reserve the proposed name through verification

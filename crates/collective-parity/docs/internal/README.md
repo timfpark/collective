@@ -134,6 +134,11 @@ only after the separate decision in #234. For this change, review the
 
 ## Filesystem comparison
 
+- [Membership trial](../../tests/filesystem/membership.rs): The test-only
+  `membership-trial` feature runs one catalog against two clocks and
+  `GetObject` routes. Use a fixed simulated peer or only the checked
+  loopback socket. Neither adapter may supply its own cache. Keep these
+  observations separate from the eight-reader preview below.
 - [Fixture and comparison](../../tests/filesystem/main.rs): One bounded
   path-and-byte list feeds both publishers. Check the known root and
   derive the expected path by decoding directories and the file, not

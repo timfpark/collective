@@ -12,6 +12,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use collective_object::Cid;
+use zeroize::Zeroize;
 
 use crate::{LocalStoreError, MetadataNamespace};
 
@@ -58,7 +59,7 @@ pub enum RecordPurpose {
 }
 
 /// Logical name kept *inside* the sealed record, not in associated data.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RecordKey {
     Object(Cid),
     Metadata(MetadataNamespace, Box<[u8]>),
@@ -84,6 +85,26 @@ impl RecordKey {
 pub struct StoreRecord {
     pub key: RecordKey,
     pub value: Arc<[u8]>,
+}
+
+/// A temporary opened value. Wipe the allocation when this is its last
+/// owner, including on early returns. Never modify shared store contents.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TemporaryValue(pub Arc<[u8]>);
+
+impl TemporaryValue {
+    /// Transfer ownership of the bytes to a reader, not a scratch buffer.
+    pub fn into_bytes(self) -> Arc<[u8]> {
+        self.0.clone()
+    }
+}
+
+impl Drop for TemporaryValue {
+    fn drop(&mut self) {
+        if let Some(bytes) = Arc::get_mut(&mut self.0) {
+            bytes.zeroize();
+        }
+    }
 }
 
 /// Associated data for one record, including the revision that sealed it.
@@ -158,6 +179,13 @@ pub trait StoreKeyProvider: Send + Sync {
         &self,
         previous: Option<StoreIdentity>,
     ) -> Result<Box<dyn StoreProtection>, LocalStoreError>;
+
+    /// Only for a confirmed restore to a new, empty account under lock.
+    /// Create an independent store and generation alongside unrelated items.
+    /// Never replace a collision or relax ordinary first-use checks.
+    fn provision_restore(&self) -> Result<Box<dyn StoreProtection>, LocalStoreError> {
+        Err(crate::ProtectionError::Unsupported.into())
+    }
 
     /// Reacquire the exact persisted item, never a cached or alternate key.
     fn unlock(&self, identity: StoreIdentity) -> Result<Box<dyn StoreProtection>, LocalStoreError>;

@@ -44,6 +44,8 @@ pub(super) enum Question {
     #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
     Vault(VaultQuestion),
     Publisher(Box<publisher::Review>),
+    // Local-only recovery prompts never cross IPC.
+    Recovery(String),
 }
 
 pub(super) struct Work {
@@ -70,6 +72,14 @@ impl Work {
             return Err(Failure::Cancelled);
         }
         Ok(())
+    }
+
+    pub fn review_recovery(&self, text: String) -> Result<(), Failure> {
+        self.check()?;
+        if !ask(&self.question, Question::Recovery(text))? {
+            return Err(Failure::RecoveryDeclined);
+        }
+        self.check()
     }
 
     #[cfg(any(target_os = "linux", test))]
@@ -101,6 +111,7 @@ impl<T: Terminal> Dialog for T {
         match question {
             Question::Vault(change) => self.saved(change).await,
             Question::Publisher(review) => review.ask(self).await,
+            Question::Recovery(_) => Err(io::ErrorKind::InvalidData.into()),
         }
     }
 }
@@ -117,6 +128,7 @@ impl Dialog for Confirmation<'_> {
                 let body = serde_json::to_vec(&review).map_err(|_| io::ErrorKind::InvalidData)?;
                 self.publisher_review(&body).await
             }
+            Question::Recovery(_) => Err(io::ErrorKind::InvalidData.into()),
         }
     }
 }
@@ -241,7 +253,43 @@ impl Account {
         })
     }
 
-    pub(crate) async fn shutdown(self) {
+    /// Local-only work never enters the host protocol. Keep the slot in
+    /// the blocking task so shutdown also drains an interrupted key read.
+    pub(super) async fn offline(
+        &self,
+        tty: &mut impl Terminal,
+        run: impl FnOnce(&Work) -> Result<String, Failure> + Send + 'static,
+    ) -> io::Result<Result<String, Failure>> {
+        let slot = self.slot.clone().lock_owned().await;
+        let cancel = CancellationToken::new();
+        let guard = cancel.drop_guard();
+        let (question, mut questions) = mpsc::channel(1);
+        let worker = tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            run(&Work { cancel, question })
+        });
+        while let Some((question, reply)) = questions.recv().await {
+            let approved = match question {
+                Question::Vault(change) => tty.saved(change).await?,
+                Question::Recovery(text) => {
+                    let answer = tty
+                        .ask(&text)
+                        .await
+                        .map_err(|_| io::ErrorKind::Interrupted)?;
+                    super::prompt::yes(&answer)
+                }
+                Question::Publisher(_) => return Err(io::ErrorKind::InvalidData.into()),
+            };
+            reply
+                .send(approved)
+                .map_err(|_| io::ErrorKind::ConnectionAborted)?;
+        }
+        let result = worker.await.map_err(|_| io::ErrorKind::Other)?;
+        let _ = guard.disarm();
+        Ok(result)
+    }
+
+    pub(crate) async fn shutdown(&self) {
         // A dropped exchange cancels its token and closes the vault answer
         // channel. Its blocking task still holds the gate until it drains.
         self.slot.lock().await.take();

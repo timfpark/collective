@@ -23,7 +23,7 @@ use super::fetch::{FetchStoreIntent, PulledObject, StorePullOutcome};
 use super::partial_holdings::EnsurePartialHoldingOutcome;
 use super::{
     AnnounceRootOutcome, HostControlState, PassWork, ReconciliationReport, ReplicationConfig,
-    ReplicationError, RootReconciliationReport,
+    ReplicationError, ReplicationEvent, ReplicationObserver, RootReconciliationReport,
 };
 
 #[derive(Clone)]
@@ -70,6 +70,9 @@ impl ReplicationCancel {
 }
 
 pub(crate) struct ReplicationEngine {
+    pub(crate) observer: Option<Box<ReplicationObserver>>,
+    #[cfg(feature = "replication-trial")]
+    pub(crate) deferral: Option<Box<dyn super::DiagnosticDeferral>>,
     config: ReplicationConfig,
     pub(super) request_timeout: DurationNs,
     pub(super) max_retries_per_peer: u32,
@@ -90,6 +93,12 @@ pub(crate) struct ReplicationEngine {
 }
 
 impl ReplicationEngine {
+    pub(super) fn observe(&self, root: &Cid, cid: &Cid, event: ReplicationEvent) {
+        if let Some(observer) = &self.observer {
+            observer(root, cid, event);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         config: ReplicationConfig,
@@ -111,6 +120,9 @@ impl ReplicationEngine {
         shard_state: Arc<ShardHostState>,
     ) -> Self {
         Self {
+            observer: None,
+            #[cfg(feature = "replication-trial")]
+            deferral: None,
             config,
             request_timeout,
             max_retries_per_peer,
@@ -587,7 +599,23 @@ impl ReplicationEngine {
             return Ok(None);
         }
 
-        if !volunteered && root_probe.complete_copy_count >= self.config.k_target {
+        let at_target = root_probe.complete_copy_count >= self.config.k_target;
+        #[cfg(feature = "replication-trial")]
+        let deferred = !volunteered
+            && !at_target
+            && !has_volatile_objects
+            && initial_usage.durable_object_bytes == 0
+            && self.deferral.as_ref().is_some_and(|trial| {
+                trial.defer(
+                    root_cid,
+                    &root_probe.present_holders,
+                    root_probe.complete_copy_count,
+                    self.config.k_target,
+                )
+            });
+        #[cfg(not(feature = "replication-trial"))]
+        let deferred = false;
+        if !volunteered && (at_target || deferred) {
             return Ok(Some(RootReconciliationReport {
                 root_cid: root_cid.clone(),
                 local_status: initial_local_status,
@@ -599,7 +627,7 @@ impl ReplicationEngine {
                 flushed: false,
                 budget_exhausted: false,
                 unknown_envelope_cids: Vec::new(),
-                skipped_healthy: true,
+                skipped_healthy: at_target,
             }));
         }
 
@@ -980,6 +1008,7 @@ impl ReplicationEngine {
                 return Ok(None);
             }
 
+            self.observe(root_cid, &cid, ReplicationEvent::Pull(store_intent));
             let pulled = self
                 .fetch_verified_object_for_replication(
                     root_cid,
@@ -1011,6 +1040,7 @@ impl ReplicationEngine {
                     raw_bytes,
                     envelope,
                 } => {
+                    self.observe(root_cid, &cid, ReplicationEvent::Verified);
                     if root_cancel.is_cancelled()
                         || !self.control_state.is_tracked_at_gen(root_cid, track_gen)
                     {
@@ -1041,6 +1071,7 @@ impl ReplicationEngine {
                             .await?
                         {
                             StorePullOutcome::Stored { newly_inserted } => {
+                                self.observe(root_cid, &cid, ReplicationEvent::Staged);
                                 stored_locally = true;
                                 if newly_inserted {
                                     pass_volatile_writes.push(cid.clone());
@@ -1054,6 +1085,7 @@ impl ReplicationEngine {
                             StorePullOutcome::AlreadyDurable {
                                 metadata_needs_flush,
                             } => {
+                                self.observe(root_cid, &cid, ReplicationEvent::AlreadyDurable);
                                 stored_locally = true;
                                 if metadata_needs_flush {
                                     needs_flush = true;
@@ -1071,6 +1103,7 @@ impl ReplicationEngine {
                                 return Ok(None);
                             }
                             StorePullOutcome::BudgetExhausted => {
+                                self.observe(root_cid, &cid, ReplicationEvent::BudgetExhausted);
                                 budget_exhausted = true;
                                 work.budget_exhausted = true;
                                 match store_intent {
@@ -1146,7 +1179,9 @@ impl ReplicationEngine {
                     work.unknown_envelope_encounters =
                         work.unknown_envelope_encounters.saturating_add(1);
                 }
-                PulledObject::Unavailable => {}
+                PulledObject::Unavailable => {
+                    self.observe(root_cid, &cid, ReplicationEvent::Unavailable);
+                }
             }
         }
 

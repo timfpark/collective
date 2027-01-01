@@ -1,5 +1,5 @@
-//! Common Full and protected gates for supplemental experiments. Ordinary
-//! suites check their own floors, not the supplemental observations.
+//! Bounded evidence files and common Full and protected gates for supplemental
+//! experiments. Ordinary suites check their own floors, not these observations.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -172,6 +172,28 @@ pub(crate) fn save(path: &Path, contents: &str) -> Result<(), Error> {
     File::create_new(path)
         .and_then(|mut file| file.write_all(contents.as_bytes()))
         .map_err(|e| format!("cannot save new evidence '{}': {e}", path.display()).into())
+}
+
+pub(crate) fn bounded_read(path: &Path, limit: u64) -> Result<String, Error> {
+    let mut text = String::new();
+    File::open(path)?
+        .take(limit + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > limit {
+        return Err(format!("oversized evidence: {}", path.display()).into());
+    }
+    Ok(text)
+}
+
+pub(crate) fn publish(path: &Path, contents: &str, pending: &str) -> Result<(), Error> {
+    let mut file = tempfile::Builder::new()
+        .prefix(pending)
+        .suffix(".partial")
+        .tempfile_in(path.parent().ok_or("missing evidence directory")?)?;
+    file.write_all(contents.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path)?;
+    Ok(())
 }
 
 // A later evidence-only commit must not invalidate the frozen code revision.

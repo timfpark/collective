@@ -6,13 +6,39 @@ use collective_storage::{CompletenessStatus, LocalStoreError};
 
 use crate::replication::{
     AnnounceRootOutcome, CompletenessCheckError, HostProtocolStateDiagnostics,
-    ReconciliationReport, ReplicationCancel, ReplicationError, ReplicationStats,
-    evaluate_durable_completeness,
+    ReconciliationReport, ReplicationCancel, ReplicationError, ReplicationObserver,
+    ReplicationStats, evaluate_durable_completeness,
 };
 
 use super::Host;
 
 impl Host {
+    /// Attach a local diagnostic sink before starting the background loop.
+    /// Returns false if the running loop already shares the engine.
+    #[must_use]
+    pub fn observe_replication(&mut self, observer: Box<ReplicationObserver>) -> bool {
+        let Some(engine) = std::sync::Arc::get_mut(&mut self.replication_engine) else {
+            return false;
+        };
+        engine.observer = Some(observer);
+        true
+    }
+
+    /// Install a diagnostic-only deferral before startup. The ordinary
+    /// replication observer remains output-only, even during a trial.
+    #[cfg(feature = "replication-trial")]
+    #[must_use]
+    pub fn set_diagnostic_deferral(
+        &mut self,
+        deferral: Box<dyn crate::replication::DiagnosticDeferral>,
+    ) -> bool {
+        let Some(engine) = std::sync::Arc::get_mut(&mut self.replication_engine) else {
+            return false;
+        };
+        engine.deferral = Some(deferral);
+        true
+    }
+
     /// Explicitly track bare `root_cid` for Stage 2 replication, repair, and
     /// `OP_LIST_ROOTS` advertisement, waking the background reconciliation loop
     /// when newly added.

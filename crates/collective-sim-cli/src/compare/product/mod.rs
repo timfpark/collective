@@ -4,6 +4,7 @@
 
 mod access;
 mod analysis;
+mod membership;
 mod plan;
 mod preview;
 mod report;

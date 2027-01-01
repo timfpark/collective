@@ -70,9 +70,32 @@
   the output by CID, never the directory entries or ordered file parts.
   The [snapshot tests](../../tests/draft_snapshot.rs) check the complete
   batch, replay, edits and rejected inputs without a host or disk.
+- The [link grammar](../../src/draft/link.rs) and its
+  [CLI tests](../../../collective-cli/src/link/tests.rs) cover canonical
+  loopback hints and local aliases. Parsing establishes no membership.
 - Keep [entity tests](../../tests/draft_entity_v0_vectors.rs),
   [file tests](../../tests/draft_file_v0_vectors.rs) and
   [directory tests](../../tests/draft_directory_v0_vectors.rs) in sync with
   their [conformance vectors](../../../../spec/vectors/README.md) using the
   [shared test support](../../tests/support/mod.rs).
   Run `cargo test --locked -p collective-fs`.
+
+## Membership trial
+
+Keep [ADR 0045](../../../../docs/adrs/0045-joined-snapshot-membership.md#admission-and-accounting)
+separate from the directory layout experiments and the CLI's eight slots.
+
+- [Indexes](../../src/draft/membership/index.rs) sort slot numbers by
+  exact spelling, folded spelling and root. Only the first index hides
+  closing joins. Never reuse a slot as an identity. Charge spare capacity,
+  replacement buffers and the boxed CID before admitting a new generation.
+- [Cache](../../src/draft/membership/cache.rs) budgets raw objects and
+  bookkeeping separately. Plan all least-recently-used victims before
+  eviction. Update both orders of the sparse claims and all overlapping
+  byte counts together. A provisional lookup must not change recency.
+  Explicit cold checkpoints use the same removal path and respect pins.
+- [Work](../../src/draft/membership/work.rs) borrows one verifier or one
+  of two read permits. Keep the lock out of waits. Recheck the generation
+  after waits, pin objects through the walk, and retain the permit through
+  delivery. Only the final guard releases a departing reader's claims.
+  See the [pressure and cancellation tests](../../tests/membership.rs).

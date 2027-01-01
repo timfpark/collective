@@ -25,7 +25,11 @@ use crate::stage2::placement::{
     compute_effective_departure_k_target_from_snapshots,
 };
 
-pub(crate) use report::execute;
+pub(crate) use report::{execute, hours};
+
+/// The integrated experiment breaks same-tick ties in execution order.
+/// The standalone timeline still coalesces all changes at one instant.
+pub(crate) type Moment = (u64, usize);
 
 pub(crate) const OBSERVER: HostId = HostId::new(1);
 const MAX_BOUNDARIES: usize = 512;
@@ -38,11 +42,15 @@ impl Stage2ObserverState {
     pub(super) fn record_replicas(&mut self, at_ns: u64) {
         if let Some(Ok(timeline)) = &mut self.replicas
             && let Err(err) = timeline.sample(
-                at_ns,
+                (
+                    at_ns,
+                    self.traffic.as_ref().map_or(0, |p| p.replica_boundary()),
+                ),
                 &self.editions,
                 &self.honest_stores,
                 &self.sleeping_hosts,
                 &self.departed_hosts,
+                self.isolated,
             )
         {
             self.replicas = Some(Err(err));
@@ -72,23 +80,25 @@ impl Stage2Observer {
     }
 }
 
-struct Site {
+pub(crate) struct Site {
     disk: HostId,
-    dialable: bool,
-    volunteer: bool,
+    participant: bool,
+    pub(crate) dialable: bool,
+    pub(crate) volunteer: bool,
 }
 
 impl Site {
-    fn domain(&self) -> u64 {
+    pub(crate) fn domain(&self) -> u64 {
         self.disk.as_u64() / 2
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Holding {
+pub(crate) struct Holding {
     reachable: bool,
-    pinned: bool,
-    sleeping: bool,
+    pub(crate) pinned: bool,
+    pub(crate) sleeping: bool,
+    pub(crate) isolated: bool,
 }
 
 type Holders = BTreeMap<HostId, Holding>;
@@ -98,9 +108,10 @@ type Union = BTreeMap<Cid, Arc<[u8]>>;
 type Histogram = BTreeMap<usize, u64>;
 
 #[derive(Default)]
-struct Availability {
-    complete_root_copies: u64,
-    roots_in_union: u64,
+pub(crate) struct Availability {
+    pub(crate) complete_root_copies: u64,
+    pub(crate) independent_root_copies: u64,
+    pub(crate) roots_in_union: u64,
     paths_in_union: u64,
 }
 
@@ -164,17 +175,27 @@ impl Sample {
 
 #[derive(Default)]
 pub(crate) struct Report {
-    sites: BTreeMap<HostId, Site>,
-    sizes: BTreeMap<Cid, u64>,
+    pub(crate) sites: BTreeMap<HostId, Site>,
+    pub(crate) sizes: BTreeMap<Cid, u64>,
     samples: BTreeMap<u64, Sample>,
-    requirements: BTreeMap<(u64, Cid), bool>,
-    changes: BTreeMap<(u64, HostId, Cid), Option<Holding>>,
+    pub(crate) requirements: BTreeMap<(Moment, Cid), bool>,
+    pub(crate) changes: BTreeMap<(Moment, HostId, Cid), Option<Holding>>,
+    /// Awake contributors' free bytes at existing observation boundaries.
+    pub(crate) spare: BTreeMap<Moment, BTreeMap<HostId, u64>>,
+    pub(crate) departed: BTreeMap<HostId, Moment>,
     verified: Vec<(u64, HostId, Cid)>,
 }
 
 impl Report {
+    pub(crate) fn roots(&self) -> impl Iterator<Item = (u64, &Availability, &Availability)> {
+        self.samples
+            .iter()
+            .map(|(&ns, s)| (ns, &s.durable, &s.accessible))
+    }
+
     fn check_bounds(&self) -> Result<(), RunError> {
         if self.samples.len() > MAX_BOUNDARIES
+            || self.spare.len() > MAX_BOUNDARIES
             || self.requirements.len() + self.changes.len() + self.verified.len() > MAX_DIAGNOSTICS
         {
             return Err(RunError::new(
@@ -197,7 +218,7 @@ impl Timeline {
         let mut report = Report::default();
         let mut peers = BTreeMap::new();
         let caller = sim.host_network_profile(OBSERVER)?;
-        // Smoke has fixed links, no partition events and one store per slot.
+        // This is static route eligibility. Apply outages at each sample.
         // Adjacent slots share a hypothetical site only in the domain score.
         for spec in &manifest.hosts.honest_hosts {
             let id = HostId::new(spec.index as u64);
@@ -206,17 +227,19 @@ impl Timeline {
             let dialable = id == OBSERVER
                 || (caller.can_dial_direct() && link.accepts_direct_inbound(mode))
                 || (caller.can_dial_tor() && link.accepts_tor_inbound(mode));
-            let volunteer = manifest.replication.as_ref().is_some_and(|rep| {
-                rep.enabled
-                    && rep.participating_hosts.contains(&spec.index)
-                    && (rep.volunteer_all_tracked_roots
-                        || rep.volunteer_hosts.contains(&spec.index))
+            let participant = manifest
+                .replication
+                .as_ref()
+                .filter(|rep| rep.enabled && rep.participating_hosts.contains(&spec.index));
+            let volunteer = participant.is_some_and(|rep| {
+                rep.volunteer_all_tracked_roots || rep.volunteer_hosts.contains(&spec.index)
             });
             peers.insert(sim.host_peer_id(id)?.clone(), id);
             report.sites.insert(
                 id,
                 Site {
                     disk: id,
+                    participant: participant.is_some(),
                     dialable,
                     volunteer,
                 },
@@ -241,11 +264,12 @@ impl Timeline {
 
     fn sample(
         &mut self,
-        at_ns: u64,
+        at: Moment,
         editions: &[ActiveEdition],
         stores: &BTreeMap<HostId, SimLocalStore>,
         sleeping: &BTreeSet<HostId>,
         departed: &BTreeSet<HostId>,
+        isolation: Option<HostId>,
     ) -> Result<(), RunError> {
         if editions.is_empty() {
             return Ok(()); // Publication flush precedes the initial fixture registration.
@@ -284,6 +308,7 @@ impl Timeline {
         let mut durable = Union::new();
         let mut accessible = Union::new();
         let mut capacity = BTreeMap::new();
+        let mut spare = BTreeMap::new();
         for (&host, store) in stores {
             if departed.contains(&host) {
                 continue;
@@ -293,7 +318,14 @@ impl Timeline {
                 .entry(site.disk)
                 .or_insert_with(|| HostDepartureCapacitySnapshot::from_store(store));
             let asleep = sleeping.contains(&host);
-            let reachable = sample.observer_running && !asleep && site.dialable;
+            let isolated = isolation == Some(host);
+            if at.1 != 0 && site.participant && !asleep && !isolated {
+                spare.insert(host, store.usage_snapshot().available_bytes());
+            }
+            let reachable = sample.observer_running
+                && !asleep
+                && site.dialable
+                && (host == OBSERVER || (!isolated && isolation != Some(OBSERVER)));
             for (cid, holders) in &mut inventory {
                 let Some(raw) = verified_durable_object(store, cid) else {
                     continue;
@@ -304,6 +336,7 @@ impl Timeline {
                         reachable,
                         pinned: snapshot.mandatory_cids.contains_key(cid),
                         sleeping: asleep,
+                        isolated,
                     },
                 );
                 if reachable {
@@ -336,8 +369,14 @@ impl Timeline {
         sample.durable = self.availability(&active, &inventory, &durable, false);
         sample.accessible = self.availability(&active, &inventory, &accessible, true);
 
-        self.record_changes(at_ns, inventory);
-        self.report.samples.insert(at_ns, sample);
+        if at.1 != 0 {
+            self.report.spare.insert(at, spare);
+            for &id in departed {
+                self.report.departed.entry(id).or_insert(at);
+            }
+        }
+        self.record_changes(at, inventory);
+        self.report.samples.insert(at.0, sample);
         self.report.check_bounds()
     }
 
@@ -367,11 +406,16 @@ impl Timeline {
                 }
             }
             result.complete_root_copies += complete.len() as u64;
+            result.independent_root_copies += complete
+                .iter()
+                .map(|id| self.report.sites[id].domain())
+                .collect::<BTreeSet<_>>()
+                .len() as u64;
         }
         result
     }
 
-    fn record_changes(&mut self, at_ns: u64, next: Inventory) {
+    fn record_changes(&mut self, at: Moment, next: Inventory) {
         let removed = self.current.keys().filter(|cid| !next.contains_key(*cid));
         for cid in next.keys().chain(removed) {
             let old = self.current.get(cid);
@@ -382,7 +426,7 @@ impl Timeline {
             if old.is_none() || new.is_none() {
                 self.report
                     .requirements
-                    .insert((at_ns, cid.clone()), new.is_some());
+                    .insert((at, cid.clone()), new.is_some());
             }
             for &host in self.report.sites.keys() {
                 let before = old.and_then(|h| h.get(&host));
@@ -390,7 +434,7 @@ impl Timeline {
                 if before != after {
                     self.report
                         .changes
-                        .insert((at_ns, host, cid.clone()), after.copied());
+                        .insert((at, host, cid.clone()), after.copied());
                 }
             }
         }

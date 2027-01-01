@@ -288,6 +288,10 @@ impl RequestWireMeter {
 /// (ADR 0008).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostNetworkTelemetry {
+    /// Sum of frame-nanoseconds waiting for this host's uplink FIFO, including
+    /// cancelled and current waiters. Excludes serialization, propagation,
+    /// receiver, circuit and concurrency-permit delays.
+    pub uplink_queue_wait_ns: u128,
     /// Exact wire bytes transmitted onto this host's uplink (outbound request
     /// payloads plus inbound responses and stream chunks served to peers).
     pub tx_bytes: u64,

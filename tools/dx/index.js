@@ -11,6 +11,7 @@ const nullable = (check) => (value) => value === null || check(value);
 const matches = (pattern) => (value) => typeof value === "string" && pattern.test(value);
 const natural = (n) => Number.isSafeInteger(n) && n >= 0;
 const positive = (n) => natural(n) && n > 0;
+const actionsId = matches(/^[1-9]\d{0,19}$/);
 const revision = matches(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const digest = matches(/^[a-f0-9]{64}$/);
 const version = matches(/^\d{1,4}\.\d{1,4}\.\d{1,4}$/);
@@ -211,7 +212,8 @@ function render(document) {
 }
 
 module.exports = {
-  MAX_BYTES, MAX_FAILURES, MAX_SAMPLES, id, label, version, revision, validateSample, validate, deduplicate, read,
+  MAX_BYTES, MAX_FAILURES, MAX_SAMPLES, id, label, version, actionsId, revision, digest, fields,
+  validateSample, validate, deduplicate, read,
   render, coverageRatio, rankings, compare: (...args) => require("./trends").compare(...args),
 };
 

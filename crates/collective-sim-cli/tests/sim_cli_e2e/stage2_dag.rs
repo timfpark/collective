@@ -13,6 +13,212 @@ use crate::harness::{
 };
 
 #[test]
+fn hosting_experiment_rejects_protected_seeds_and_scale_overrides() {
+    for arg in ["--seeds=90000", "--seeds=1000,1000", "--peers=10000"] {
+        assert_eq!(run_cli(&["hosting-experiment", arg]).status.code(), Some(2));
+    }
+}
+
+#[test]
+fn scale_experiment_refuses_unbounded_combinations_and_protected_seeds() {
+    let temp = TempTestDir::new("scale-args");
+    let dir = temp.path("unused");
+    for flag in [
+        "--seeds=90000",
+        "--seeds=1000..=1005",
+        "--peers=10001",
+        "--days=91",
+    ] {
+        let out = run_cli(&["scale-experiment", "--run-dir", dir.to_str().unwrap(), flag]);
+        assert_eq!(out.status.code(), Some(2));
+    }
+    assert!(!dir.exists());
+}
+
+#[test]
+#[ignore = "explicit HE-10 calibration, large cells and HE-09 control outside PR Smoke"]
+fn scale_experiment_matches_he09_and_resumes_only_complete_independent_cells() {
+    let temp = TempTestDir::new("scale");
+    let dir = temp.path("trial");
+    let run = |args: &[&str]| {
+        Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args(["scale-experiment", "--run-dir"])
+            .arg(&dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert_compare_succeeded("scale", &run(&["--seeds=1000"]));
+    let path = dir.join("report.json");
+    let raw = fs::read_to_string(&path).unwrap();
+    let report = TestJson::parse_and_assert_canonical_key_order(&raw);
+    let control = temp.path("he09.json");
+    let out = Command::new(BIN_PATH)
+        .current_dir(repo_root())
+        .args(["hosting-experiment", "--seeds=1000", "--output"])
+        .arg(&control)
+        .output()
+        .unwrap();
+    assert_compare_succeeded("HE-09", &out);
+    let he09 =
+        TestJson::parse_and_assert_canonical_key_order(&fs::read_to_string(control).unwrap());
+    for profile in ["direct", "tor"] {
+        let p = report.obj()["profiles"].obj()[profile].obj();
+        let exact = p["exact_runs"].arr()[0].obj();
+        let rows =
+            he09.obj()["profiles"].obj()[profile].obj()["runs"].arr()[0].obj()["cells"].obj();
+        for (name, value) in exact["he09"].obj() {
+            let row = rows[name].obj();
+            let costs = value.obj()["measurements"].obj();
+            assert_eq!(value.obj()["trace_sha256"], row["trace_fingerprint"]);
+            assert_eq!(costs["placement_ns"], row["initial"].obj()["converged_ns"]);
+            assert_eq!(
+                costs["requests"],
+                row["traffic"].obj()["attempt_counts"].obj()["total"]
+            );
+            assert_eq!(
+                costs["mean_durable_bytes"].as_f64(),
+                row["costs"].obj()["mean_durable_bytes"].as_f64()
+            );
+            let total = ["warmup", "measurement"].map(|period| {
+                let window = row["traffic"].obj()[period].obj();
+                window["tx_bytes"].as_u64() + window["rx_bytes"].as_u64()
+            });
+            assert_eq!(costs["interface_bytes"].as_u64(), total.iter().sum::<u64>());
+        }
+        let cal = p["calibration"].obj();
+        assert!(cal["promoted_candidate"].is_null());
+        let flags = cal["runs"].arr()[0].obj()["divergences"].obj()["retry"].obj();
+        assert!(flags["decisions"].as_bool() && flags["failures"].as_bool());
+        let reads = exact["sparse_reads"].obj();
+        assert_eq!(
+            reads["tib_reads"].obj()["verified_payload_bytes"].as_u64(),
+            4 << 20
+        );
+        assert_eq!(
+            reads["population_reads"].obj()["verified_requests"].as_u64(),
+            9999
+        );
+        assert_eq!(
+            reads["quarter_reads"].obj()["elapsed_ns"].as_u64(),
+            90 * 86_400_000_000_000
+        );
+        for cell in reads.values() {
+            assert!(cell.obj()["whole_graph_projection"].is_null());
+            assert_eq!(cell.obj()["tx_bytes"], cell.obj()["rx_bytes"]);
+        }
+    }
+    assert_compare_succeeded("check saved scale report", &run(&["--check"]));
+    assert!(!run(&["--seeds=1001"]).status.success());
+    let cell = dir.join("direct-1000-tib_reads.json");
+    fs::remove_file(&cell).unwrap();
+    assert!(!run(&[]).status.success());
+    fs::remove_file(&path).unwrap();
+    fs::write(dir.join(".scale-pending-interrupted.partial"), "{").unwrap();
+    let resumed = run(&[]);
+    assert_compare_succeeded("resume", &resumed);
+    assert_eq!(
+        String::from_utf8_lossy(&resumed.stdout)
+            .matches("Completed ")
+            .count(),
+        1
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+    fs::write(&path, &raw[..raw.len() / 2]).unwrap();
+    assert!(!run(&["--check"]).status.success());
+    fs::write(&path, raw).unwrap();
+    fs::copy(dir.join("tor-1000-tib_reads.json"), &cell).unwrap();
+    assert!(!run(&[]).status.success());
+}
+
+#[test]
+#[ignore = "explicit HE-09 scale sweep outside PR Smoke"]
+fn hosting_experiment_reconciles_charges_and_validates_unseen_sizes_on_each_network() {
+    let dir = TempTestDir::new("hosting-experiment");
+    let path = dir.path("report.json");
+    let run = || {
+        let output = Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args(["hosting-experiment", "--seeds=1000", "--output"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_compare_succeeded("hosting-experiment", &output);
+        fs::read_to_string(&path).unwrap()
+    };
+    let raw = run();
+    assert!(raw == run());
+    let json = TestJson::parse_and_assert_canonical_key_order(&raw);
+    let report = json.obj();
+    for profile in ["direct", "tor"] {
+        let p = report["profiles"].obj()[profile].obj();
+        let cells = p["runs"].arr()[0].obj()["cells"].obj();
+        for (name, plan) in report["plan"].obj() {
+            let exact = plan.obj()["status"].as_str() == "exact";
+            assert_eq!(cells[name].is_null(), !exact);
+            if !exact {
+                continue;
+            }
+            let row = cells[name].obj();
+            let storage = row["storage"].obj();
+            let billed = storage["measurement"].obj();
+            let sum: u128 = [
+                "current_content",
+                "history_only_content",
+                "framing_links_indexes",
+                "local_metadata",
+                "unreclaimed",
+                "unknown",
+            ]
+            .iter()
+            .map(|k| billed[&format!("{k}_byte_ns")].as_u128())
+            .sum();
+            assert!(billed["local_metadata_byte_ns"].as_u128() > 0);
+            assert_eq!(sum, billed["durable_byte_ns"].as_u128());
+            assert_eq!(
+                sum as f64 / storage["duration_ns"].as_f64(),
+                row["costs"].obj()["mean_durable_bytes"].as_f64()
+            );
+            for period in ["warmup", "measurement"] {
+                let window = row["traffic"].obj()[period].obj();
+                let total = window["tx_bytes"].as_u64() + window["rx_bytes"].as_u64();
+                assert_eq!(
+                    total,
+                    window["by_cause_bytes"]
+                        .obj()
+                        .values()
+                        .map(TestJson::as_u64)
+                        .sum::<u64>()
+                );
+            }
+        }
+        let reference = cells["reference"].obj();
+        let shared = cells["shared"].obj();
+        assert!(shared["initial"].obj()["shared_subtrees"].as_u64() > 0);
+        assert!(
+            shared["initial"].obj()["physical_objects"].as_u64()
+                < reference["initial"].obj()["physical_objects"].as_u64()
+        );
+        assert_eq!(
+            cells["idle"].obj()["costs"].obj()["requested_read_bytes"].as_u64(),
+            0
+        );
+        let retry = cells["retry"].obj();
+        let extra = retry["traffic"].obj()["measurement"].obj()["retry_bytes"].as_u64();
+        assert!(extra > 0);
+        assert_eq!(
+            retry["costs"].obj()["requested_read_bytes"].as_u64(),
+            cells["timeout"].obj()["costs"].obj()["requested_read_bytes"].as_u64() + extra
+        );
+        assert!(cells["shared_retired"].obj()["retirement"].obj()["reclaimed_bytes"].as_u64() > 0);
+        for analysis in p["analysis"].obj().values() {
+            assert!(analysis.obj()["validation_passed"].as_bool());
+        }
+    }
+}
+
+#[test]
 fn storage_experiment_reconciles_hosts_and_both_profiles_with_the_ordinary_scorecard() {
     let dir = TempTestDir::new("storage-experiment");
     let run = |args: &[&str]| {
@@ -165,6 +371,212 @@ fn replica_experiment_replays_the_control_and_reconciles_sparse_holder_changes()
                 + actual["surplus_byte_ns"].as_u128()
         );
     }
+}
+
+#[test]
+fn repair_experiment_joins_the_same_attempts_and_durable_windows_as_the_standalone_reports() {
+    let dir = TempTestDir::new("repair-experiment");
+    let run = |command: &str| {
+        let path = dir.path("report.json");
+        let output = Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args([command, "--seeds=1000", "--output"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_compare_succeeded(command, &output);
+        fs::read_to_string(path).unwrap()
+    };
+    let raw = run("repair-experiment");
+    assert!(raw == run("repair-experiment"));
+    assert!(!raw.contains("oak-central") && !raw.contains("\"cid\""));
+    let repair = TestJson::parse_and_assert_canonical_key_order(&raw);
+    let upstream = [
+        "traffic-experiment",
+        "replica-experiment",
+        "storage-experiment",
+    ]
+    .map(|name| TestJson::parse_and_assert_canonical_key_order(&run(name)));
+    let report = repair.obj();
+    assert_eq!(report["runs"].arr().len(), 2);
+    for (index, run) in report["runs"].arr().iter().enumerate() {
+        let run = run.obj();
+        let [traffic, replicas, storage] = upstream.each_ref().map(|source| {
+            assert_eq!(
+                report["scenario_manifest_sha256"],
+                source.obj()["scenario_manifest_sha256"]
+            );
+            let matched = source.obj()["runs"].arr()[index].obj();
+            for key in ["profile", "seed", "link_profile_sha256"] {
+                assert_eq!(run[key], matched[key]);
+            }
+            let trace = matched.get("control").map_or(matched, TestJson::obj);
+            assert_eq!(run["trace_fingerprint"], trace["trace_fingerprint"]);
+            matched
+        });
+        let traffic = traffic["traffic"].obj();
+        let repair = run["repair"].obj();
+        for period in ["warmup", "measurement"] {
+            let window = repair[period].obj();
+            for field in ["surplus_byte_ns", "deficit_byte_ns"] {
+                assert_eq!(window[field], replicas[period].obj()["actual"].obj()[field]);
+            }
+            assert_eq!(
+                window["durable_byte_ns"],
+                storage[period].obj()["aggregate"].obj()["durable_byte_ns"]
+            );
+            for plane in ["payload", "control"] {
+                let key = format!("{plane}_bytes");
+                assert_eq!(
+                    window["wire"].obj()[&key],
+                    traffic[period].obj()["by_plane"].obj()[plane].obj()["honest_interface_bytes"]
+                );
+                assert_eq!(
+                    window["wire"].obj()[&key].as_u64(),
+                    window["pull_wire"].obj()[&key].as_u64()
+                        + window["other_wire"].obj()[&key].as_u64()
+                );
+            }
+        }
+        let attempts = traffic["attempts"].arr();
+        let mut bytes = vec![0u64; attempts.len()];
+        for interval in traffic["intervals"].arr() {
+            for charge in interval.obj()["charges"].arr() {
+                let row = charge.arr();
+                bytes[row[0].as_u64() as usize] +=
+                    row[1..].iter().map(TestJson::as_u64).sum::<u64>();
+            }
+        }
+        let mut linked = std::collections::BTreeSet::new();
+        let pulls = repair["pulls"].arr();
+        assert!(!pulls.is_empty());
+        for pull in pulls {
+            let pull = pull.obj();
+            for (plane, calls) in [
+                ("payload", pull["transfers"].arr()),
+                ("control", pull["observation"].obj()["probes"].arr()),
+            ] {
+                let mut charged = 0;
+                for call in calls {
+                    let call = call.arr();
+                    let id = call[0].as_u64() as usize;
+                    assert!(linked.insert(id));
+                    let original = attempts[id].arr();
+                    assert_eq!(original[2], pull["host"]);
+                    assert_eq!(original[7].as_str(), plane);
+                    assert_eq!(original[13], call[4]);
+                    assert_eq!(original[14..16], call[2..4]);
+                    charged += bytes[id];
+                }
+                assert_eq!(
+                    pull["wire"].obj()[&format!("{plane}_bytes")].as_u64(),
+                    charged
+                );
+            }
+        }
+    }
+    assert_eq!(
+        run_cli(&["repair-experiment", "--seeds=90000"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn fairness_experiment_joins_measured_sender_totals_and_preserves_departed_hosts() {
+    let dir = TempTestDir::new("fairness-experiment");
+    let run = |cmd: &str| {
+        let path = dir.path("report.json");
+        let output = Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args([cmd, "--seeds=1000", "--output"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_compare_succeeded(cmd, &output);
+        let text = fs::read_to_string(path).unwrap();
+        assert!(!text.contains("oak-central") && !text.contains("cedar-uni"));
+        TestJson::parse_and_assert_canonical_key_order(&text)
+    };
+    let load = run("fairness-experiment");
+    let traffic = run("traffic-experiment");
+    let report = load.obj();
+    assert_eq!(
+        report["scenario_manifest_sha256"],
+        traffic.obj()["scenario_manifest_sha256"]
+    );
+    assert!(report["observation_parity"].as_bool());
+    assert_eq!(report["runs"].arr().len(), 2);
+    for (i, profile) in ["direct", "tor"].iter().enumerate() {
+        let measured = report["runs"].arr()[i].obj();
+        let charges = traffic.obj()["runs"].arr()[i].obj();
+        for key in [
+            "seed",
+            "link_profile_sha256",
+            "trace_fingerprint",
+            "trace_events",
+        ] {
+            assert_eq!(measured[key], charges[key]);
+        }
+        let window = measured["measurement"].obj();
+        let traffic = charges["traffic"].obj();
+        assert_eq!(measured["profile"].as_str(), *profile);
+        for key in ["t_warm_ns", "t_end_ns"] {
+            assert_eq!(window[key], traffic[key]);
+        }
+        assert_eq!(
+            window["sender_only_bytes"],
+            traffic["measurement"].obj()["total"].obj()["sender_only_bytes"]
+        );
+        let hosts = window["per_host"].arr();
+        assert_eq!(hosts.len(), 20);
+        for (index, row) in hosts.iter().enumerate() {
+            let host = row.obj();
+            let costs = traffic["per_host"].arr()[index].obj();
+            assert_eq!(host["host"], costs["host"]);
+            let bytes = costs["measurement"].obj()["total"].obj();
+            assert_eq!(host["egress_bytes"], bytes["tx_bytes"]);
+            assert_eq!(host["ingress_bytes"], bytes["rx_bytes"]);
+            let bps = host["uplink_bps"].as_u128();
+            let sent_at = |t: u128| {
+                host["upload_spans"]
+                    .arr()
+                    .iter()
+                    .map(|p| {
+                        let elapsed = t.saturating_sub(p.arr()[0].as_u128());
+                        (elapsed * bps / 8_000_000_000).min(p.arr()[1].as_u128())
+                    })
+                    .sum::<u128>()
+            };
+            assert_eq!(
+                sent_at(window["t_end_ns"].as_u128()) - sent_at(window["t_warm_ns"].as_u128()),
+                bytes["tx_bytes"].as_u128()
+            );
+            let online: u64 = host["online_intervals_ns"]
+                .arr()
+                .iter()
+                .map(|p| p.arr()[1].as_u64() - p.arr()[0].as_u64())
+                .sum();
+            assert_eq!(host["online_ns"].as_u64(), online);
+            assert_eq!(host["capacity_bps_ns"].as_u128(), bps * u128::from(online));
+        }
+        let publisher = hosts[0].obj();
+        assert_eq!(publisher["end_state"].as_str(), "departed");
+        assert_eq!(publisher["online_ns"].as_u64(), 275_000_000_000);
+        assert!(publisher["peak_durable_bytes"].as_u64() > 0);
+        assert_eq!(publisher["pinned_count"].as_u64(), 3);
+        assert_eq!(publisher["pinned_evictions"].as_u64(), 0);
+        let nat = hosts[10].obj();
+        assert_eq!(nat["inbound_eligible"].as_bool(), *profile == "tor");
+        assert_eq!(nat["eligible_online_ns"].as_u64() > 0, *profile == "tor");
+    }
+    assert_eq!(
+        run_cli(&["fairness-experiment", "--seeds=90000"])
+            .status
+            .code(),
+        Some(2)
+    );
 }
 
 #[test]

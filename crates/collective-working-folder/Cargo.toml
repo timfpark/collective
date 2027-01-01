@@ -17,6 +17,7 @@ collective-object = { path = "../collective-object" }
 collective-runtime = { path = "../collective-runtime" }
 collective-storage = { path = "../collective-storage" }
 rustix = { workspace = true, features = ["fs", "std"] }
+zeroize.workspace = true
 
 [lints]
 workspace = true

@@ -50,6 +50,14 @@ async fn local_listings_and_status_use_active_aliases_in_byte_order_without_read
         dir.wait_status("Foreground host");
         let (client, share) = dir.share();
         client.after_link(0);
+        for operation in ["storage backup archive --key-fd 3", "storage reconcile"] {
+            let (out, err) = dir.spawn(operation).finish(1);
+            assert!(
+                out.is_empty() && err.contains("Stop the foreground host"),
+                "{err}"
+            );
+        }
+        assert!(!dir.0.join("archive").exists());
         empty();
         dir.spawn(&join(&a, "alpha", peer)).finish(0);
         assert_eq!(dir.ok("ls"), "alpha\n");

@@ -43,7 +43,7 @@ fn categories<T: Copy + Default>(totals: &BTreeMap<&str, T>, render: impl Fn(T) 
 }
 
 impl Origin {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Read { .. } => "user_read",
             Self::Initial => "initial_placement",
@@ -55,7 +55,7 @@ impl Origin {
 }
 
 impl Outcome {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::InFlight => "in_flight",
             Self::Ok => "ok",
@@ -85,7 +85,7 @@ impl Attempt {
         }
     }
 
-    fn counts(attempts: &[Self]) -> Json {
+    pub(super) fn counts(attempts: &[Self]) -> Json {
         let mut outcomes = BTreeMap::<&str, u64>::new();
         let mut zero = 0;
         let mut retries = 0;
@@ -271,6 +271,43 @@ impl Summary {
         }
     }
 
+    fn cause_bytes(&self, cause: &str) -> u64 {
+        self.causes
+            .get(cause)
+            .map_or(0, |cost| cost.honest.total_wire_bytes())
+    }
+
+    fn compact(&self) -> Json {
+        let wire = self.total.honest;
+        object([
+            ("tx_bytes", Json::uint(wire.tx_bytes)),
+            ("rx_bytes", Json::uint(wire.rx_bytes)),
+            (
+                "control_bytes",
+                Json::uint(self.control.honest.total_wire_bytes()),
+            ),
+            (
+                "retry_bytes",
+                Json::uint(self.retry.honest.total_wire_bytes()),
+            ),
+            (
+                "failed_bytes",
+                Json::uint(self.failed.honest.total_wire_bytes()),
+            ),
+            (
+                "by_cause_bytes",
+                Json::Object(
+                    self.causes
+                        .iter()
+                        .map(|(&cause, cost)| {
+                            (cause.into(), Json::uint(cost.honest.total_wire_bytes()))
+                        })
+                        .collect(),
+                ),
+            ),
+        ])
+    }
+
     fn json(&self) -> Json {
         let groups = |map: &BTreeMap<&str, Cost>| {
             Json::Object(
@@ -322,7 +359,46 @@ pub(crate) struct Batch {
     pub category_tx: Json,
 }
 
+/// Honest TX + RX. Initial publication and reads include their control
+/// operations; retry and failure counters are subsets, not extra charges.
+pub(crate) struct HostingTraffic {
+    pub initial: u64,
+    pub background: u64,
+    pub reads: u64,
+    pub details: Json,
+}
+
 impl Probe {
+    pub(crate) fn hosting_traffic(
+        &self,
+        result: &SeedRunResult,
+    ) -> Result<HostingTraffic, RunError> {
+        let ledger = self.ledger();
+        let report = Report::checked(&ledger, result)?;
+        let initial = report.warmup.cause_bytes("initial_placement");
+        let background = report.measurement.cause_bytes("maintenance_repair");
+        let reads = report.measurement.cause_bytes("user_read");
+        let edits = report.measurement.cause_bytes("incremental_edit");
+        if initial + report.warmup.cause_bytes("maintenance_repair")
+            != report.warmup.total.honest.total_wire_bytes()
+            || background + reads + edits != report.measurement.total.honest.total_wire_bytes()
+        {
+            return Err(RunError::new(
+                "unattributed or out-of-window hosting traffic",
+            ));
+        }
+        Ok(HostingTraffic {
+            initial,
+            background,
+            reads,
+            details: object([
+                ("attempt_counts", Attempt::counts(&ledger.attempts)),
+                ("warmup", report.warmup.compact()),
+                ("measurement", report.measurement.compact()),
+            ]),
+        })
+    }
+
     pub(crate) fn finish_batch(
         &self,
         before: &NetworkTelemetrySnapshot,

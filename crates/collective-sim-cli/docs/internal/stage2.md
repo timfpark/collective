@@ -32,6 +32,29 @@ For [blog catch-up](../external/catch-up-experiment.md), `during_absence`
 expands one away window through the return instant. Include the wake
 at day 90 without extending the ordinary calendar's scoring period.
 
+## Compare correlated availability
+
+The [population recipe](../../src/runner/lifecycle/calendar/population/fixture.rs)
+uses the same half-open windows and link cuts. Keep the clock, contact
+order and profile-specific aliases on separate random streams. The
+[driver](../../src/runner/lifecycle/calendar/population/mod.rs) hashes the
+offered order before filtering contacts. Resolve aliases below the reader
+to one simulated disk. Close a period before applying actions at its end;
+apply all actions before probing at that minute.
+
+Only [the scorer](../../src/runner/lifecycle/calendar/population/score.rs)
+joins actual power, both directions of each route, headroom and shared
+failure domains. [History](../../src/runner/lifecycle/calendar/population/history.rs)
+gets only the calendar's `Observation`, never a missing sample, outage
+cause, group or next transition. See the [paired cases and replay](../external/population-experiment.md)
+and run the [microcases](../../src/runner/lifecycle/calendar/population/tests.rs)
+and [process tests](../../tests/sim_cli_e2e/calendar.rs) together:
+
+```sh
+cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
+  --test sim_cli_e2e calendar -- --include-ignored
+```
+
 ## Count storage and surviving data
 
 - [`SamplingLocalStore`](../../src/stage2/observer.rs) wraps `SimLocalStore`
@@ -101,3 +124,113 @@ snapshots. Freeze before teardown. The [report](../../src/traffic/report.rs)
 checks per-host operations, eligible readers, edit windows, individual
 waves and their union before writing. See the [overlap and failure cases](../../src/traffic/tests.rs)
 and [attempt join test](../../tests/sim_cli_e2e/stage2_dag.rs).
+
+## Separate scale effects
+
+The [hosting plan](../../src/hosting/plan.rs) labels exact, infeasible,
+resource-capped and model-only rows before constructing a scenario.
+Only exact rows enter the [driver](../../src/hosting/mod.rs). Run the
+ordinary whole-DAG host twice, once with both observers and once without.
+Reconcile storage in both windows and traffic by cause, not just operation.
+Keep process timing and peak memory outside the deterministic report.
+
+The [estimator](../../src/hosting/analysis.rs) pairs by profile and seed.
+Use the observed physical count, not the leaf count. Adjust whole-leaf
+reads for offered bytes before taking the object difference. Never use
+validation cells to fit terms. See the [input and isolation tests](../../src/hosting/tests.rs)
+and [release replay command](../external/hosting-experiment.md#reproduce).
+
+## Check a cost model
+
+The [HE-10 driver](../../src/hosting/scale/mod.rs) freezes the recipe
+and tolerances before running a cell. Check every existing cell against
+its build, recipe and slot before publishing new ones. The [evidence
+helpers](../../src/evidence.rs) publish complete files without replacing
+earlier observations. [Process limits](../../src/filesystem/corpus/benchmark/measure.rs)
+gate publication but never enter the replay digest as measurements.
+
+For [calibration](../../src/hosting/scale/calibration.rs), derive object
+counts from the input tree. Compare with the actual distinct count and
+use only HE-09 fit rows for slopes. Sum the simulator's [uplink waits](../../../collective-sim/src/network/queue.rs)
+at the closing cut, including warmup. They participate in replay, not
+ordinary scores. See the [negative tests](../../src/hosting/scale/calibration/tests.rs).
+
+The [sparse reader](../../src/hosting/scale/reads.rs) instead requests
+known leaf CIDs from one source. Stream totals and a schedule digest;
+never synthesize a root or hand a size to a host as an object. Check
+both interfaces against encoded requests and real replies. See the
+[reproduction and resume instructions](../external/scale-experiment.md#reproduce).
+
+## Join repair decisions to costs
+
+[`repair-experiment`](../external/repair-experiment.md) enables the
+traffic, replica and storage observers together. The [local log](../../src/traffic/repair/mod.rs)
+joins unscoped calls to the [host's decisions](../../../collective-host/docs/internal/replication.md)
+within each serialized reconciliation pass. Order inventory boundaries
+against events on the same tick without adding timers. Capture at most
+65,536 events, 512 boundaries and 4,096 sparse replica records. Fail on
+overflow rather than sampling or changing a host result.
+
+Only the [scorer](../../src/traffic/repair/score.rs) joins actual holdings,
+adjacent-slot failure domains and later wakes. Open clocks from losses,
+not requests. Bill a residence from its first verified durable appearance,
+not receipt, and reassign surplus when a copy disappears. The
+[report](../../src/traffic/repair/report.rs) keeps overlapping labels out
+of the totals. See the [fault and missing-charge tests](../../src/traffic/repair/tests.rs)
+and [independent report join](../../tests/sim_cli_e2e/stage2_dag.rs).
+
+## Separate sleep from loss
+
+Keep A and all deployable trials on the ordinary host path. The
+[driver](../../src/traffic/repair/absence/mod.rs) alone constructs a
+[diagnostic](../../src/traffic/repair/absence/diagnostic.rs) for the
+reference. The scorer projects only current absence causes by peer.
+Keep its disk map, inventories, schedules and deadlines out of that view.
+Never use the output-only repair log to make a choice. Compare each
+metered run with a fresh unmetered run, including the same network cut.
+
+The [protection scorer](../../src/traffic/repair/absence/protection.rs)
+counts independent sites with an entire edition, not replies or partial
+copies. Start the access clock even when there is no durable deficit.
+Keep the first loss clock through cancelled work. See the
+[paired cases and reproduction steps](../external/absence-experiment.md).
+
+```sh
+cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
+  --test sim_cli_e2e absence
+```
+
+## Isolate link and timer effects
+
+The [sensitivity driver](../../src/traffic/repair/sensitivity/mod.rs)
+derives [four cases](../../src/traffic/repair/sensitivity/inputs.rs)
+from the locked smoke inputs. Freeze the existing `workload-schedule`
+stream in request sequence order before any arm runs. Use the same
+[observed and ordinary replays](../../src/traffic/repair/mod.rs) as
+`repair-experiment`. Never count replay as a second seed.
+
+[Attribution](../../src/traffic/repair/sensitivity/attribution.rs)
+matches each object's first, second and subsequent copy slots over time,
+not disk IDs across arms. Keep same-tick event order for matching a
+decision to a flush. Ignore zero-duration states for billing. Reconcile
+the signed differences against both the object and total storage bills
+before [publishing](../external/sensitivity-experiment.md).
+
+```sh
+cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
+  --test sim_cli_e2e sensitivity
+```
+
+## Measure capacity and upload time
+
+For [`fairness-experiment`](../external/fairness-experiment.md), register
+the [roster](../../src/stage2/observer/fairness.rs) after seeding, before
+any host sleeps. Keep the ordinary pre-departure pin check. Start the
+[activity capture](../../../collective-sim/src/activity.rs) at the warm
+snapshot and take it before shutdown. Reconcile every sender with its
+transport delta and the honest subset with Stage 2. Never sum receives
+into a sender bill or use a repair interval to infer purpose.
+
+`Window::measure` subtracts integer progress at arbitrary cuts. See the
+[boundary and failure tests](../../src/stage2/observer/fairness/tests.rs)
+and [traffic report join](../../tests/sim_cli_e2e/stage2_dag.rs).

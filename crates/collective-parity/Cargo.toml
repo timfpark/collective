@@ -37,7 +37,7 @@ tokio-rustls = { workspace = true, features = ["aws_lc_rs"] }
 tokio-util = { workspace = true, features = ["compat"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
-collective-fs = { path = "../collective-fs" }
+collective-fs = { path = "../collective-fs", features = ["membership-trial"] }
 collective-sim = { path = "../collective-sim" }
 collective-storage-fs = { path = "../collective-storage-fs", features = ["parity-harness"] }
 collective-working-folder = { path = "../collective-working-folder" }
