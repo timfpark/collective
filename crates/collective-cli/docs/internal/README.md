@@ -277,12 +277,14 @@ join, folder registration or saved commit.
   through its single flush. The release coordinator must still resolve
   the named directory in the saved tree, review disclosure and obtain
   signing consent. Only the synthetic tests supply a release here.
-- [Recovery](../../src/session/storage/publisher/recovery.rs) reserves a
-  replacement for a missing publisher. Confirm the exact successor before
-  using the daily governor or installing an externally endorsed policy.
-  Preserve the collection ID and public history. Stop on a partial
-  provider write, invalid proof, changed authority or uncertain outcome.
-  Signed macOS and enrolled Linux restart tests remain hardware gates.
+- [Recovery](../../src/session/storage/publisher/recovery.rs) flushes the
+  key lookup before insertion and records a pending successor only after
+  the provider reopens the key. Confirm that successor before using the
+  daily governor or installing an externally endorsed policy. To abandon
+  an unendorsed proposal, verify the key or its absence and confirm discard
+  separately. Keep all provider items, lookups, the binding and history.
+  Stop on uncertain access or outcome. Signed macOS and enrolled Linux
+  restart tests remain hardware gates.
 
 ## Session lifetime
 

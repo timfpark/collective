@@ -22,6 +22,8 @@ use publisher::{Approval, Decision, Destination, Installation, Proof, Status, Su
 pub(super) struct Signers {
     items: Mutex<BTreeMap<Lookup, DailyKey>>,
     access: Mutex<Option<ProtectionError>>,
+    insert_error: Mutex<Option<ProtectionError>>,
+    lookup_error: Mutex<Option<(Lookup, ProtectionError)>>,
     release: Mutex<Option<Release>>,
 }
 
@@ -33,6 +35,9 @@ struct Provider<'a>(&'a Signers, &'a Work);
 
 impl SigningProvider for Provider<'_> {
     fn insert(&self, key: DailyKey) -> Result<(), LocalStoreError> {
+        if let Some(error) = self.0.insert_error.lock().unwrap().take() {
+            return Err(error.into());
+        }
         assert!(
             self.0
                 .items
@@ -53,6 +58,11 @@ impl SigningProvider for Provider<'_> {
         use_key: impl FnOnce(&DailyKey) -> Result<T, LocalStoreError>,
     ) -> Result<T, LocalStoreError> {
         if let Some(error) = *self.0.access.lock().unwrap() {
+            return Err(error.into());
+        }
+        if let Some((target, error)) = *self.0.lookup_error.lock().unwrap()
+            && id == &target
+        {
             return Err(error.into());
         }
         let items = self.0.items.lock().unwrap();
@@ -264,6 +274,25 @@ impl Lab {
         })
     }
 
+    fn prepare(&self, id: &CollectionId) -> publisher::Request {
+        self.request(Destination::PrepareReplacement {
+            collection: id.to_text(),
+        })
+    }
+
+    fn discard(&self, id: &CollectionId) -> publisher::Request {
+        self.request(Destination::DiscardReplacement {
+            collection: id.to_text(),
+        })
+    }
+
+    fn recover(&self, id: &CollectionId, endorsement: Approval) -> publisher::Request {
+        self.request(Destination::Recover {
+            collection: id.to_text(),
+            endorsement,
+        })
+    }
+
     async fn save(&self, number: u8) {
         let account = self.dir.0.join("account");
         let folder = Directory::open(&self.dir.0.join("web")).unwrap();
@@ -338,20 +367,43 @@ impl Lab {
     }
 
     async fn proof(&self, id: &CollectionId) -> Proof {
+        let raw = self
+            .metadata(
+                &MetadataNamespace::COLLECTION_POLICIES,
+                id.as_canonical_bytes(),
+            )
+            .await;
+        serde_json::from_slice(&raw).unwrap()
+    }
+
+    async fn metadata(&self, namespace: &MetadataNamespace, key: &[u8]) -> Arc<[u8]> {
         self.service.memory.recover().unwrap();
         let raw = self
             .service
             .memory
             .store()
-            .get_metadata(
-                &MetadataNamespace::COLLECTION_POLICIES,
-                id.as_canonical_bytes(),
-            )
+            .get_metadata(namespace, key)
             .await
             .unwrap()
             .unwrap();
         self.service.memory.simulate_crash();
-        serde_json::from_slice(&raw).unwrap()
+        raw
+    }
+
+    fn publisher(&self) -> (Lookup, Key) {
+        let keys = self.keys();
+        let key = keys.values().find(|k| k.role() == Role::Publisher).unwrap();
+        (key.lookup(), key.public())
+    }
+
+    async fn assert_reserved(&self, lookup: Lookup, publisher: Key) {
+        let row = self
+            .metadata(
+                &MetadataNamespace::from_static("publisher.keys.v1"),
+                &publisher,
+            )
+            .await;
+        assert!(row[0] == Role::Publisher as u8 && row[1..] == lookup);
     }
 
     fn lose_publisher(&self) {
@@ -421,6 +473,7 @@ async fn first_consent_is_not_activation_and_the_binding_follows_the_selection_n
     assert_eq!(lab.keys().len(), 2);
     let id = destination(&text);
     lab.refuse(lab.reopen(&id), Failure::Authority).await;
+    lab.refuse(lab.discard(&id), Failure::Recovery).await;
     let mut request = lab.request(Destination::Existing {
         collection: id.to_text(),
     });
@@ -500,20 +553,9 @@ async fn either_previous_governor_can_replace_only_the_lost_publisher() {
         let original = lab.proof(&id).await;
         lab.lose_publisher();
         lab.refuse(lab.reopen(&id), Failure::Missing).await;
-        let begin = || {
-            lab.request(Destination::PrepareReplacement {
-                collection: id.to_text(),
-            })
-        };
-        let (status, notice) = lab.approve(begin()).await;
+        let (status, notice) = lab.approve(lab.prepare(&id)).await;
         assert_eq!(status, Status::AwaitingEndorsement);
-        lab.refuse(begin(), Failure::Recovery).await;
-        let recover = |endorsement| {
-            lab.request(Destination::Recover {
-                collection: id.to_text(),
-                endorsement,
-            })
-        };
+        lab.refuse(lab.prepare(&id), Failure::Recovery).await;
         let approval = if external {
             let certificate = lab
                 .offline
@@ -523,14 +565,17 @@ async fn either_previous_governor_can_replace_only_the_lost_publisher() {
                 .unwrap();
             let mut invalid = certificate.clone();
             *invalid.last_mut().unwrap() ^= 1;
-            lab.refuse(recover(Approval::Detached(invalid)), Failure::Recovery)
-                .await;
+            lab.refuse(
+                lab.recover(&id, Approval::Detached(invalid)),
+                Failure::Recovery,
+            )
+            .await;
             assert!(lab.proof(&id).await == original);
             Approval::Detached(certificate)
         } else {
             Approval::Daily
         };
-        let (status, review) = lab.approve(recover(approval)).await;
+        let (status, review) = lab.approve(lab.recover(&id, approval)).await;
         assert_eq!(status, Status::Recovered);
         assert_eq!(destination(&review), id);
         let (status, reopened) = lab.approve(lab.reopen(&id)).await;
@@ -542,6 +587,155 @@ async fn either_previous_governor_can_replace_only_the_lost_publisher() {
         lab.refuse(stale, Failure::Rollback).await;
         assert_eq!(lab.keys().len(), 2);
     }
+}
+
+#[tokio::test]
+async fn interrupted_replacement_insert_allows_a_fresh_proposal_for_the_same_collection() {
+    for (error, failure) in [
+        (None, Failure::UnknownOutcome),
+        (None, Failure::Cancelled),
+        (Some(ProtectionError::Locked), Failure::Locked),
+        (Some(ProtectionError::Unavailable), Failure::Unavailable),
+    ] {
+        let lab = Lab::new().await;
+        let id = lab.install().await;
+        lab.lose_publisher();
+        if failure == Failure::UnknownOutcome {
+            lab.service.memory.inject_cut(ProtectionCut::AfterFlush);
+        }
+        *lab.service.signers.insert_error.lock().unwrap() = error;
+        let mut tty = Screen::answers(&["yes", "no"]);
+        assert!(matches!(
+            lab.run(lab.prepare(&id), &mut tty).await,
+            Err(Error::Storage(reason)) if reason == failure
+        ));
+        assert_eq!(
+            tty.text.contains("reopen the saved vault"),
+            failure == Failure::Cancelled
+        );
+        if failure == Failure::Cancelled {
+            // The vault may still contain the item despite the cancelled save.
+            let (lookup, publisher) = lab.publisher();
+            lab.assert_reserved(lookup, publisher).await;
+        } else {
+            assert_eq!(lab.keys().len(), 1);
+        }
+        lab.refuse(lab.discard(&id), Failure::Recovery).await;
+        let (status, notice) = lab.approve(lab.prepare(&id)).await;
+        assert_eq!(status, Status::AwaitingEndorsement);
+        let target = proposal(&notice, 1);
+        assert_ne!(target, proposal(&tty.text, 1));
+        let approval = if error.is_none() {
+            Approval::Daily
+        } else {
+            let certificate = lab
+                .offline
+                .endorse(&lab.offline.public(), target.clone())
+                .unwrap();
+            Approval::Detached(certificate.encode(DurableOnly).unwrap())
+        };
+        assert_eq!(
+            lab.approve(lab.recover(&id, approval)).await.0,
+            Status::Recovered
+        );
+        let (status, reopened) = lab.approve(lab.reopen(&id)).await;
+        assert_eq!(status, Status::Reopened);
+        assert_eq!(proposal(&reopened, 1), target);
+    }
+}
+
+#[tokio::test]
+async fn a_lost_replacement_requires_verified_absence_and_confirmed_discard_before_retry() {
+    let lab = Lab::new().await;
+    let id = lab.install().await;
+    lab.lose_publisher();
+    let (_, notice) = lab.approve(lab.prepare(&id)).await;
+    let (lookup, publisher) = lab.publisher();
+    lab.lose_publisher();
+    lab.refuse(lab.recover(&id, Approval::Daily), Failure::Missing)
+        .await;
+    lab.refuse(lab.prepare(&id), Failure::Recovery).await;
+    for (error, failure) in [
+        (ProtectionError::Locked, Failure::Locked),
+        (ProtectionError::Unavailable, Failure::Unavailable),
+        (ProtectionError::Denied, Failure::Denied),
+        (ProtectionError::IncompleteCreation, Failure::Missing),
+    ] {
+        *lab.service.signers.lookup_error.lock().unwrap() = Some((lookup, error));
+        lab.refuse(lab.discard(&id), failure).await;
+    }
+    *lab.service.signers.lookup_error.lock().unwrap() = None;
+    let mut tty = Screen::answers(&["yes"]);
+    assert_eq!(
+        lab.run(lab.discard(&id), &mut tty).await.unwrap(),
+        Status::Discarded
+    );
+    assert_eq!(proposal(&tty.text, 1), proposal(&notice, 1));
+    lab.assert_reserved(lookup, publisher).await;
+    let (status, fresh) = lab.approve(lab.prepare(&id)).await;
+    assert_eq!(status, Status::AwaitingEndorsement);
+    assert_ne!(proposal(&fresh, 1), proposal(&notice, 1));
+    assert_eq!(
+        lab.approve(lab.recover(&id, Approval::Daily)).await.0,
+        Status::Recovered
+    );
+    let (status, reopened) = lab.approve(lab.reopen(&id)).await;
+    assert_eq!(status, Status::Reopened);
+    assert_eq!(proposal(&reopened, 1), proposal(&fresh, 1));
+}
+
+#[tokio::test]
+async fn discarding_a_present_replacement_requires_consent_and_keeps_the_key_and_reservation() {
+    let lab = Lab::new().await;
+    let id = lab.install().await;
+    let original = lab.proof(&id).await;
+    lab.lose_publisher();
+    let (_, notice) = lab.approve(lab.prepare(&id)).await;
+    let (lookup, publisher) = lab.publisher();
+    let mut decline = Screen::answers(&[""]);
+    assert!(matches!(
+        lab.run(lab.discard(&id), &mut decline).await,
+        Err(Error::Storage(Failure::BindingDeclined))
+    ));
+    assert!(
+        decline
+            .text
+            .contains("Discard this pending replacement? [y/N]")
+    );
+    assert!(decline.text.contains("Epoch 1"));
+    assert!(
+        decline
+            .text
+            .contains(&format!("{:x}", Sha256::digest(publisher)))
+    );
+    assert_eq!(proposal(&decline.text, 1), proposal(&notice, 1));
+    lab.refuse(lab.prepare(&id), Failure::Recovery).await;
+
+    let root = lab.dir.0.join("c");
+    let commands = async {
+        let mut confirm = Screen::answers(&["y"]);
+        assert_eq!(
+            lab.run(lab.discard(&id), &mut confirm).await.unwrap(),
+            Status::Discarded
+        );
+        assert_eq!(confirm.text, decline.text);
+        stop(&root).await;
+    };
+    timeout(WAIT, async {
+        tokio::join!(biased; host(&root, lab.service.account()), commands);
+    })
+    .await
+    .unwrap();
+    lab.refuse(lab.recover(&id, Approval::Daily), Failure::Recovery)
+        .await;
+    lab.refuse(lab.discard(&id), Failure::Recovery).await;
+    assert!(lab.proof(&id).await == original);
+    assert!(
+        lab.keys()
+            .get(&lookup)
+            .is_some_and(|key| key.public() == publisher)
+    );
+    lab.assert_reserved(lookup, publisher).await;
 }
 
 fn rotate_offline(

@@ -107,6 +107,7 @@ impl Action {
             Self::Publisher(request) => match request.destination {
                 publisher::Destination::New { .. } => &[&[Created, Created]],
                 publisher::Destination::PrepareReplacement { .. } => &[&[Created]],
+                publisher::Destination::DiscardReplacement { .. } => &[&[]],
                 _ => &[],
             },
         };
