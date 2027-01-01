@@ -499,6 +499,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "swift-bridge",
+ "swift-bridge-build",
  "tokio",
  "zeroize",
 ]
@@ -635,6 +637,7 @@ dependencies = [
  "ruzstd",
  "sha2 0.10.9",
  "signal-hook",
+ "socket2",
  "swift-bridge",
  "swift-bridge-build",
  "tempfile",

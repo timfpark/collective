@@ -383,7 +383,11 @@ fn main() -> io::Result<ExitCode> {
         any(target_os = "linux", target_os = "macos")
     ))]
     if env::args_os().nth(1).as_deref() == Some(OsStr::new("--membership-trial")) {
-        return session::trial::run();
+        return session::membership_trial::run();
+    }
+    #[cfg(all(feature = "share-trial", any(target_os = "linux", target_os = "macos")))]
+    if env::args_os().nth(1).as_deref() == Some(OsStr::new("--share-trial")) {
+        return session::trial::command();
     }
     match parse_command(env::args_os().skip(1)) {
         Ok((Command::Help, verbose)) => {

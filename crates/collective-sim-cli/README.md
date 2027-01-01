@@ -57,6 +57,9 @@ The [membership experiment](./docs/external/membership-experiment.md)
 replays them against the temporary catalog and an eight-slot control.
 The [machine companion](./docs/external/membership-benchmark.md) measures
 both real owners in separate processes over loopback.
+The [independent-share experiment](./docs/external/share-experiment.md)
+measures idle owners and withdrawal under load, separating real loopback
+processes from the simulated grant model.
 The [archive experiment](./docs/external/filesystem-experiment.md) measures
 those reads before and after browsing and with the data retained. Its
 [personal web cases](./docs/external/filesystem-experiment.md#personal-web)

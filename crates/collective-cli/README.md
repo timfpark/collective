@@ -52,7 +52,10 @@ The `mount-trial` feature wires only a
 It does not add a command or attach to preview readers.
 The separate `membership-trial` feature is for the
 [machine benchmark](../collective-sim-cli/docs/external/membership-benchmark.md)
-only. Do not distribute that build.
+only, and `share-trial` enables isolated owner counters for the
+[independent-share benchmark](../collective-sim-cli/docs/external/share-experiment.md).
+None of these features is part of the default build; do not distribute
+trial builds.
 
 - [Local installation, removal and commands](./docs/external/README.md)
 - [Entrypoint and implementation invariants](./docs/internal/README.md)

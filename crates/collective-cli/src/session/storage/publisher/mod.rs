@@ -53,6 +53,9 @@ pub(crate) enum Destination {
     PrepareReplacement {
         collection: String,
     },
+    DiscardReplacement {
+        collection: String,
+    },
     Recover {
         collection: String,
         endorsement: Approval,
@@ -72,6 +75,7 @@ impl Destination {
             Self::Existing { collection }
             | Self::Reopen { collection }
             | Self::PrepareReplacement { collection }
+            | Self::DiscardReplacement { collection }
             | Self::Recover { collection, .. } => collection,
         };
         decode_collection_text(text, DurableOnly)
@@ -80,7 +84,12 @@ impl Destination {
     }
 
     fn recovery(&self) -> bool {
-        matches!(self, Self::PrepareReplacement { .. } | Self::Recover { .. })
+        matches!(
+            self,
+            Self::PrepareReplacement { .. }
+                | Self::DiscardReplacement { .. }
+                | Self::Recover { .. }
+        )
     }
 }
 
@@ -89,6 +98,7 @@ pub(crate) enum Status {
     Prepared,
     Reopened,
     AwaitingEndorsement,
+    Discarded,
     Recovered,
 }
 
@@ -120,6 +130,7 @@ pub(super) struct Consent<'a> {
 pub(super) enum Decision {
     Ready(Box<Installation>),
     AwaitingEndorsement,
+    Discarded,
     Recovered,
 }
 
@@ -129,6 +140,7 @@ impl Decision {
             Self::Ready(plan) if plan.binding.is_some() => Status::Prepared,
             Self::Ready(_) => Status::Reopened,
             Self::AwaitingEndorsement => Status::AwaitingEndorsement,
+            Self::Discarded => Status::Discarded,
             Self::Recovered => Status::Recovered,
         }
     }
@@ -222,11 +234,12 @@ impl<P: SigningProvider> Owner<'_, P> {
         offered: Option<&Proof>,
     ) -> Result<State> {
         let active = binding(self.store, &source.scope, Some(id)).await?;
-        if !active
-            && (matches!(request.destination, Destination::Reopen { .. })
-                || request.destination.recovery())
-        {
-            return Err(Failure::Authority);
+        if !active {
+            match request.destination {
+                Destination::New { .. } | Destination::Existing { .. } => {}
+                Destination::DiscardReplacement { .. } => return Err(Failure::Recovery),
+                _ => return Err(Failure::Authority),
+            }
         }
         let (verified, retained) = self.policies(id, offered, active).await?;
         let (publisher, [first, second]) = verified.writer()?;

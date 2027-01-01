@@ -22,6 +22,7 @@ enum Kind {
     Existing,
     Bound,
     Replacement,
+    Discard,
     Endorse,
     External,
 }
@@ -54,6 +55,7 @@ impl Kind {
             Destination::Existing { .. } if !active => Self::Existing,
             Destination::Existing { .. } | Destination::Reopen { .. } => Self::Bound,
             Destination::PrepareReplacement { .. } => Self::Replacement,
+            Destination::DiscardReplacement { .. } => Self::Discard,
             Destination::Recover {
                 endorsement: Approval::Daily,
                 ..
@@ -103,6 +105,7 @@ impl Review {
             Kind::New | Kind::Existing => Status::Prepared,
             Kind::Bound => Status::Reopened,
             Kind::Replacement => Status::AwaitingEndorsement,
+            Kind::Discard => Status::Discarded,
             Kind::Endorse | Kind::External => Status::Recovered,
         })
     }
@@ -127,6 +130,11 @@ impl Review {
             Kind::Replacement => (
                 "Publisher recovery",
                 "A governance endorsement will still be needed. Prepare the replacement key only?",
+            ),
+            Kind::Discard => (
+                "Publisher recovery",
+                "Continue only if neither governor has endorsed this policy. No keys will be deleted.\n\
+                 Discard this pending replacement?",
             ),
             Kind::Endorse => (
                 "Publisher recovery",

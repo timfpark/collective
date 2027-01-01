@@ -287,12 +287,14 @@ join, folder registration or saved commit.
   through its single flush. The release coordinator must still resolve
   the named directory in the saved tree, review disclosure and obtain
   signing consent. Only the synthetic tests supply a release here.
-- [Recovery](../../src/session/storage/publisher/recovery.rs) reserves a
-  replacement for a missing publisher. Confirm the exact successor before
-  using the daily governor or installing an externally endorsed policy.
-  Preserve the collection ID and public history. Stop on a partial
-  provider write, invalid proof, changed authority or uncertain outcome.
-  Signed macOS and enrolled Linux restart tests remain hardware gates.
+- [Recovery](../../src/session/storage/publisher/recovery.rs) flushes the
+  key lookup before insertion and records a pending successor only after
+  the provider reopens the key. Confirm that successor before using the
+  daily governor or installing an externally endorsed policy. To abandon
+  an unendorsed proposal, verify the key or its absence and confirm discard
+  separately. Keep all provider items, lookups, the binding and history.
+  Stop on uncertain access or outcome. Signed macOS and enrolled Linux
+  restart tests remain hardware gates.
 
 ## Session lifetime
 
@@ -386,6 +388,21 @@ release.
   in #483 and #499. See the
   [catalog races](../../src/session/share/catalog/tests.rs) and
   [process tests](../../src/session/tests/serve.rs).
+
+### Measure independent shares
+
+Only the `share-trial` build accepts the [measurement driver's](../../../collective-sim-cli/docs/external/share-experiment.md)
+private `--share-trial <absolute-control-directory>` prefix. Every
+invocation, including `stop`, uses the normal account checks there,
+without fallback or storage commands. Never install this build.
+
+[Trial counters](../../src/session/trial.rs) sample at the owner's
+status boundary, before formatting the reply. Only the owner's stderr
+gets the sample. Keep counts off both protocols. Count the accept task's
+polls, dials, accepts and actual stream bytes separately. Hold delivery
+counts with the same response guard as the read permit. The [Mac probe](../../src/session/trial/macos.swift)
+reads resident memory and live malloc blocks, not catalog charges.
+The attached caller times its own reservation through link output.
 
 ## Joining and dispatch
 

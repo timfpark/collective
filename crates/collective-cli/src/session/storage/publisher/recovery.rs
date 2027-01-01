@@ -4,6 +4,7 @@
 
 use collective_object::FormatPolicy::DurableOnly;
 use collective_object::public_collection::{Authority, Endorsement, Key};
+use collective_storage::{LocalStoreError, ProtectionError};
 use collective_storage_fs::signing::{DailyKey, Role, SigningProvider};
 use serde::{Deserialize, Serialize};
 
@@ -44,8 +45,8 @@ impl<P: SigningProvider> Owner<'_, P> {
             .existing(request, source, &id, request.evidence.as_ref())
             .await?;
         let pending: Option<Replacement> = get(self.store, &REPLACEMENTS, &id).await?;
-        match &request.destination {
-            Destination::PrepareReplacement { .. } if pending.is_none() => {
+        let decision = match (&request.destination, pending) {
+            (Destination::PrepareReplacement { .. }, None) => {
                 let key = DailyKey::generate(Role::Publisher)?;
                 let publisher = key.public();
                 let (authority, policy) = state.verified.replacement(publisher)?;
@@ -59,26 +60,49 @@ impl<P: SigningProvider> Owner<'_, P> {
                 {
                     return Err(Failure::ReviewChanged);
                 }
-                let item = put(REPLACEMENTS, &id, &Replacement { publisher, policy })?;
+                // Track even a one-sided provider write, but only offer a
+                // successor for endorsement once the key has been reopened.
                 reserve_key(self.store, &key).await?;
-                stage(self.store, item).await?;
                 self.work.check()?;
                 self.store.flush().await?;
                 self.work.check()?;
+                (self.account_id)()?;
                 self.keys.insert(key)?;
                 self.work.check()?;
-                Ok(Decision::AwaitingEndorsement)
+                let item = put(REPLACEMENTS, &id, &Replacement { publisher, policy })?;
+                stage(self.store, item).await?;
+                self.work.check()?;
+                self.store.flush().await?;
+                return Ok(Decision::AwaitingEndorsement);
             }
-            Destination::Recover { endorsement, .. } => {
-                let pending = pending.ok_or(Failure::Recovery)?;
-                self.install_replacement(request, state, pending, endorsement)
-                    .await
+            (Destination::DiscardReplacement { .. }, Some(pending)) => {
+                self.review_replacement(request, &state, &pending).await?;
+                Decision::Discarded
             }
-            _ => Err(Failure::Recovery),
-        }
+            (Destination::Recover { endorsement, .. }, Some(pending)) => {
+                let authority = self.review_replacement(request, &state, &pending).await?;
+                let verified =
+                    self.endorsed_replacement(&state, &pending, authority, endorsement)?;
+                self.work.check()?;
+                stage(self.store, put(POLICIES, &id, &verified.proof)?).await?;
+                Decision::Recovered
+            }
+            _ => return Err(Failure::Recovery),
+        };
+        self.store
+            .delete_metadata(&REPLACEMENTS, id.as_canonical_bytes())
+            .await?;
+        self.work.check()?;
+        self.store.flush().await?;
+        Ok(decision)
     }
 
-    async fn check_replacement(&self, pending: &Replacement, state: &State) -> Result<Authority> {
+    async fn check_replacement(
+        &self,
+        destination: &Destination,
+        pending: &Replacement,
+        state: &State,
+    ) -> Result<Authority> {
         let (authority, raw) = state.verified.replacement(pending.publisher)?;
         if pending.policy != raw || pending.publisher == state.roster.publisher {
             return Err(Failure::Recovery);
@@ -86,21 +110,31 @@ impl<P: SigningProvider> Owner<'_, P> {
         let id = lookup(self.store, Role::Publisher, &pending.publisher)
             .await?
             .ok_or(Failure::Recovery)?;
-        self.keys
-            .with_key(&id, |key| key.check(Role::Publisher, &pending.publisher))?;
+        match self
+            .keys
+            .with_key(&id, |key| key.check(Role::Publisher, &pending.publisher))
+        {
+            Err(LocalStoreError::Protection(ProtectionError::MissingKey))
+                if matches!(destination, Destination::DiscardReplacement { .. }) => {}
+            result => result?,
+        }
         Ok(authority)
     }
 
-    async fn install_replacement(
+    async fn review_replacement(
         &self,
         request: &Request,
-        state: State,
-        pending: Replacement,
-        approval: &Approval,
-    ) -> Result<Decision> {
-        let authority = self.check_replacement(&pending, &state).await?;
-        if let Approval::Detached(raw) = approval {
-            pending.verify(&state, raw)?;
+        state: &State,
+        pending: &Replacement,
+    ) -> Result<Authority> {
+        let check = || self.check_replacement(&request.destination, pending, state);
+        let authority = check().await?;
+        if let Destination::Recover {
+            endorsement: Approval::Detached(raw),
+            ..
+        } = &request.destination
+        {
+            pending.verify(state, raw)?;
         }
         self.confirm(
             request,
@@ -109,14 +143,24 @@ impl<P: SigningProvider> Owner<'_, P> {
             true,
             Some(pending.publisher),
         )?;
-        self.recheck(request, &state).await?;
+        self.recheck(request, state).await?;
         let id = &state.verified.authority.collection;
-        if get(self.store, &REPLACEMENTS, id).await?.as_ref() != Some(&pending)
-            || self.check_replacement(&pending, &state).await? != authority
+        if get(self.store, &REPLACEMENTS, id).await?.as_ref() != Some(pending)
+            || check().await? != authority
         {
             return Err(Failure::ReviewChanged);
         }
         self.work.check()?;
+        Ok(authority)
+    }
+
+    fn endorsed_replacement(
+        &self,
+        state: &State,
+        pending: &Replacement,
+        authority: Authority,
+        approval: &Approval,
+    ) -> Result<Verified> {
         let certificate = match approval {
             Approval::Daily => self.keys.with_key(&state.governor, |key| {
                 key.endorse(&state.roster.governor, authority)
@@ -128,14 +172,6 @@ impl<P: SigningProvider> Owner<'_, P> {
         let raw = certificate
             .encode(DurableOnly)
             .map_err(|_| Failure::Recovery)?;
-        let verified = pending.verify(&state, &raw)?;
-        self.work.check()?;
-        stage(self.store, put(POLICIES, id, &verified.proof)?).await?;
-        self.store
-            .delete_metadata(&REPLACEMENTS, id.as_canonical_bytes())
-            .await?;
-        self.work.check()?;
-        self.store.flush().await?;
-        Ok(Decision::Recovered)
+        pending.verify(state, &raw)
     }
 }

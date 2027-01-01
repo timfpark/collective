@@ -26,6 +26,7 @@ comparison nor official milestones.
 | [Change the public archive inputs](#reuse-the-public-archive-inputs) | [Corpus generator](../../src/filesystem/corpus.rs) and [logical model](../../src/filesystem/corpus/logical.rs) | [Edit histories and identity](../../tests/sim_cli_e2e/filesystem_corpus.rs) |
 | [Simulate snapshot membership](#replay-membership-under-load) | [Membership driver](../../src/filesystem/corpus/membership/trial/driver.rs) and [report](../../src/filesystem/corpus/membership/trial/report.rs) | [Cross-process replay and companion checks](../../tests/sim_cli_e2e/filesystem_read.rs) |
 | [Measure real snapshot owners](../external/membership-benchmark.md) | [Process orchestration](../../src/filesystem/corpus/membership/trial/machine/run.rs), [HTTP oracle](../../src/filesystem/corpus/membership/trial/machine/wire.rs) and [counters](../../src/filesystem/corpus/membership/trial/machine/resources.rs) | [Bounded checks and opt-in 10,000 joins](../../src/filesystem/corpus/membership/trial/machine/tests.rs) |
+| [Measure independent shares](#follow-one-share-withdrawal) | [Paired driver](../../src/filesystem/corpus/shares/mod.rs) and [decision](../../src/filesystem/corpus/shares/report.rs) | [Limits and cancellation](../../src/filesystem/corpus/shares/tests.rs), [command replay](../../tests/sim_cli_e2e/filesystem_read.rs) |
 | [Register product evidence](./scoring.md#register-product-evidence) | [Case registry](../../src/compare/product/plan.rs) and [comparison](../../src/compare/product/analysis.rs) | [Validation and rollback](../../src/compare/product/tests.rs) |
 
 ## Follow a simulation seed
@@ -223,6 +224,25 @@ live. Check [the report](../external/membership-experiment.md) and
 cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
   --test sim_cli_e2e membership
 ```
+
+## Follow one share withdrawal
+
+The [PW E3 schedule](../../src/filesystem/corpus/shares/workload.rs)
+sizes the membership fixtures without changing the membership control.
+Keep the expected live grants in the driver. [Simulation](../../src/filesystem/corpus/shares/simulation.rs)
+uses one host per owner, with an accepted visitor lane per connection.
+The [model](../../src/filesystem/corpus/shares/model.rs) binds that lane
+to one generation before dispatch. Revoke reply validity, wait for the
+guards, then retire claims. Reconcile the [traffic probe](../../src/traffic/mod.rs)
+and replay both the trace and observations.
+
+The [machine driver](../../src/filesystem/corpus/shares/machine.rs)
+launches the [instrumented preview](../../../collective-cli/docs/internal/README.md#measure-independent-shares)
+as a child, never as a dependency. [Socket observations](../../src/filesystem/corpus/shares/machine/peer.rs)
+and [resource sampling](../../src/filesystem/corpus/shares/machine/observe.rs)
+stay out of virtual time. The two drivers must agree on the checked
+receipts, charges and answers, not on timing or framing costs.
+See [how to read the report](../external/share-experiment.md).
 
 ## Reuse the public archive inputs
 
