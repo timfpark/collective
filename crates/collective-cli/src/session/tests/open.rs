@@ -354,7 +354,7 @@ async fn a_closed_or_blocked_output_pipe_is_not_success() {
                 client.signal(Signal::INT);
                 assert!(client.wait(130).contains("Interrupted"));
             } else {
-                drop(pipe);
+                close_pipe(pipe);
                 assert!(client.wait(1).contains("destination"));
             }
             assert!(dir.ok("status").starts_with("Stopped."));

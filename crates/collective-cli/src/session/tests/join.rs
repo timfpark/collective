@@ -311,6 +311,8 @@ async fn prompt_help_and_usage_are_local_and_recoverable() {
         let before = dir.ok("status");
         let help = reader.at_prompt("help");
         for hint in [
+            "join --as <alias> <link>",
+            "rename <old> <new>",
             "ls [path]",
             "ls books",
             "cd books",
@@ -330,6 +332,17 @@ async fn prompt_help_and_usage_are_local_and_recoverable() {
         assert!(expanded.contains("shell") && expanded.contains("collective unshare"));
         assert!(expanded.contains("collective stop"));
         for (command, hint) in [
+            ("join --as", "Usage: join"),
+            ("join --as books", "Usage: join"),
+            ("join --as ../books not-for-display", "Invalid reader alias"),
+            (
+                "join --as books collective://private/not-for-display",
+                "Invalid link",
+            ),
+            ("rename books", "Usage: rename"),
+            ("rename books not-for-display extra", "Usage: rename"),
+            ("rename books CON", "Invalid reader alias"),
+            ("rename ../not-for-display books", "Invalid reader alias"),
             ("open", "Usage: open <path>"),
             ("cd", "Usage: cd <directory>"),
             ("cd books not-for-display", "Usage: cd <directory>"),
@@ -350,6 +363,12 @@ async fn prompt_help_and_usage_are_local_and_recoverable() {
             assert!(error.contains(hint) && error.contains("exit 2"), "{error}");
             assert!(!error.contains("not-for-display") && !error.contains("collective://"));
         }
+        let extra = format!(
+            "join --verbose --as other {} not-for-display",
+            PublicLink::new(root.clone(), "books", peer).unwrap()
+        );
+        let error = reader.at_prompt(&extra);
+        assert!(error.contains("exit 2") && !error.contains("not-for-display"));
         assert_eq!(dir.ok("status"), before);
         assert_eq!(reader.at_prompt("ls"), "[/] reader> ");
         assert!(reader.at_prompt("open page-07.txt").contains("exit 2"));
@@ -793,6 +812,7 @@ async fn reject_the_whole_link_and_both_processes_privacy_policy_before_dialing(
         ] {
             for command in [
                 format!("join {input}"),
+                format!("join --as books {input}"),
                 format!("open {input} page"),
                 format!("join --verbose {input}"),
                 format!("open --verbose {input} page"),
@@ -832,6 +852,18 @@ async fn reject_the_whole_link_and_both_processes_privacy_policy_before_dialing(
         dir.spawn(&format!("open {public} dir/../page")).finish(2);
         if let Some(host) = host {
             let client = Attachment::connect(&dir.0.join("a/host")).await.unwrap();
+            let mut staged = client
+                .prepare(
+                    Role::Reader as u8,
+                    format!("--as ../bad {public}").as_bytes(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                staged.proposal().await.unwrap(),
+                Err(Rejection::InvalidAlias)
+            );
+            let client = Attachment::connect(&dir.0.join("a/host")).await.unwrap();
             assert!(matches!(
                 client
                     .open(format!("{public} dir/../page").as_bytes())
@@ -849,12 +881,12 @@ async fn reject_the_whole_link_and_both_processes_privacy_policy_before_dialing(
     let dir = PrivateDir::new();
     let host = dir.spawn_with_policy("host", true);
     dir.wait_status("Foreground host");
-    assert!(
-        dir.spawn(&format!("join {public}"))
-            .finish(2)
-            .1
-            .contains("Tor-only")
-    );
+    for command in [
+        format!("join {public}"),
+        format!("join --as books {public}"),
+    ] {
+        assert!(dir.spawn(&command).finish(2).1.contains("Tor-only"));
+    }
     assert!(
         dir.spawn(&format!("open {public} page"))
             .finish(2)
