@@ -75,7 +75,7 @@ fn parts(key: &RecordKey) -> (u8, &[u8], &[u8]) {
 
 /// The HMAC input is exactly the name prefix of the encrypted plaintext.
 /// Reserve once so growing the frame cannot leave an unwiped old allocation.
-fn frame(key: &RecordKey, value: &[u8]) -> Zeroizing<Vec<u8>> {
+pub(crate) fn frame(key: &RecordKey, value: &[u8]) -> Zeroizing<Vec<u8>> {
     let (purpose, ns, name) = parts(key);
     let mut plain = Zeroizing::new(Vec::with_capacity(
         NAME_HEADER + ns.len() + name.len() + value.len(),
@@ -159,36 +159,43 @@ impl Opened {
     pub(crate) fn open(keys: &Keys, expected: RecordContext, row: &[u8]) -> Result<Self> {
         let (locator, body) = row.split_at_checked(LOCATOR_LEN).ok_or_else(corrupt)?;
         let bytes = keys.decrypt(expected.purpose, &record_ad(expected, locator), body)?;
+        let opened = Self::from_frame(bytes)?;
+        let token = keys.token(&opened.bytes[..opened.name_end])?;
+        if !bool::from(token.0.ct_eq(&expected.token.0)) || opened.purpose != expected.purpose {
+            return Err(corrupt());
+        }
+        if expected.purpose == RecordPurpose::Object {
+            Cid::from_canonical_bytes_with_policy(opened.parts().2, FormatPolicy::DurableOnly)
+                .and_then(|cid| {
+                    cid.verify_raw_bytes_with_policy(opened.value(), FormatPolicy::DurableOnly)
+                })
+                .map_err(|_| corrupt())?;
+        }
+        Ok(opened)
+    }
+
+    /// Parse only after the enclosing record or archive message authenticates.
+    pub(crate) fn from_frame(bytes: Zeroizing<Vec<u8>>) -> Result<Self> {
         let header = bytes.first_chunk::<NAME_HEADER>().ok_or_else(corrupt)?;
+        let purpose = purpose(header[0])?;
         let namespace_end = NAME_HEADER + usize::from(header[1]);
         let length = u64::from_be_bytes(header[2..].try_into().map_err(|_| corrupt())?);
         let name_end = namespace_end
             .checked_add(usize::try_from(length).map_err(|_| corrupt())?)
             .ok_or_else(corrupt)?;
-        let token = keys.token(bytes.get(..name_end).ok_or_else(corrupt)?)?;
-        if !bool::from(token.0.ct_eq(&expected.token.0))
-            || header[0] != kind(expected.purpose)
-            || (header[1] != 0) != (expected.purpose == RecordPurpose::Metadata)
-        {
+        if name_end > bytes.len() || (header[1] != 0) != (purpose == RecordPurpose::Metadata) {
             return Err(corrupt());
         }
-        let opened = Self {
+        Ok(Self {
             bytes,
             namespace_end,
             name_end,
-            purpose: expected.purpose,
-        };
-        if expected.purpose == RecordPurpose::Object {
-            Cid::from_canonical_bytes_with_policy(opened.parts().2, FormatPolicy::DurableOnly)
-                .and_then(|cid| {
-                    cid.verify_raw_bytes_with_policy(
-                        &opened.bytes[name_end..],
-                        FormatPolicy::DurableOnly,
-                    )
-                })
-                .map_err(|_| corrupt())?;
-        }
-        Ok(opened)
+            purpose,
+        })
+    }
+
+    pub(crate) fn value(&self) -> &[u8] {
+        &self.bytes[self.name_end..]
     }
 
     pub(crate) fn check_name(&self, expected: &RecordKey) -> Result<()> {
@@ -231,7 +238,7 @@ impl Opened {
     pub(crate) fn into_record(self) -> Result<StoreRecord> {
         Ok(StoreRecord {
             key: self.key()?,
-            value: Arc::from(&self.bytes[self.name_end..]),
+            value: Arc::from(self.value()),
         })
     }
 }

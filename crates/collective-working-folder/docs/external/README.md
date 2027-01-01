@@ -14,6 +14,10 @@ The store holds the exclusive process lock. Use the owner's write gate
 as well. `Catalog::register` needs a clean batch and an OS-seeded random
 stream. It flushes one binding. `Catalog::open` never registers or repairs
 anything. Do not use a session directory or a marker in the working tree.
+For [offline restore](../../../collective-cli/docs/external/storage.md#back-up-and-restore-offline),
+`catalog::BindingRecord` can report one authenticated location and last
+recorded edition even when another root is missing. A matching location
+alone never authorizes a save or rebind.
 
 ## Reconnect a working folder
 

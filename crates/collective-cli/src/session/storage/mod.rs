@@ -6,6 +6,7 @@ mod disk;
 #[cfg(any(target_os = "linux", test))]
 mod enrollment;
 mod failure;
+mod offline;
 mod owner;
 pub(crate) mod publisher;
 #[cfg(test)]
@@ -128,9 +129,10 @@ impl Action {
             answers == expected || (!cfg!(target_os = "linux") && answers.is_empty())
         };
         match (self, report) {
-            (Self::Verify { .. }, Report::Verified | Report::Absent | Report::Pending(_)) => {
-                answers.is_empty()
-            }
+            (
+                Self::Verify { .. },
+                Report::Verified | Report::Absent | Report::Pending(_) | Report::ReadOnly { .. },
+            ) => answers.is_empty(),
             (Self::Prepare(_), Report::Prepared) => saved(&[Created]),
             (Self::Change(Change::Rotate, _), Report::Rotated) => saved(&[Created, Deleted]),
             (Self::Change(Change::Rotate, _), Report::Cleaned(_)) => saved(&[Deleted]),
@@ -200,6 +202,11 @@ enum Selected {
 enum Report {
     Absent,
     Verified,
+    ReadOnly {
+        source: [u8; 16],
+        generation: [u8; 16],
+        revision: u64,
+    },
     Prepared,
     Pending(Selected),
     Rotated,
@@ -389,6 +396,7 @@ async fn review(
             }),
             Intent::Init(setup) => offer_setup(backend, &target, setup, attached, tty).await,
             Intent::Change(kind) => review_change(backend, &target, kind, attached, tty).await,
+            Intent::Offline(_) => Err(Error::Unknown),
         }
     };
     let (action, client) = match client {
@@ -449,13 +457,12 @@ async fn attached(
     Ok(report)
 }
 
-async fn standalone(
+async fn standalone<T>(
     server: Server,
-    account: Account,
-    job: Job,
-    tty: &mut impl Terminal,
+    account: &Account,
+    execute: impl Future<Output = io::Result<Result<T, Failure>>>,
     interrupt: impl Future<Output = ()>,
-) -> Result<Report, Error> {
+) -> Result<T, Error> {
     let tag = Owner::Storage.tag();
     let handle = async |request: Request<'_>| {
         Ok(match request {
@@ -468,7 +475,7 @@ async fn standalone(
         biased;
         () = interrupt => Err(Error::Interrupted),
         stop = server.serve(handle) => stop.map(Err).map_err(Error::from),
-        result = account.execute(job, tty) => result.map(Ok).map_err(Error::from),
+        result = execute => result.map(Ok).map_err(Error::from),
     };
     // Dropping execute cancels the blocking owner. Drain even on control
     // failure or an interrupt, before releasing the slot or acknowledging.
@@ -498,7 +505,9 @@ async fn perform(
     };
     let result = dispatch(root, job, client, tty, account, interrupt).await?;
     match (init, result.0) {
-        (true, Report::Verified | Report::Pending(_)) => Err(Failure::Already.into()),
+        (true, Report::Verified | Report::Pending(_) | Report::ReadOnly { .. }) => {
+            Err(Failure::Already.into())
+        }
         (true, Report::Absent) => Err(Failure::Missing.into()),
         _ => Ok(result),
     }
@@ -530,7 +539,13 @@ async fn dispatch(
         }
     } else {
         let server = registry::reserve_storage(root).await?;
-        standalone(server, account, job, tty, interrupt.received()).await
+        standalone(
+            server,
+            &account,
+            account.execute(job, tty),
+            interrupt.received(),
+        )
+        .await
     };
     let report = result.map_err(|error| match (error, guidance) {
         (Error::Storage(failure), Some(note)) => Error::StorageChange(failure, note),
@@ -596,9 +611,12 @@ async fn publisher_request(
 
 pub(super) async fn run(
     root: &Path,
-    command: Command,
+    mut command: Command,
     interrupt: &mut Interrupt,
 ) -> Result<(), Error> {
+    if let Some(operation) = command.take_offline() {
+        return offline::run(root, command, operation, &mut Console, interrupt).await;
+    }
     let (report, hosted) =
         perform(root, command, &mut Console, Account::default(), interrupt).await?;
     write_report(
@@ -654,6 +672,16 @@ fn write_report(
             )
         }
         Report::Absent => writeln!(out, "Account store: not initialized."),
+        Report::ReadOnly {
+            source,
+            generation,
+            revision,
+        } => writeln!(
+            out,
+            "Account store: verified. Recovered snapshot {:032x}.{:032x}@{revision}. Read-only until storage reconcile.",
+            u128::from_be_bytes(source),
+            u128::from_be_bytes(generation)
+        ),
         Report::Verified if hosted => writeln!(out, "Account store: verified. Foreground host."),
         Report::Verified => writeln!(out, "Account store: verified. Standalone check finished."),
     }?;

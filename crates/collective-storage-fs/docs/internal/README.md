@@ -63,6 +63,18 @@
   recovery copy. Check free space and probe quotas with an unlinked
   allocation. Rotation charges logical bytes once and gives no credit
   for the old image. A later full disk can still abort the transaction.
+- [Backup](../../src/objects/backup/mod.rs): Read the [pipe](../../src/objects/backup/pipe.rs)
+  straight into locked memory. The [secretstream](../../src/objects/backup/stream.rs)
+  binds the original checkpoint, limits, charges, canonical logical
+  records and final inventory digest. Verify through EOF before setup
+  and again while resealing. Never copy local selectors into active
+  custody or send plaintext to SQLite. Flush and reopen before installing
+  the first `head` without replacement, then recover through it.
+- A restored [inventory](../../src/objects/index.rs) contains a sealed
+  pending prefix, outside all mutable namespaces. `ObjectStore::write`
+  blocks every ordinary mutation. Only verified reconciliation flushes
+  removal of the prefix. The [disk tests](../../src/objects/backup/tests.rs)
+  capture the partial export, WAL and candidate header before cleanup.
 - [Disk](../../src/objects/tests.rs), [GC](../../src/objects/gc/tests.rs)
   and [fault tests](../../src/objects/fault.rs) use synthetic objects,
   disposable accounts and provider doubles. Child exits leave SQLite

@@ -492,11 +492,13 @@ dependencies = [
  "collective-transport",
  "collective-working-folder",
  "futures-util",
+ "nix",
  "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -629,6 +631,7 @@ version = "0.1.0"
 dependencies = [
  "collective-object",
  "collective-runtime",
+ "zeroize",
 ]
 
 [[package]]
@@ -715,6 +718,7 @@ dependencies = [
  "collective-runtime",
  "collective-storage",
  "rustix",
+ "zeroize",
 ]
 
 [[package]]

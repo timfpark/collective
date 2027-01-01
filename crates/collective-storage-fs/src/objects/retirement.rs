@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{PrivateDirectory, Result, keys, record};
 
-const RETIRING: &str = "retiring";
+pub(super) const RETIRING: &str = "retiring";
 const LAST: &[u8] = b"retire-key-2";
 const RECEIPT_LEN: usize = SELECTORS + record::FRAME_OVERHEAD + LAST.len() + 32;
 
@@ -190,7 +190,7 @@ fn remove_copies(
     bytes.extend_from_slice(&sealed);
     bytes.extend(checksum(provider, &bytes));
     owner.check()?;
-    Head::replace(dir, lease.as_ref(), Some(&head), &bytes)?;
+    Head::replace(dir, lease.as_ref(), owner, Some(&head), &bytes)?;
     #[cfg(test)]
     cut!(FinalKeyOnly);
     Ok(())

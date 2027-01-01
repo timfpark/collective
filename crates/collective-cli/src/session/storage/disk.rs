@@ -9,7 +9,9 @@ use collective_storage::{LocalStore, StoreKeyProvider};
 use collective_storage_fs::LinuxSecretService as Provider;
 #[cfg(target_os = "macos")]
 use collective_storage_fs::MacKeychain as Provider;
-use collective_storage_fs::{FsLocalStore, Limits, PendingRotation, PrivateLocation, Rotation};
+use collective_storage_fs::{
+    FsLocalStore, Limits, PendingRotation, PrivateLocation, Rotation, VerifiedBackup,
+};
 
 #[cfg(target_os = "linux")]
 use super::enrollment::{Saved, Settings};
@@ -27,10 +29,16 @@ impl From<PendingRotation> for Selected {
     }
 }
 
-struct Open {
-    store: FsLocalStore,
+pub(super) struct Open {
+    pub store: FsLocalStore,
     #[cfg(target_os = "linux")]
     settings: Saved,
+}
+
+enum Existing {
+    Absent,
+    Ready(Box<Open>),
+    RetirementFinished,
 }
 
 #[cfg(target_os = "macos")]
@@ -49,13 +57,13 @@ fn provider() -> Result<collective_storage_fs::MacKeychain, Failure> {
 #[cfg(target_os = "linux")]
 fn provider(
     enrollment: &super::enrollment::Enrollment,
-    action: &Action,
+    interactive: bool,
     work: &Work,
 ) -> Result<collective_storage_fs::LinuxSecretService, Failure> {
     use collective_storage::ProtectionError;
     use collective_storage_fs::{LinuxSecretService, VaultChange};
 
-    let service = if action.interactive(super::terminal()) {
+    let service = if interactive {
         let confirm = work.confirmation();
         LinuxSecretService::interactive(enrollment.provider(), move |change| {
             let question = match change {
@@ -85,7 +93,11 @@ impl AccountStoreBackend for Disk {
             .map_err(|_| Failure::Location)?;
         match &job.action {
             Action::Prepare(approval) => Ok(Opened::Ready(Box::new(Open::create(
-                location, job, approval, work,
+                location,
+                &job.target,
+                approval,
+                work,
+                None,
             )?))),
             Action::Verify { .. } | Action::Change(..) | Action::Publisher(_) => {
                 Open::verify_existing(location, job, work)
@@ -95,17 +107,54 @@ impl AccountStoreBackend for Disk {
 }
 
 impl Open {
+    pub fn required(target: &Target, non_interactive: bool, work: &Work) -> Result<Self, Failure> {
+        let location = Disk
+            .inspect(&target.account)
+            .map_err(|_| Failure::Location)?;
+        if location
+            .existing()
+            .map_err(|_| Failure::Location)?
+            .is_none()
+        {
+            return Err(Failure::Missing);
+        }
+        let job = Job {
+            target: target.clone(),
+            action: Action::Verify { non_interactive },
+        };
+        let open = match Self::open_existing(location, &job, work)? {
+            Existing::Ready(open) => *open,
+            Existing::Absent => return Err(Failure::Missing),
+            Existing::RetirementFinished => return Err(Failure::Retiring),
+        };
+        open.verify(target)?;
+        Ok(open)
+    }
+
+    pub fn restore(
+        target: &Target,
+        location: PrivateLocation,
+        approval: Approval,
+        backup: VerifiedBackup,
+        work: &Work,
+    ) -> Result<Self, Failure> {
+        let open = Self::create(location, target, &approval, work, Some(backup))?;
+        open.verify(target)?;
+        Ok(open)
+    }
+
     fn create(
         location: PrivateLocation,
-        _job: &Job,
+        _target: &Target,
         approval: &Approval,
         work: &Work,
+        backup: Option<VerifiedBackup>,
     ) -> Result<Self, Failure> {
         if location.identity().map_err(|_| Failure::Location)? != approval.location {
             return Err(Failure::Changed);
         }
         #[cfg(target_os = "linux")]
-        let file = Settings::inspect(&Disk, &_job.target.enrollment)?;
+        let file = Settings::inspect(&Disk, &_target.enrollment)?;
         #[cfg(target_os = "linux")]
         file.check(&approval.settings)?;
         work.check()?;
@@ -118,14 +167,19 @@ impl Open {
         let provider = provider()?;
         #[cfg(target_os = "linux")]
         let (provider, settings) = {
-            let provider = provider(&approval.settings.values, &_job.action, work)?;
-            provider.verify_uninitialized()?;
+            let provider = provider(&approval.settings.values, true, work)?;
+            if backup.is_none() {
+                provider.verify_uninitialized()?;
+            }
             work.check()?;
             (provider, file.install(&approval.settings)?)
         };
         work.check()?;
-        let limits = approval.limits;
-        let store = owner.create_confirmed(&provider, Limits::new(limits.logical, limits.disk))?;
+        let limits = Limits::new(approval.limits.logical, approval.limits.disk);
+        let store = match backup {
+            Some(backup) => owner.restore_confirmed(&provider, backup, limits)?,
+            None => owner.create_confirmed(&provider, limits)?,
+        };
         Ok(Self {
             store,
             #[cfg(target_os = "linux")]
@@ -138,6 +192,18 @@ impl Open {
         job: &Job,
         work: &Work,
     ) -> Result<Opened, Failure> {
+        Ok(match Self::open_existing(location, job, work)? {
+            Existing::Absent => Opened::Absent,
+            Existing::Ready(open) => Opened::Ready(open),
+            Existing::RetirementFinished => Opened::RetirementFinished,
+        })
+    }
+
+    fn open_existing(
+        location: PrivateLocation,
+        job: &Job,
+        work: &Work,
+    ) -> Result<Existing, Failure> {
         let dir = location.existing().map_err(|_| Failure::Location)?;
         let owner = dir.as_ref().map(FsLocalStore::lock).transpose()?;
         let retiring = owner
@@ -158,8 +224,15 @@ impl Open {
         let provider = provider()?;
         #[cfg(target_os = "linux")]
         let (provider, settings) = match Settings::inspect(&Disk, &job.target.enrollment)?.saved {
-            Some(saved) => (provider(&saved.values, &job.action, work)?, saved),
-            None if !present => return Ok(Opened::Absent),
+            Some(saved) => (
+                provider(
+                    &saved.values,
+                    job.action.interactive(super::terminal()),
+                    work,
+                )?,
+                saved,
+            ),
+            None if !present => return Ok(Existing::Absent),
             None => return Err(Failure::Enrollment),
         };
         work.check()?;
@@ -172,7 +245,7 @@ impl Open {
                 None if location.existing().map_err(|_| Failure::Changed)?.is_none() => {}
                 _ => return Err(Failure::Changed),
             }
-            return Ok(Opened::Absent);
+            return Ok(Existing::Absent);
         }
         let owner = owner
             .ok_or(Failure::Missing)?
@@ -180,9 +253,9 @@ impl Open {
         if retiring {
             job.check_review(&Disk)?;
             owner.finish_retirement_confirmed(&provider)?;
-            return Ok(Opened::RetirementFinished);
+            return Ok(Existing::RetirementFinished);
         }
-        Ok(Opened::Ready(Box::new(Self {
+        Ok(Existing::Ready(Box::new(Self {
             store: owner.open(&provider)?,
             #[cfg(target_os = "linux")]
             settings,
@@ -193,7 +266,11 @@ impl Open {
     // change must relay to this operation, never a previous caller's TTY.
     fn change_provider(&self, _job: &Job, work: &Work) -> Result<Provider, Failure> {
         #[cfg(target_os = "linux")]
-        let service = provider(&self.settings.values, &_job.action, work)?;
+        let service = provider(
+            &self.settings.values,
+            _job.action.interactive(super::terminal()),
+            work,
+        )?;
         #[cfg(target_os = "macos")]
         let service = provider()?;
         work.check()?;
@@ -245,6 +322,13 @@ impl Handle for Open {
         tokio::runtime::Handle::current()
             .block_on(self.store.verified_generation())?
             .ok_or(Failure::Corrupt)?;
+        if let Some(snapshot) = self.store.pending_restore()? {
+            return Ok(Report::ReadOnly {
+                source: snapshot.checkpoint.identity.store,
+                generation: snapshot.checkpoint.identity.generation,
+                revision: snapshot.checkpoint.revision,
+            });
+        }
         Ok(match self.store.pending_rotation()? {
             Some(selected) => Report::Pending(selected.into()),
             None => Report::Verified,

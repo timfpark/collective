@@ -10,9 +10,9 @@ You can't create a living collection or edit one in place. This preview
 has no versioned commits, revision history, publishing or durable backup.
 The [working-folder commands](../../../../docs/adrs/0023-working-folders-and-local-editions.md)
 are a design, not part of the preview. `status` reports sessions only.
-The separate [storage commands](./storage.md) can prepare and check a
-protected account store, rotate its key or retire it. They never save
-a preview snapshot.
+The separate [storage commands](./storage.md) can prepare, check, back
+up and restore a protected account store, rotate its key or retire it.
+They never save a preview snapshot.
 `share` doesn't apply working-folder exclusions or Git ignore rules.
 
 The single-file install below is for the **preview**. For a controlled
@@ -156,6 +156,9 @@ mkdir "$HOME/collective-preview" &&
   [finish pending cleanup](./storage.md#change-the-storage-key).
 - `storage retire` (Linux and macOS): [confirm permanent loss](./storage.md#retire-one-account-store)
   of the selected local store and its storage keys.
+- `storage backup`, `storage restore` and `storage reconcile` (Linux and
+  macOS): [back up or recover account storage](./storage.md#back-up-and-restore-offline)
+  with the foreground host stopped.
 - `join [--as <alias>] <public-link>` (Linux and macOS): verify the root
   directory and keep a temporary reader.
 - `rename <old> <new>` (Linux and macOS): change a joined reader's local name.

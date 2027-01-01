@@ -31,9 +31,12 @@ Private local control coordinates sessions per
 [Protected storage](./docs/external/storage.md) is separate. `storage init`
 asks before preparing an empty account store. `storage status` checks
 access. `storage rotate` changes its local key or finishes cleanup.
-`storage retire` separately confirms permanent loss. These commands
-never use the peer network. The foreground host opens
-storage only on demand ([ADR 0041](../../docs/adrs/0041-protected-storage-setup.md)).
+`storage retire` separately confirms permanent loss. With the foreground
+host stopped, `storage backup` exports an encrypted snapshot, `storage
+restore` verifies it in a new store, and `storage reconcile` checks the
+original history and folder identities before allowing writes. These
+commands never use the peer network. The foreground host opens storage
+only on demand ([ADR 0041](../../docs/adrs/0041-protected-storage-setup.md)).
 
 The [working-folder review](./docs/internal/README.md#working-folders)
 uses the shared directory checks, compares a whole folder with a verified
