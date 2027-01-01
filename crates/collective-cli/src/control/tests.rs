@@ -67,9 +67,10 @@ async fn with_server(clients: impl AsyncFnOnce(&Path)) {
     let probe = async |request: Request<'_>| {
         let body = match request {
             Request::Command(PROBE, body) => body,
-            Request::Stage(PROBE, body, confirmation) => {
-                confirmation.run(std::future::ready(body)).await?
-            }
+            Request::Stage(PROBE, body, confirmation) => confirmation
+                .propose(std::future::ready(Ok(body)), |bytes| bytes)
+                .await?
+                .unwrap(),
             _ => return Ok(Response::Reply(Err(Rejection::Unsupported))),
         };
         calls.set(calls.get() + 1);
@@ -96,11 +97,86 @@ async fn prepared_work_requires_one_complete_commit_before_taking_effect() {
             let mut stream = endpoint::connect(dir).await.unwrap();
             write_body(&mut stream, STAGED, PROBE, &[]).await.unwrap();
             assert_eq!(stream.read_u8().await.unwrap(), READY);
+            let mut proposal = [0; 4];
+            stream.read_exact(&mut proposal).await.unwrap();
+            assert_eq!(proposal, [VERSION, 0, 0, 0]);
             stream.write_all(bytes).await.unwrap();
             stream.shutdown().await.unwrap();
             assert!(read_reply(&mut stream).await.is_err());
         }
         assert_eq!(request(dir, PROBE, &[]).await.unwrap(), Ok(vec![1]));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn capture_counts_against_review_and_ready_cannot_extend_transfer() {
+    use futures_util::FutureExt;
+    use tokio::time::advance;
+
+    let reserve = async || {
+        let (client, mut owner) = UnixStream::pair().unwrap();
+        let id = OfferId::new([1; 16], 1);
+        write_body(&mut owner, VERSION, 0, id.bytes())
+            .await
+            .unwrap();
+        let reservation = Attachment(client, Instant::now() + DEADLINE)
+            .reserve("town")
+            .await
+            .unwrap()
+            .unwrap();
+        (reservation, owner)
+    };
+    let (mut reviewing, _owner) = reserve().await;
+    advance(Duration::from_secs(299)).await;
+    let mut pending = std::pin::pin!(reviewing.review(std::future::pending::<()>()));
+    assert!(pending.as_mut().now_or_never().is_none());
+    advance(Duration::from_secs(1)).await;
+    assert_eq!(pending.await.unwrap_err().kind(), ErrorKind::TimedOut);
+
+    let (reservation, mut owner) = reserve().await;
+    let root = collective_object::Cid::from_draft_sha256(b"root");
+    let mut transfer = std::pin::pin!(reservation.transfer(&root, crate::import::Entries::new()));
+    assert!(transfer.as_mut().now_or_never().is_none());
+    advance(Duration::from_secs(29)).await;
+    owner.write_u8(READY).await.unwrap();
+    write_body(&mut owner, VERSION, 0, b"binding")
+        .await
+        .unwrap();
+    let mut prepared = transfer.await.unwrap();
+    prepared.proposal().await.unwrap().unwrap();
+    let mut pending = std::pin::pin!(prepared.commit());
+    assert!(pending.as_mut().now_or_never().is_none());
+    advance(Duration::from_secs(1)).await;
+    assert_eq!(pending.await.unwrap_err().kind(), ErrorKind::TimedOut);
+}
+
+#[tokio::test]
+async fn the_seventeenth_exchange_does_not_queue_or_displace_a_pending_client() {
+    with_server(async |dir| {
+        let mut held = Vec::new();
+        for _ in 0..16 {
+            let mut client = Attachment::connect(dir)
+                .await
+                .unwrap()
+                .prepare(PROBE, &[])
+                .await
+                .unwrap();
+            assert_eq!(client.proposal().await.unwrap(), Ok(Vec::new()));
+            held.push(client);
+        }
+        // A refused socket can already be closed by the time peer_cred runs.
+        let mut extra = UnixStream::connect(dir.join(NAME)).await.unwrap();
+        assert_eq!(
+            timeout(DEADLINE / 2, extra.read(&mut [0]))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+        for (i, client) in held.into_iter().enumerate() {
+            assert_eq!(client.commit().await.unwrap(), Ok(vec![i as u8 + 1]));
+        }
     })
     .await;
 }

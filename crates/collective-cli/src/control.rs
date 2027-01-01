@@ -4,7 +4,7 @@
 //! lines and EOF: 256 names with directory markers can exceed even u16::MAX.
 //! A staged operation instead holds the client's write half open during work.
 //! Only READY -> COMMIT + EOF can promote that work to owner state. Reader
-//! joins send a bounded proposed binding after READY, before COMMIT.
+//! joins and share changes send a bounded binding after READY, before COMMIT.
 //! Read-only file exchanges keep the same request cap but allow a bounded
 //! file before the final receipt (see `file`).
 
@@ -31,6 +31,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 pub(super) use endpoint::{Endpoint, Lease, Server, directory, occupied, probe};
 pub(super) use file::FileRead;
+pub(super) use offer::{OfferId, REVIEW};
 pub(super) use storage::StorageClient;
 
 const VERSION: u8 = 1;
@@ -70,6 +71,7 @@ pub(super) enum Rejection {
     InvalidObject = 23,
     Busy = 24,
     ReaderLimit = 25,
+    ShareLimit = 26,
 }
 
 pub(super) type Reply<T = Vec<u8>> = Result<T, Rejection>;
@@ -214,6 +216,7 @@ fn rejection(tag: u8) -> io::Result<Rejection> {
         23 => Rejection::InvalidObject,
         24 => Rejection::Busy,
         25 => Rejection::ReaderLimit,
+        26 => Rejection::ShareLimit,
         _ => return Err(ErrorKind::InvalidData.into()),
     })
 }
@@ -332,14 +335,7 @@ impl Confirmation<'_> {
     }
 
     /// Drop the provisional resources on disconnect, premature data, a
-    /// malformed commit or cancellation. Never mutate shared state in `work`.
-    pub(super) async fn run<T>(self, work: impl Future<Output = T>) -> io::Result<T> {
-        let result = connected(self.0, work).await?;
-        self.0.write_u8(READY).await?;
-        self.committed().await?;
-        Ok(result)
-    }
-
+    /// malformed commit or cancellation. Never publish staged state in `work`.
     pub(super) async fn propose<T>(
         self,
         work: impl Future<Output = Reply<T>>,
@@ -387,9 +383,13 @@ impl Server {
                     Ok(None) => {}
                     Err(_) => writeln!(io::stderr(), "Control error: exchange cancelled or lost.")?,
                 },
-                result = self.listener.accept(), if exchanges.len() < MAX_EXCHANGES => {
+                result = self.listener.accept() => {
                     match result {
-                        Ok((stream, _)) => exchanges.push(exchange(stream, &handle)),
+                        Ok((stream, _)) if exchanges.len() < MAX_EXCHANGES => {
+                            exchanges.push(exchange(stream, &handle));
+                        }
+                        // Never queue an extra client behind a long review.
+                        Ok((stream, _)) => drop(stream),
                         Err(error) if error.kind() == ErrorKind::ConnectionAborted => continue,
                         Err(error) => return Err(error),
                     }

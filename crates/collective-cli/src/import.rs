@@ -80,12 +80,14 @@ pub(crate) fn build<'a>(
         })
         .collect();
     let snapshot = build_snapshot(&entries, LIMITS, FormatPolicy::AllowDraft).map_err(invalid)?;
-    let stored: u64 = snapshot
+    if snapshot
         .objects()
         .iter()
-        .map(|object| object.raw_bytes().len() as u64)
-        .sum();
-    if stored > STORE_BYTES {
+        .try_fold(STORE_BYTES, |remaining, object| {
+            remaining.checked_sub(object.raw_bytes().len() as u64)
+        })
+        .is_none()
+    {
         return Err(io::Error::new(
             ErrorKind::FileTooLarge,
             "encoded snapshot exceeds the preview store",

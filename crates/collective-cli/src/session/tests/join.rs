@@ -303,7 +303,7 @@ async fn prompt_help_and_usage_are_local_and_recoverable() {
     let expected = vec![root.clone(), child(&objects, &root, "page-07.txt")];
     let recorded = publish(objects, move |peer| {
         let dir = PrivateDir::new();
-        let share = dir.spawn("fixture-share");
+        let (share, _) = dir.share();
         dir.wait_status("Serving: 1 snapshot");
         let mut reader = dir.spawn(&join(&root, "books", peer));
         let notice = reader.prompt();
@@ -364,7 +364,7 @@ async fn prompt_help_and_usage_are_local_and_recoverable() {
         drop(reader.0.as_mut().unwrap().stdin.take());
         assert_eq!(reader.finish(0).0, format!("books\n{ROOT_NAMES}1890\n"));
         dir.ok("stop");
-        share.finish(0);
+        share.after_link(0);
     })
     .await;
     assert_eq!(recorded, (1, expected));
@@ -382,7 +382,7 @@ async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_read
         let dir = PrivateDir::new();
         let host = dir.spawn("host");
         dir.wait_status("Foreground host");
-        let share = dir.start_listener();
+        let (_, mut connection) = dir.start_listener();
         let (out, notice) = dir
             .spawn(&format!("--verbose {}", join(&root, "town", peer)))
             .finish(0);
@@ -390,11 +390,6 @@ async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_read
         check_notice(&notice, &root, true, true);
         assert!(notice.contains("Checked the root CID") && notice.contains("never served"));
         let cold = dir.ok("status");
-        let mut connection = TcpStream::connect(share).unwrap();
-        connection.set_read_timeout(Some(WAIT)).unwrap();
-        let mut reply = [0];
-        connection.read_exact(&mut reply).unwrap();
-        assert_eq!(reply, [1]);
         let again = join(&root, "town", peer);
         dir.spawn(&format!("{again}&net=tor")).finish(2);
         dir.spawn_with_policy(&again, true).finish(2);
@@ -416,7 +411,7 @@ async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_read
         dir.spawn(&again).finish(0);
         assert_eq!(dir.ok("status"), cold);
         dir.ok("stop");
-        assert_eq!(connection.read(&mut reply).unwrap(), 0);
+        assert_eq!(connection.read(&mut [0]).unwrap(), 0);
         let (stdout, log) = host.finish(0);
         assert!(stdout.is_empty());
         assert!(log.contains("Reader joined: root verified"));
@@ -737,7 +732,7 @@ async fn eof_interrupt_and_stop_close_an_idle_prompt_without_another_line() {
     let expected = vec![root.clone(); 3];
     let recorded = publish(objects, move |peer| {
         let dir = PrivateDir::new();
-        let mut share = dir.spawn("fixture-share");
+        let (mut share, _) = dir.share();
         dir.wait_status("Serving: 1 snapshot");
         for end in ["eof", "interrupt", "stop"] {
             let command = join(&root, "town", peer);
@@ -767,7 +762,7 @@ async fn eof_interrupt_and_stop_close_an_idle_prompt_without_another_line() {
                 assert!(status.contains(NO_READERS) && status.contains("Serving: 1 snapshot"));
             }
         }
-        share.finish(0);
+        share.after_link(0);
     })
     .await;
     assert_eq!(recorded, (3, expected));

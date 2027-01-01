@@ -346,7 +346,7 @@ async fn host(root: &Path, account: Account) {
         .serve(async |request| sessions.handle(root, request).await)
         .await
         .unwrap();
-    sessions.shutdown().await;
+    sessions.shutdown().await.unwrap();
     server.close().unwrap();
     stop.acknowledge().await.unwrap();
 }

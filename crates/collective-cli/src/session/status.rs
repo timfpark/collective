@@ -39,14 +39,10 @@ impl<F> Sessions<F> {
             reply.extend_from_slice(reader.alias.as_bytes());
             reply.push(b'/');
         }
-        match self.share.try_read() {
-            Ok(slot) => {
-                if let Some(share) = &*slot {
-                    reply[2] = 1;
-                    reply.extend_from_slice(share.link.to_string().as_bytes());
-                }
-            }
-            Err(_) => reply[2] = 2,
+        let (state, link) = self.shares.status()?;
+        reply[2] = state;
+        if let Some(link) = link {
+            reply.extend_from_slice(link.to_string().as_bytes());
         }
         Ok(reply)
     }

@@ -45,7 +45,10 @@ pub struct SessionValidity {
 }
 
 impl SessionValidity {
-    pub(crate) fn new(clock: Arc<dyn Clock>, grant: Permission) -> Self {
+    /// Watch a local permission through delivery, including on an anonymous
+    /// connection. This does not establish a session or authenticate a peer.
+    #[must_use]
+    pub fn new(clock: Arc<dyn Clock>, grant: Permission) -> Self {
         Self {
             clock,
             until: grant.until,
