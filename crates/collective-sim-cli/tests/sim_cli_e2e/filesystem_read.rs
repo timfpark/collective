@@ -61,6 +61,97 @@ fn run_report(command: &str, args: &[&str]) -> String {
 }
 
 #[test]
+fn share_experiment_replays_without_pooling_profiles_or_scoring_unsupported_sizes() {
+    let run = || run_report("share-experiment", &["smoke"]);
+    let text = run();
+    assert_eq!(text, run());
+    let doc = TestJson::parse_and_assert_canonical_key_order(&text);
+    assert_eq!(doc.obj()["outcome"].as_str(), "inconclusive");
+    let cases = doc.obj()["cases"].arr();
+    let mut primary = 0;
+    for case in cases.iter().map(TestJson::obj) {
+        let n = case["count"].as_u64();
+        assert!(n <= 4);
+        assert_eq!(case["pairs"].as_u64(), 1);
+        let trial = case["runs"].arr()[0].obj();
+        let work = trial["workload"].obj();
+        let unique = work["unique_object_bytes"].as_u64();
+        let authorized = work["authorized_set_bytes"].as_u64();
+        match case["layout"].as_str() {
+            "disjoint" => assert_eq!(unique, authorized),
+            "identical" => assert_eq!(unique * n, authorized),
+            "overlapping" if n > 1 => assert!(unique < authorized && unique * n > authorized),
+            "overlapping" => assert_eq!(unique, authorized),
+            _ => panic!("unknown share workload"),
+        }
+        let owner = trial["arms"].obj()["one_owner"].obj();
+        assert!(owner["loopback"].is_null());
+        if n > 1 {
+            assert_eq!(case["one_share_control"].as_str(), "unsupported");
+            assert_eq!(
+                trial["arms"].obj()["isolated_owners"].obj()["owners"].as_u64(),
+                n
+            );
+        }
+        if !case["primary"].as_bool() {
+            continue;
+        }
+        primary += 1;
+        assert_eq!(n, 4);
+        let models = owner["model"].obj();
+        assert_eq!(models["direct"].obj()["tor_calls"].as_u64(), 0);
+        assert_eq!(models["tor"].obj()["direct_calls"].as_u64(), 0);
+        for route in ["direct_calls", "tor_calls"] {
+            assert!(models["dual"].obj()[route].as_u64() > 0);
+        }
+    }
+    assert_eq!(primary, 1);
+    for flag in [
+        "holdout",
+        "smoke --seeds=90001",
+        "full --loopback=collective",
+    ] {
+        let mut args = vec!["share-experiment"];
+        args.extend(flag.split_whitespace());
+        assert_eq!(run_cli(&args).status.code(), Some(2));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn share_experiment_vetoes_an_uninstrumented_owner_and_preserves_the_record() {
+    let temp = TempTestDir::new("share-veto");
+    let path = temp.path("veto.json");
+    // The simulation runner is inert when given the private owner prefix.
+    let run = || {
+        Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args([
+                "share-experiment",
+                "smoke",
+                "--loopback",
+                BIN_PATH,
+                "--hardware",
+                "test",
+                "--rustc",
+                "test",
+                "--output",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run().status.code(), Some(1));
+    let text = fs::read_to_string(&path).unwrap();
+    let doc = TestJson::parse_and_assert_canonical_key_order(&text);
+    assert_eq!(doc.obj()["outcome"].as_str(), "vetoed");
+    assert!(!doc.obj()["failure"].is_null());
+    assert!(doc.obj()["cases"].arr().is_empty());
+    assert_eq!(run().status.code(), Some(1));
+    assert_eq!(text, fs::read_to_string(path).unwrap());
+}
+
+#[test]
 fn membership_replays_both_owners_and_charges_faults_without_crediting_failed_reads() {
     let run = || run_report("membership-experiment", &["smoke"]);
     let text = run();

@@ -377,6 +377,21 @@ release.
   [catalog races](../../src/session/share/catalog/tests.rs) and
   [process tests](../../src/session/tests/serve.rs).
 
+### Measure independent shares
+
+Only the `share-trial` build accepts the [measurement driver's](../../../collective-sim-cli/docs/external/share-experiment.md)
+private `--share-trial <absolute-control-directory>` prefix. Every
+invocation, including `stop`, uses the normal account checks there,
+without fallback or storage commands. Never install this build.
+
+[Trial counters](../../src/session/trial.rs) sample at the owner's
+status boundary, before formatting the reply. Only the owner's stderr
+gets the sample. Keep counts off both protocols. Count the accept task's
+polls, dials, accepts and actual stream bytes separately. Hold delivery
+counts with the same response guard as the read permit. The [Mac probe](../../src/session/trial/macos.swift)
+reads resident memory and live malloc blocks, not catalog charges.
+The attached caller times its own reservation through link output.
+
 ## Joining and dispatch
 
 - The [reader](../../src/session/reader.rs) checks the link again in the

@@ -26,6 +26,7 @@ mod personal_web;
 pub(crate) mod publication;
 pub(crate) mod reads;
 pub(crate) mod shards;
+pub(crate) mod shares;
 mod sizes;
 mod trees;
 
