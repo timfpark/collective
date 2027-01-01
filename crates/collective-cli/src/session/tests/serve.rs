@@ -640,6 +640,7 @@ async fn mismatched_disconnected_or_withdrawn_offers_do_not_commit() {
             assert!(dir.ok("status").contains("Serving: pending"));
             drop(prepared);
         }
+        dir.wait_status(&idle);
         // An implicit parent gives the same root as the complete review. Do
         // not silently synthesize the missing directory from its child's path.
         let incomplete = import::Entries::from([("sub/page".into(), Some(vec![1]))]);
@@ -668,7 +669,6 @@ async fn mismatched_disconnected_or_withdrawn_offers_do_not_commit() {
                 .await
                 .is_err()
         );
-        dir.wait_status(&idle);
         dir.wait_status(&idle);
     }
     fs::create_dir(dir.0.join("town")).unwrap();
