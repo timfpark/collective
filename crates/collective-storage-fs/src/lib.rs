@@ -15,6 +15,7 @@ mod protection;
 mod record;
 #[cfg(any(target_os = "linux", test))]
 mod secret_service;
+pub mod signing;
 
 #[cfg(target_os = "macos")]
 pub use keychain::{MacKeychain, MacKeychainError};

@@ -86,7 +86,10 @@ impl Exchange {
 pub(super) struct Cipher(GuardedKey<16>);
 
 impl Cipher {
-    pub(super) fn encrypt(&self, key: &[u8; 32]) -> Access<(Vec<u8>, Vec<u8>)> {
+    pub(super) fn encrypt(&self, key: &[u8]) -> Access<(Vec<u8>, Vec<u8>)> {
+        if !matches!(key.len(), 32 | crate::signing::ITEM_BYTES) {
+            return Err(CannotVerifyStore);
+        }
         let mut iv = vec![0; 16];
         random(&mut iv)?;
         let mut encrypted = vec![0; 48];
@@ -100,8 +103,11 @@ impl Cipher {
         Ok((iv, encrypted))
     }
 
-    pub(super) fn decrypt(&self, iv: &[u8], encrypted: &[u8], key: &mut [u8; 32]) -> Access<()> {
-        if iv.len() != 16 || encrypted.len() != 48 {
+    pub(super) fn decrypt(&self, iv: &[u8], encrypted: &[u8], key: &mut [u8]) -> Access<()> {
+        if iv.len() != 16
+            || encrypted.len() != 48
+            || !matches!(key.len(), 32 | crate::signing::ITEM_BYTES)
+        {
             return Err(CannotVerifyStore);
         }
         let mut scratch = Guarded::<[u8; 48]>::allocate().map_err(|_| Unavailable)?;
@@ -138,12 +144,12 @@ mod tests {
             0x1e, 0x88, 0xd6, 0xc8, 0x72, 0x1a,
         ];
         let mut key = Zeroizing::new([0; 32]);
-        cipher.decrypt(&[7; 16], &ciphertext, &mut key).unwrap();
+        cipher.decrypt(&[7; 16], &ciphertext, &mut key[..]).unwrap();
         assert!(*key == [0xab; 32]);
         key.zeroize();
         ciphertext[31] ^= 1;
         assert_eq!(
-            cipher.decrypt(&[7; 16], &ciphertext, &mut key),
+            cipher.decrypt(&[7; 16], &ciphertext, &mut key[..]),
             Err(CannotVerifyStore)
         );
         assert!(*key == [0; 32]);

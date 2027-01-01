@@ -7,6 +7,13 @@ on this Mac only. It never uses the older file keychain. The
 require the signed app. Signing alone does not initialize a store.
 The public preview still runs in memory.
 
+The internal [publisher workflow](../../crates/collective-cli/docs/internal/README.md#publisher-identity)
+uses the same private group, not a new entitlement. The original
+`Collective` service contains only storage generations. Each daily
+signing item uses an independent random service identifier and the
+`Collective` account label. Neither the publisher nor the governor role
+is a lookup attribute. The offline governor's secret stays off this Mac.
+
 ## Prepare a signing identity
 
 Use macOS 12 or later, current Xcode command line tools (including Swift),

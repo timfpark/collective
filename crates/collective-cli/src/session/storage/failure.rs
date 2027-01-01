@@ -25,6 +25,16 @@ pub(crate) enum Failure {
     Mismatch,
     Corrupt,
     UnknownOutcome,
+    PublisherTerminal,
+    SavedSelection,
+    PublisherConflict,
+    Authority,
+    Policy,
+    Disputed,
+    Rollback,
+    ReviewChanged,
+    BindingDeclined,
+    Recovery,
     Space {
         needed: u64,
         available: u64,
@@ -118,6 +128,34 @@ impl Failure {
             }
             Self::UnknownOutcome => {
                 "Outcome unknown. Preserve the store and key. Reopen with collective storage status and verify the recorded outcome before retrying. Keep writes blocked if uncertain."
+            }
+            Self::SavedSelection => {
+                "Cannot verify the registered folder and saved selection. Check the original location, edition and directory."
+            }
+            Self::PublisherTerminal => {
+                "Review publisher authority at a terminal with the existing protected account."
+            }
+            Self::PublisherConflict => {
+                "This selection or collection is already bound differently. Check the original publisher binding."
+            }
+            Self::Authority => {
+                "Cannot verify the authorized publisher and recovery keys. Check the account and current policy with the stewards. Do not create a replacement collection."
+            }
+            Self::Policy => {
+                "Incomplete or invalid public collection policy evidence. Obtain the complete verified chain."
+            }
+            Self::Disputed => {
+                "Conflicting collection evidence. Updates are frozen. Resolve the dispute with the stewards."
+            }
+            Self::Rollback => {
+                "The supplied policy is older than the verified collection history. Obtain current evidence."
+            }
+            Self::ReviewChanged => {
+                "Publisher, saved selection or account state changed. Review again."
+            }
+            Self::BindingDeclined => "Publisher review declined. No release signed or shared.",
+            Self::Recovery => {
+                "Cannot verify publisher recovery. Preserve the original collection and check the proposed policy and endorsement."
             }
             Self::Space { budget: 0, .. } => {
                 "Insufficient disk space or quota for recovery. Free space outside the store."
