@@ -3,8 +3,8 @@
 - Keep the [schema identity and reference contract](../../src/lib.rs)
   independent of storage hosts. `Schema` re-exports the
   [shared prefix codec](../../../collective-object/src/entity.rs).
-  Keep filesystem field codecs, identifiers and decoder selection inside
-  [draft](../../src/draft.rs).
+  Keep the [draft](../../src/draft.rs) and offline candidate field codecs,
+  identifiers and decoder selection separate.
 - Add field codecs as separate modules. Use the shared object pipeline and
   exact decoder selection. Return any unread bytes for the common end check.
   Enumerate every required `ObjectRef`, including repeats, but not mentions.
@@ -79,6 +79,26 @@
   their [conformance vectors](../../../../spec/vectors/README.md) using the
   [shared test support](../../tests/support/mod.rs).
   Run `cargo test --locked -p collective-fs`.
+
+## Offline public filesystem candidate
+
+Keep [ADR 0046](../../../../docs/adrs/0046-adaptive-public-filesystem.md)'s
+[candidate](../../src/candidate/mod.rs) under `cfg(test)`. Share the
+portable name and path rules, not draft encodings. The
+[codec](../../src/candidate/wire.rs) checks public v1 framing, the exact
+schema, all local fields and visible links before checking the role.
+
+- [Directory proofs](../../src/candidate/reader/directory.rs) track
+  positions across pages. A gap needs both edges. Share declarations and
+  budgets across the operation, not across independent reads.
+- [Gear and grouping](../../src/candidate/file.rs) start from final
+  contents. [Range traversal](../../src/candidate/reader/parts.rs) checks
+  the right-edge rules on each occurrence, even for a repeated CID.
+- [Object and build vectors](../../src/candidate/tests/mod.rs),
+  [read traces](../../src/candidate/tests/reads.rs) and the
+  [history gate](../../src/candidate/tests/history.rs) use the test table
+  only. Compare entire reachable CID-to-byte maps after each edit, not
+  inventories, counts or digests.
 
 ## Membership trial
 

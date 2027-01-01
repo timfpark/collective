@@ -77,6 +77,23 @@ first. Publication is up to the caller. An error returns neither part.
 The [draft format](../../../../spec/formats/draft-entity-v0.md) requires
 explicit draft permission. It is not for durable data or real secrets.
 
+## Offline public filesystem candidate
+
+Run `cargo test --locked -p collective-fs --lib candidate` for the
+[candidate examples](../../../../spec/vectors/candidate-public-filesystem-v1/README.md).
+Only that test build includes the [candidate](../../src/candidate/mod.rs).
+Neither format policy enables it for callers. Do not save, cite or serve
+these objects. The preview still uses drafts.
+
+- [Import](../../src/candidate/build.rs) accepts relative paths and byte
+  buffers. An [edit](../../src/candidate/reader/edit.rs) returns a new
+  root and a batch to keep alongside the old in-memory objects.
+- The [reader](../../src/candidate/reader.rs) asks for bytes by bare CID.
+  `lookup` proves a name or its absence, not the availability of a named
+  child. Finish `list` through `Ok(None)` to check the whole directory.
+  Discard all windows on error. `read_range` checks only the path, file
+  root and intersecting parts. Only `verify_tree` checks every path.
+
 ## Temporary snapshot membership
 
 Enable `collective-fs`'s **`membership-trial`** feature in a measurement

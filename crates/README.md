@@ -10,7 +10,7 @@ a crate.
 | --- | --- | --- | --- |
 | [`collective-runtime`](./collective-runtime/README.md) | `kit` | `deterministic` | Provides clocks, seeded randomness, cancellation, and bounded concurrency independent of the executor. |
 | [`collective-object`](./collective-object/README.md) | `contract` | `no_std` | Encodes and verifies frozen public objects, history and signed collection records, plus separate drafts for simulation and preview. |
-| [`collective-fs`](./collective-fs/README.md) | `contract` | `deterministic` | Checks namespaced entities and required children, builds and reads draft snapshots, checks preview links, and provides experimental directory layouts and temporary snapshot membership. |
+| [`collective-fs`](./collective-fs/README.md) | `contract` | `deterministic` | Builds and verifies draft snapshots, checks preview links, and provides experimental directory layouts and temporary snapshot membership. Tests the adaptive public filesystem candidate offline. |
 | [`collective-storage`](./collective-storage/README.md) | `contract` | `deterministic` | Defines `LocalStore` and account-store protection, models recovery in memory, checks budgets and completeness, and plans eviction and garbage collection. |
 | [`collective-transport`](./collective-transport/README.md) | `contract` | `deterministic` | Defines peer networking interfaces, checks scoped contacts and session proofs, and routes bounded requests and chunked byte streams. |
 | [`collective-host`](./collective-host/README.md) | `implementation` | `deterministic` | Coordinates local reads and edits, commits, publication, verified public release reads and replication between peers. Experiments can find a first peer and remember scoped serving keys across restarts. |
