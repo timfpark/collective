@@ -250,4 +250,5 @@ and overhead check. [Local coverage](./docs/check-timing.md#measure-coverage-sep
 is a separate, optional run, not part of `./tools/check`.
 The [build benchmark](./docs/check-timing.md#benchmark-a-revision)
 measures clean releases and warm edits separately, nightly on changed
-`main` or on request.
+`main` or on request. [Preview the daily dashboard](./docs/check-timing.md#explore-the-daily-dashboard)
+to compare build, test and coverage measurements by UTC day.

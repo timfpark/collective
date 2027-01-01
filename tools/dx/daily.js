@@ -71,6 +71,11 @@ function durations({ recipe, environment, samples }, build) {
     (build ? s.metric === build.metric && s.scope === build.scope : checks.includes(s.metric) && s.scope === "workspace"));
 }
 
+function coveragePercent(hits, total) {
+  // Round to the nearest hundredth of a percent before converting to floating point.
+  return Number((20000n * BigInt(hits) + BigInt(total)) / (2n * BigInt(total))) / 100;
+}
+
 function point(day, entries) {
   const { run, sample } = entries[0];
   if (sample.unit === "ms") {
@@ -78,9 +83,7 @@ function point(day, entries) {
     return { day, count: values.length, median: median(values), runs: entries.map((entry) => entry.run) };
   }
   const { value: hits, total } = sample;
-  // Round to the nearest hundredth of a percent before converting to floating point.
-  const percent = Number((20000n * BigInt(hits) + BigInt(total)) / (2n * BigInt(total))) / 100;
-  return { day, run, hits, total, percent };
+  return { day, run, hits, total, percent: coveragePercent(hits, total) };
 }
 
 function segments(rows, revisions) {
@@ -203,4 +206,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { summarize };
+module.exports = { summarize, validDay, readGaps, coverageScopes, coveragePercent };
