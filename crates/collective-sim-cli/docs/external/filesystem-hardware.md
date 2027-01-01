@@ -19,7 +19,8 @@ is needed.
 
 Use the same clean Git commit, pinned Rust toolchain and cached dependencies
 on both machines. Use a quiet, powered, 64-bit Mac with local APFS and a
-64-bit Raspberry Pi with local ext4. Identify the actual medium (e.g. SSD
+Raspberry Pi with local ext4 (64-bit or 32-bit Linux userspace; record the
+actual userspace and kernel architecture). Identify the actual medium (e.g. SSD
 or microSD) and interface. Set `TMPDIR` to an existing approved disposable
 directory on that volume, outside the checkout. Never use personal files,
 an account store, RAM disk, network mount, disk image or container.
