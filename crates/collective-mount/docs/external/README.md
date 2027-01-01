@@ -168,8 +168,9 @@ runner pins its settings and accepts no overrides.
   and without `--no-read-ahead`. The kernel does not label speculation:
   all read misses count against the prefetch budget when enabled. Compare
   the additional requests and bytes, not just the charged upper bound.
-  Lower the per-second limits with `--requests=N` (1–1024),
-  `--wire-mib=N` (1–16) and `--prefetch-mib=N` (1–12).
+  Lower the per-second limits with `--requests=N` (1–8192; also caps source
+  fetches below the 1024/s default), `--wire-mib=N` (1–16) and
+  `--prefetch-mib=N` (1–12).
 - Record setup and teardown separately. Time lookup through caller
   delivery, first byte, windows, seeks, throughput, CPU, peak memory,
   cache evidence, background probes and failures. Report medians, p95,

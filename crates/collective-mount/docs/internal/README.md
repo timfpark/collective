@@ -15,10 +15,12 @@ The trial owner stands in for a foreground session, not a new service.
   can change cache contents or recency. The example checks the modeled
   request cost against the host encoder without a sibling dependency.
 - [Paired control](../../src/benchmark.rs): use the ordinary path reader
-  directly with the same `Attempt` and cache. Only trial views record
-  ordered CID traces and inject a missing, corrupted or once-dropped
-  object. Charge both attempts on a drop. A cache hit never triggers a
-  fault. Do not infer real traffic from the source ledger.
+  directly with the same `Attempt` and cache. Only trial views inject a
+  missing, corrupted or once-dropped object; ordered per-CID request
+  tracing is opt-in per trial view (enabled for single-visit timed arms,
+  disabled for multi-task operator mounts). Charge both attempts on a
+  drop. A cache hit never triggers a fault. Do not infer real traffic
+  from the source ledger.
 - [Control](../../src/control.rs): hold the view lock through the reply,
   not across verification, waits or kernel notifications. Serialize name
   changes through revocation, drain and invalidation. Cancel by request

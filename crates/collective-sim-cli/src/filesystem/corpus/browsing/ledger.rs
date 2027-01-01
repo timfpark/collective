@@ -99,7 +99,7 @@ impl<'a> Ledger<'a> {
             ("peak_window_wire", "wire_bytes_per_second"),
             ("peak_window_prefetch", "prefetch_bytes_per_second"),
             ("peak_window_requests", "requests_per_second"),
-            ("peak_window_attempts", "requests_per_second"),
+            ("peak_window_attempts", "source_requests_per_second"),
             ("handles", "handles"),
             ("nodes", "nodes"),
         ] {

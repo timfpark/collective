@@ -124,8 +124,9 @@ Reports are operator observations, not authenticated hardware attestations.
   checkpoint, phase and read-ahead. The primary is the p95 of **paired**
   extra first-byte time on the cold original post, at most 50 ms. Apply
   [all predeclared limits](../../../../docs/adrs/0042-read-only-snapshot-mounts.md#paired-browsing-experiment),
-  without averaging away a costly operation. In particular, check the
-  1.1 cold music wire ratio separately on playback and the prefix. A
-  64 KiB prefix needing a whole 1 MiB part can exceed it even when both
-  arms fetch the same objects. No combining with direct or simulated Tor
-  results, Holdout tuning, stage activation or rollout.
+  without averaging away a costly operation. Apply the 1.1 cold music
+  wire ratio to sequential `music_playback`, the single-part 17x bound
+  (one 1 MiB part plus framing) to the 64 KiB `music_prefix` range read,
+  and the two-part 33x bound to 64 KiB video seeks, all with zero extra
+  source requests over the matched reader. No combining with direct or
+  simulated Tor results, Holdout tuning, stage activation or rollout.

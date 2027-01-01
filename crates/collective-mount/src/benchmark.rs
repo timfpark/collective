@@ -26,7 +26,7 @@ pub enum Fault {
 
 pub(crate) struct Trace {
     pub fault: Option<Fault>,
-    pub requested: Vec<Cid>,
+    pub requested: Option<Vec<Cid>>,
     pub negotiated_read_ahead: Option<u32>,
 }
 
@@ -36,6 +36,7 @@ impl View {
         joins: Vec<(&str, Snapshot)>,
         limits: Limits,
         fault: Option<Fault>,
+        trace_requests: bool,
     ) -> Result<Self> {
         let mut view = Self::new(
             uid,
@@ -53,7 +54,7 @@ impl View {
         }
         state.trace = Some(Trace {
             fault,
-            requested: Vec::new(),
+            requested: trace_requests.then(Vec::new),
             negotiated_read_ahead: None,
         });
         drop(state);
@@ -86,7 +87,7 @@ pub struct MatchedReader {
 
 impl MatchedReader {
     pub fn new(snapshot: Snapshot, limits: Limits, fault: Option<Fault>) -> Result<Self> {
-        let view = View::trial(0, vec![("web", snapshot)], limits, fault)?;
+        let view = View::trial(0, vec![("web", snapshot)], limits, fault, true)?;
         let binding = view.lock().joins["web"].clone();
         Ok(Self { view, binding })
     }

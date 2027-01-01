@@ -337,6 +337,7 @@ pub(super) fn run(plan: &Plan) -> Result<Value> {
         Some(replacement),
         Limits::default(),
         None,
+        false,
         |s| tasks(s, plan),
     )?
     .ok_or_else(declined)?;

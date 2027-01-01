@@ -345,6 +345,7 @@ pub(super) fn arm(plan: &Plan, visit: &Visit, snapshot: Snapshot) -> Result<Valu
         None,
         visit.limits(),
         visit.injection()?,
+        true,
         |session| {
             let mut result = measure::measure(plan, visit, session)
                 .map_err(|e| io::Error::other(e.to_string()))?;

@@ -286,8 +286,8 @@ pub(super) fn summarize(
             }
             if cold && !ahead {
                 for s in &group.mount {
-                    if (matches!(kind, "music_playback" | "music_prefix")
-                        && s.traffic.wire * 10 > 11 * s.useful)
+                    if (kind == "music_playback" && s.traffic.wire * 10 > 11 * s.useful)
+                        || (kind == "music_prefix" && s.traffic.wire > 17 * s.useful)
                         || (matches!(kind, "video_boundary" | "video_scattered")
                             && s.traffic.wire > 33 * s.useful)
                     {

@@ -390,7 +390,7 @@ fn trial_faults_match_on_the_reader_and_adapter_without_polluting_the_source() {
         (Fault::DropOnce(tail.clone()), Ok(vec![7, b't'])),
     ] {
         let mut reader = MatchedReader::new(page(&data), limits, Some(fault.clone())).unwrap();
-        let view = View::trial(UID, vec![("web", page(&data))], limits, Some(fault)).unwrap();
+        let view = View::trial(UID, vec![("web", page(&data))], limits, Some(fault), true).unwrap();
         assert_eq!(reader.status().counters.evictions, 1);
         assert_eq!(view.status().cache_bytes, 0);
         let fd = file(&view, "web");
@@ -466,7 +466,7 @@ fn a_withheld_parent_is_never_a_miss_and_background_costs_are_in_the_totals() {
         reader.query("absent", Query::Lookup, || {}),
         Err(Error::Unavailable)
     );
-    let view = View::trial(UID, vec![("web", source)], limits, Some(fault)).unwrap();
+    let view = View::trial(UID, vec![("web", source)], limits, Some(fault), true).unwrap();
     let result = view.dispatch_from(
         UID,
         1,
@@ -1009,4 +1009,105 @@ fn failed_invalidation_closes_access_instead_of_reporting_success() {
     assert!(notified);
     assert_eq!(read(&view, survivor, 0, 1), Err(Error::Stale));
     assert_eq!(read(&view, fd, 0, 1), Err(Error::Stale));
+}
+
+#[test]
+fn operator_trial_view_serves_over_512_source_requests_without_wedging() {
+    let entries: Vec<_> = (0..256usize)
+        .map(|i| {
+            (
+                format!("photos/coast/photo-{i:03}.jpg"),
+                vec![i as u8; 5 * 1024],
+            )
+        })
+        .collect();
+    let files: Vec<_> = entries
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    let view = View::trial(
+        UID,
+        vec![("web", page(b"Hello\n")), ("photos", snapshot(&files))],
+        Limits::default(),
+        None,
+        false,
+    )
+    .unwrap();
+    let photos = lookup(&view, ROOT, "photos").unwrap();
+    let dir = lookup(&view, photos, "photos").unwrap();
+    let coast = lookup(&view, dir, "coast").unwrap();
+    for (i, (_, expected)) in entries.iter().enumerate() {
+        let name = format!("photo-{i:03}.jpg");
+        let node = lookup(&view, coast, &name).unwrap();
+        let handle = open(&view, node, File).unwrap();
+        assert_eq!(read(&view, (node, handle), 0, 5 * 1024).unwrap(), *expected);
+        view.release(node, handle).unwrap();
+    }
+    view.change(Change::Switch("web", page(b"Updated\n")), |_| Ok(()))
+        .unwrap();
+    assert_eq!(read(&view, file(&view, "web"), 0, 8).unwrap(), b"Updated\n");
+    let status = view.status();
+    assert!(status.counters.source_requests > 512);
+    assert_eq!(status.counters.busy, 0);
+    assert!(status.requested.is_empty());
+    assert!(!status.resident.is_empty());
+}
+
+#[test]
+fn four_kib_reads_without_read_ahead_finish_eight_mib_track_while_source_rate_limit_holds() {
+    let mut track = Vec::with_capacity(8 * PART + 17);
+    for part in 0..8u8 {
+        track.extend(std::iter::repeat_n(part.wrapping_add(1), PART));
+    }
+    track.extend_from_slice(&[b'!'; 17]);
+
+    let limits = Limits {
+        cold: true,
+        read_ahead: false,
+        ..Limits::default()
+    };
+    let view = View::trial(
+        UID,
+        vec![("web", snapshot(&[("music/track.flac", &track)]))],
+        limits,
+        None,
+        true,
+    )
+    .unwrap();
+    let root = lookup(&view, ROOT, "web").unwrap();
+    let music = lookup(&view, root, "music").unwrap();
+    let node = lookup(&view, music, "track.flac").unwrap();
+    let fd = (node, open(&view, node, File).unwrap());
+    let mut assembled = Vec::with_capacity(track.len());
+    for offset in (0..track.len() as u64).step_by(4096) {
+        assembled.extend(read(&view, fd, offset, 4096).unwrap());
+    }
+    assert_eq!(assembled, track);
+    let status = view.status();
+    assert_eq!(status.counters.reads, 2049);
+    assert_eq!(status.counters.source_requests, 12);
+    assert_eq!(status.counters.busy, 0);
+    assert_eq!(status.counters.prefetch_charged, 0);
+
+    let tight = Limits {
+        cold: true,
+        read_ahead: false,
+        source_requests_per_second: 4,
+        ..Limits::default()
+    };
+    let limited = View::trial(
+        UID,
+        vec![("web", snapshot(&[("music/track.flac", &track)]))],
+        tight,
+        None,
+        true,
+    )
+    .unwrap();
+    let root = lookup(&limited, ROOT, "web").unwrap();
+    let music = lookup(&limited, root, "music").unwrap();
+    let node = lookup(&limited, music, "track.flac").unwrap();
+    let fd = (node, open(&limited, node, File).unwrap());
+    assert_eq!(read(&limited, fd, 0, 4096).unwrap(), &track[..4096]);
+    assert_eq!(read(&limited, fd, 4096, 4096).unwrap(), &track[4096..8192]);
+    assert_eq!(read(&limited, fd, PART as u64, 4096), Err(Error::Busy));
 }

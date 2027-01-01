@@ -68,6 +68,7 @@ pub struct Limits {
     pub read_ahead: bool,
     pub concurrency: usize,
     pub requests_per_second: u32,
+    pub source_requests_per_second: u32,
     pub wire_bytes_per_second: usize,
     pub prefetch_bytes_per_second: usize,
 }
@@ -79,7 +80,8 @@ impl Default for Limits {
             cold: false,
             read_ahead: true,
             concurrency: 2,
-            requests_per_second: 1024,
+            requests_per_second: 8192,
+            source_requests_per_second: 1024,
             wire_bytes_per_second: 16 << 20,
             prefetch_bytes_per_second: 12 << 20,
         }
@@ -91,6 +93,7 @@ impl Limits {
         let max = Self::default();
         if !(1..=max.concurrency).contains(&self.concurrency)
             || !(1..=max.requests_per_second).contains(&self.requests_per_second)
+            || !(1..=max.source_requests_per_second).contains(&self.source_requests_per_second)
             || !(1..=max.wire_bytes_per_second).contains(&self.wire_bytes_per_second)
             || !(1..=max.prefetch_bytes_per_second).contains(&self.prefetch_bytes_per_second)
         {
@@ -180,9 +183,9 @@ impl Window {
         Ok(())
     }
 
-    fn charge(&mut self, limits: Limits, wire: usize, prefetch: usize, trial: bool) -> Result<()> {
+    fn charge(&mut self, limits: Limits, wire: usize, prefetch: usize) -> Result<()> {
         self.refresh(Instant::now());
-        if (trial && self.attempts >= limits.requests_per_second)
+        if self.attempts >= limits.source_requests_per_second
             || wire > limits.wire_bytes_per_second - self.wire
             || prefetch > limits.prefetch_bytes_per_second - self.prefetch
         {
@@ -281,14 +284,14 @@ impl State {
         if self
             .trace
             .as_ref()
-            .is_some_and(|t| t.requested.len() == 512)
+            .and_then(|t| t.requested.as_ref())
+            .is_some_and(|r| r.len() == 512)
         {
             return Err(Error::Busy);
         }
-        self.window
-            .charge(limits, sent + received, prefetch, self.trace.is_some())?;
-        if let Some(trace) = &mut self.trace {
-            trace.requested.push(cid.clone());
+        self.window.charge(limits, sent + received, prefetch)?;
+        if let Some(requested) = self.trace.as_mut().and_then(|t| t.requested.as_mut()) {
+            requested.push(cid.clone());
         }
         let c = &mut self.counters;
         c.peak_window_attempts = c.peak_window_attempts.max(self.window.attempts);

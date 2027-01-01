@@ -64,7 +64,7 @@ impl View {
             requested: state
                 .trace
                 .as_ref()
-                .map(|t| t.requested.clone())
+                .and_then(|t| t.requested.clone())
                 .unwrap_or_default(),
             resident: state
                 .trace

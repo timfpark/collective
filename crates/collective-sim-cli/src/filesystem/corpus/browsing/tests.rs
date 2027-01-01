@@ -251,3 +251,66 @@ fn primary_is_the_percentile_of_paired_differences_not_the_difference_of_percent
     }
     assert_eq!(run(&groups), (EXTRA_NS + 1, "rejected"));
 }
+
+#[test]
+fn cold_music_prefix_uses_single_part_bound_while_music_playback_keeps_one_point_one_limit() {
+    let trial = field(&TINY.document, "trial").unwrap();
+    let visits = list(trial, "visits").unwrap();
+    let find_cold = |operation: &str| {
+        visits
+            .iter()
+            .position(|v| {
+                TINY.targets[number(v, "target_index").unwrap() as usize].kind() == operation
+                    && !v.as_object().unwrap()["read_ahead"].as_bool().unwrap()
+                    && list(v, "steps").unwrap()[0].as_object().unwrap()["phase"]
+                        == Json::string("one_shot")
+            })
+            .unwrap()
+    };
+    let make_sample = |useful: u64, wire: u64| {
+        let mut s = sample(0, 1_000_000);
+        s.useful = useful;
+        s.traffic = Traffic {
+            attempts: 4,
+            wire,
+            ..Traffic::default()
+        };
+        s
+    };
+    let verdict = |slot: usize, useful: u64, wire: u64| {
+        let mut group = Group::default();
+        group.reader.push(make_sample(useful, wire));
+        group.mount.push(make_sample(useful, wire));
+        let groups = Groups::from([((slot, 0), group)]);
+        let mut decision = Decision::default();
+        metrics::summarize(&TINY, &groups, &mut decision).unwrap();
+        decision.verdict()
+    };
+
+    let prefix_slot = find_cold("music_prefix");
+    let prefix_useful = 64 << 10;
+    let one_part_wire = (MIB as u64) + 1024;
+    assert_eq!(
+        verdict(prefix_slot, prefix_useful, one_part_wire),
+        "eligible"
+    );
+    assert_eq!(
+        verdict(prefix_slot, prefix_useful, 17 * prefix_useful + 1),
+        "rejected"
+    );
+
+    let playback_slot = find_cold("music_playback");
+    let playback_useful = (MIB as u64) + 17;
+    assert_eq!(
+        verdict(playback_slot, playback_useful, playback_useful + 2048),
+        "eligible"
+    );
+    assert_eq!(
+        verdict(
+            playback_slot,
+            playback_useful,
+            playback_useful * 11 / 10 + 1
+        ),
+        "rejected"
+    );
+}

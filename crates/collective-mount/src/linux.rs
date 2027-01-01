@@ -486,6 +486,7 @@ pub fn run_trial<T>(
     replacement: Option<Snapshot>,
     limits: Limits,
     fault: Option<Fault>,
+    trace_requests: bool,
     work: impl FnOnce(&mut TrialSession<'_>) -> io::Result<T>,
 ) -> io::Result<Option<Mounted<T>>> {
     let uid = owner()?;
@@ -493,7 +494,8 @@ pub fn run_trial<T>(
     if let Some(photos) = photos {
         joins.push(("photos", photos));
     }
-    let view = Arc::new(View::trial(uid, joins, limits, fault).map_err(io::Error::other)?);
+    let view =
+        Arc::new(View::trial(uid, joins, limits, fault, trace_requests).map_err(io::Error::other)?);
     approved(&view, replacement, work)
 }
 

@@ -83,7 +83,10 @@ mod trial {
                     limits.concurrency = amount(limits.concurrency as u32)? as usize
                 }
                 ("--requests", _) => {
-                    limits.requests_per_second = amount(limits.requests_per_second)?
+                    limits.requests_per_second = amount(limits.requests_per_second)?;
+                    limits.source_requests_per_second = limits
+                        .source_requests_per_second
+                        .min(limits.requests_per_second);
                 }
                 ("--wire-mib", _) => {
                     limits.wire_bytes_per_second =
@@ -192,6 +195,7 @@ mod trial {
             assert!(limits.offline && !limits.read_ahead);
             assert_eq!(limits.concurrency, 1);
             assert_eq!(limits.requests_per_second, 3);
+            assert_eq!(limits.source_requests_per_second, 3);
         }
 
         #[test]

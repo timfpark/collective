@@ -21,8 +21,8 @@ use sha2::{Digest, Sha256};
 use super::{Result, digest};
 
 const MAX_PLAN: u64 = 2 << 20;
-const TINY: &str = "066e53f57d49810a2b11a9d719e3d37ccbd509021e6f408273bd0c9c5ecd3007";
-const FULL: &str = "c500541c78f4182e8c1c568d64d57fece20d2bf9a4071fd1d404b29135eec0c8";
+const TINY: &str = "6c1f3c3dc739b5862a74e9a4f35dceda5700fa63b1b36ecad70749bbb790e9d3";
+const FULL: &str = "60dca3d8837b2d35ab2d6d781b1fae319aa19469da8aa96d8e3e63a77d944d0e";
 
 #[derive(Deserialize)]
 pub struct Plan {
@@ -124,6 +124,7 @@ pub fn budgets() -> Value {
     json!({
         "cache_bytes": CACHE_BYTES, "max_read": MAX_READ, "max_read_ahead": MAX_READAHEAD,
         "requests_per_second": limits.requests_per_second,
+        "source_requests_per_second": limits.source_requests_per_second,
         "wire_bytes_per_second": limits.wire_bytes_per_second,
         "prefetch_bytes_per_second": limits.prefetch_bytes_per_second,
         "concurrency": limits.concurrency, "deadline_seconds": DEADLINE.as_secs(),
