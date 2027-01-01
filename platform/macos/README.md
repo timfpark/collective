@@ -7,6 +7,12 @@ on this Mac only. It never uses the older file keychain. The
 require the signed app. Signing alone does not initialize a store.
 The public preview still runs in memory.
 
+For the [controlled Apple Silicon prototype](../../docs/prototype-packages.md),
+use the pinned build and verification commands there, not a bare binary.
+They wrap the signing steps below, preserve `Collective.app` in a ZIP
+and check the profile and signed permissions again after extraction.
+Neither code signing nor a version check proves access to a stored key.
+
 ## Prepare a signing identity
 
 Use macOS 12 or later, current Xcode command line tools (including Swift),
