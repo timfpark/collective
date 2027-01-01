@@ -14,6 +14,8 @@ The separate [storage commands](./storage.md) can prepare, check, back
 up and restore a protected account store, rotate its key or retire it.
 They never save a preview snapshot.
 `share` doesn't apply working-folder exclusions or Git ignore rules.
+There is no mount command. The [separate Linux trial](../../../collective-mount/docs/external/README.md)
+cannot open a link or your own files and awaits human verification.
 
 The single-file install below is for the **preview**. For a controlled
 package use the [reader handout](../../../../docs/prototype-packages.md#reader-handout)

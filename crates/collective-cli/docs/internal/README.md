@@ -18,6 +18,12 @@ or saves an edition.
 | [Review a working folder (internal only)](#reviewing-the-whole-folder) | [`Base::read`](../../src/working_folder/review/base.rs), then [`ReviewFolder::review` and `Review::revalidate`](../../src/working_folder/review.rs) | [Offline base, exclusions and changed files](../../src/working_folder/tests/review.rs) |
 | [Check the walkthrough](#walkthrough-evidence) | [Action counter](../../tests/walkthrough/task/mod.rs) and [recorder](../../tests/walkthrough/evidence.rs) | [Synthetic traces](../../tests/walkthrough/task/tests.rs), [installed binary](../../tests/walkthrough.rs) |
 
+The [mount trial example](../../examples/mount-trial.rs) is outside this
+dispatch table. The non-default `mount-trial` feature wires
+[the isolated adapter](../../../collective-mount/docs/internal/README.md)
+to fixed in-memory fixtures, not to `Readers`, account control, storage or
+the peer listener. Never run a native mount as part of automation.
+
 ## Command dispatch
 
 Follow [`parse_command`](../../src/main.rs) into
