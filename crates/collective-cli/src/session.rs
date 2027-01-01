@@ -30,7 +30,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 
 use crate::control::{Confirmation, Rejection, Reply, Request, Response};
 use crate::link::PublicLink;
-pub(super) use reader::Action;
+pub(super) use reader::{Action, Join};
 use readers::Readers;
 use registry::Selection;
 #[cfg(test)]
@@ -68,7 +68,7 @@ impl Owner {
 
 pub(super) enum Operation<'a> {
     Start(Owner, &'a [u8]),
-    Join(PublicLink),
+    Join(Join),
     OneShot(PublicLink, String),
     Aliases,
     Reader(Action),
@@ -166,7 +166,7 @@ impl Error {
             ),
             Self::ReaderPrompt => (
                 1,
-                "Ownership conflict. Use 'join <link>' at the owning reader> prompt.",
+                "Ownership conflict. Use 'join <link>' or 'join --as <alias> <link>' at the owning reader> prompt.",
             ),
             Self::ShareConflict => (
                 1,
@@ -182,6 +182,10 @@ impl Error {
             Self::Rejected(Rejection::NotJoined) if prompt => (
                 1,
                 "Not joined. Use 'status' to check names or 'join <link>' to add a reader.",
+            ),
+            Self::Rejected(Rejection::AliasTaken) if prompt => (
+                1,
+                "Reader name already in use. Check 'status' and choose another name.",
             ),
             _ => self.diagnostic(),
         };
@@ -296,11 +300,11 @@ fn run_in(
                     // Past this point we must await the outcome or report
                     // uncertainty, not mistake a late interrupt for cancellation.
                     let receipt = client.commit().await??;
-                    if let Operation::Join(link) = &operation {
+                    if let Operation::Join(join) = &operation {
                         if receipt.get(1..) != Some(proposal.as_slice()) {
                             return Err(Error::Unknown);
                         }
-                        reader::report(link, &receipt, None, verbose)?;
+                        reader::report(join, &receipt, None, verbose)?;
                     }
                     return Ok(());
                 }
@@ -473,7 +477,9 @@ impl Handlers for Preview {
                 };
                 Response::File(open::read(source, &reader.root, path).await)
             }
-            Action::Leave(_) => Response::Reply(Err(Rejection::Unavailable)),
+            Action::Leave(_) | Action::Rename { .. } => {
+                Response::Reply(Err(Rejection::Unavailable))
+            }
         }
     }
 }
@@ -531,13 +537,13 @@ impl<F: Handlers> Sessions<F> {
             self.serve(path).await?;
         } else if self.owner == Owner::Standalone(Role::Reader) {
             let receipt = self.join(input, None).await??;
-            if let Operation::Join(link) = operation {
+            if let Operation::Join(join) = operation {
                 let status = Status::for_reader(root, self).await?;
                 let prompt = reader::Prompt {
                     share: status.share,
                     at_root: true,
                 };
-                reader::report(link, &receipt, Some(prompt), self.verbose)?;
+                reader::report(join, &receipt, Some(prompt), self.verbose)?;
                 return prompt::run(root, self).await;
             }
         }

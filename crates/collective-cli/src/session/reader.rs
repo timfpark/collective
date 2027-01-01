@@ -19,9 +19,45 @@ use super::{Error, Rejection, cache::Cache, readers::SLOTS, status};
 use crate::control::{DEADLINE, Listing, Reply};
 use crate::link::{LinkError, PublicLink, safe_alias};
 
-#[derive(Clone)]
+/// The requested local name is separate from the publisher's link. Only the
+/// private control exchange carries it, never a peer request.
+pub(crate) struct Join {
+    pub(crate) link: PublicLink,
+    pub(crate) requested: Option<String>,
+}
+
+impl Join {
+    pub(super) fn encode(&self) -> Vec<u8> {
+        match &self.requested {
+            Some(name) => format!("--as {name} {}", self.link),
+            None => self.link.to_string(),
+        }
+        .into_bytes()
+    }
+
+    pub(super) fn decode(input: &[u8]) -> Reply<Self> {
+        let text = str::from_utf8(input).map_err(|_| Rejection::InvalidLink)?;
+        match text.strip_prefix("--as ") {
+            Some(fields) => {
+                let (alias, link) = fields.split_once(' ').ok_or(Rejection::InvalidLink)?;
+                Self::parse(link, Some(alias))
+            }
+            None => Self::parse(text, None),
+        }
+    }
+
+    pub(super) fn parse(input: &str, requested: Option<&str>) -> Reply<Self> {
+        if requested.is_some_and(|name| !safe_alias(name)) {
+            return Err(Rejection::InvalidAlias);
+        }
+        Ok(Self {
+            link: parse_link(input)?,
+            requested: requested.map(str::to_owned),
+        })
+    }
+}
+
 pub(super) struct Joined {
-    pub(super) alias: String,
     pub(super) root: Cid,
     pub(super) first_file: Option<String>,
 }
@@ -97,15 +133,12 @@ fn directory_error(error: EntityError) -> Rejection {
     }
 }
 
-pub(super) fn parse_link(input: &[u8]) -> Result<PublicLink, Rejection> {
+pub(super) fn parse_link(input: &str) -> Reply<PublicLink> {
     // The owner cannot rely on validation in a different process.
-    str::from_utf8(input)
-        .map_err(|_| Rejection::InvalidLink)?
-        .parse::<PublicLink>()
-        .map_err(|error| match error {
-            LinkError::Invalid => Rejection::InvalidLink,
-            LinkError::UnsupportedCid => Rejection::UnsupportedCid,
-        })
+    input.parse::<PublicLink>().map_err(|error| match error {
+        LinkError::Invalid => Rejection::InvalidLink,
+        LinkError::UnsupportedCid => Rejection::UnsupportedCid,
+    })
 }
 
 /// A provisional fetch may read the shared store, but cannot populate it,
@@ -149,10 +182,10 @@ impl Joined {
 
     /// A private control reply, not a log message or a public link. Send no
     /// endpoint, file contents, other names or arbitrary terminal text.
-    pub(super) fn receipt(&self, existing: bool) -> Vec<u8> {
+    pub(super) fn receipt(&self, alias: &str, existing: bool) -> Vec<u8> {
         let mut reply = vec![u8::from(existing)];
         reply.extend_from_slice(self.root.as_canonical_bytes());
-        reply.extend_from_slice(self.alias.as_bytes());
+        reply.extend_from_slice(alias.as_bytes());
         reply.push(b'/');
         if !existing && let Some(name) = &self.first_file {
             reply.extend_from_slice(name.as_bytes());
@@ -190,21 +223,25 @@ impl Listing {
 /// Check the proposed binding before an attached client sends COMMIT.
 /// Only a repeat of the same root can carry an unrelated local name.
 pub(super) fn check<'a>(
-    link: &PublicLink,
+    join: &Join,
     receipt: &'a [u8],
 ) -> Result<(&'a str, Option<&'a str>, bool), Error> {
     let [existing @ 0..=1, body @ ..] = receipt else {
         return Err(Error::Unknown);
     };
     let (alias, name) = body
-        .strip_prefix(link.root().as_canonical_bytes())
+        .strip_prefix(join.link.root().as_canonical_bytes())
         .and_then(|bytes| str::from_utf8(bytes).ok())
         .and_then(|path| path.split_once('/'))
         .ok_or(Error::Unknown)?;
     let first_file = (!name.is_empty()).then_some(name);
     let existing = *existing == 1;
+    let allowed = match &join.requested {
+        Some(requested) => alias == requested,
+        None => join.link.allows_alias(alias, SLOTS),
+    };
     if !safe_alias(alias)
-        || (!existing && !link.allows_alias(alias, SLOTS))
+        || (!existing && !allowed)
         || (existing && first_file.is_some())
         || first_file.is_some_and(|name| validate_name(name).is_err())
     {
@@ -219,7 +256,7 @@ pub(super) struct Prompt {
 }
 
 pub(super) fn report(
-    link: &PublicLink,
+    join: &Join,
     receipt: &[u8],
     prompt: Option<Prompt>,
     verbose: bool,
@@ -227,7 +264,7 @@ pub(super) fn report(
     let [share @ 0..=2, body @ ..] = receipt else {
         return Err(Error::Unknown);
     };
-    let (alias, first_file, existing) = check(link, body)?;
+    let (alias, first_file, existing) = check(join, body)?;
     let (prefix, sharing) = match &prompt {
         Some(state) if state.share <= 2 => ("", state.share),
         Some(_) => return Err(Error::Unknown),
@@ -235,9 +272,21 @@ pub(super) fn report(
     };
     let mut err = io::stderr().lock();
     let joined = if existing { "Already joined" } else { "Joined" };
-    writeln!(err, "{joined} {alias} at {} (root verified).", link.root())?;
+    writeln!(
+        err,
+        "{joined} {alias} at {} (root verified).",
+        join.link.root()
+    )?;
     if existing {
         writeln!(err, "Peer hint unchanged. Leave and rejoin to change it.")?;
+        if let Some(name) = &join.requested
+            && name != alias
+        {
+            writeln!(
+                err,
+                "To change the local name: {prefix}rename {alias} {name}"
+            )?;
+        }
     } else if prompt.as_ref().is_some_and(|p| !p.at_root) {
         writeln!(err, "To browse it, use 'cd /' then 'ls {alias}'.")?;
     } else if let Some(name) = first_file {
@@ -298,12 +347,21 @@ pub(super) fn leave_details() -> io::Result<()> {
     )
 }
 
+pub(super) fn renamed(old: &str, new: &str) -> String {
+    if old == new {
+        format!("Reader already named {old}.")
+    } else {
+        format!("Renamed {old} to {new} locally.")
+    }
+}
+
 /// The prompt qualifies paths before using the same grammar as shell and IPC.
 /// A link is never a valid alias or a way to change the reader's source.
 pub(crate) enum Action {
     Open(String),
     List(String),
     Leave(String),
+    Rename { old: String, new: String },
 }
 
 pub(super) fn alias(target: &str) -> &str {
@@ -329,13 +387,21 @@ impl Action {
         }
     }
 
+    pub(crate) fn rename(old: &str, new: &str) -> Option<Self> {
+        (safe_alias(old) && safe_alias(new)).then(|| Self::Rename {
+            old: old.into(),
+            new: new.into(),
+        })
+    }
+
     pub(crate) fn needs_network(&self) -> bool {
-        !matches!(self, Self::Leave(_))
+        matches!(self, Self::List(_) | Self::Open(_))
     }
 
     pub(super) fn target(&self) -> &str {
         match self {
             Self::Open(target) | Self::List(target) | Self::Leave(target) => target,
+            Self::Rename { old, .. } => old,
         }
     }
 
@@ -348,12 +414,17 @@ impl Action {
             Self::Open(target) => format!("open {target}"),
             Self::List(target) => format!("ls {target}"),
             Self::Leave(target) => format!("leave {target}"),
+            Self::Rename { old, new } => format!("rename {old} {new}"),
         }
         .into_bytes()
     }
 
     pub(super) fn decode(input: &[u8]) -> Option<Self> {
         let (verb, target) = str::from_utf8(input).ok()?.split_once(' ')?;
+        if verb == "rename" {
+            let (old, new) = target.split_once(' ')?;
+            return Self::rename(old, new);
+        }
         Self::parse(verb, target)
     }
 }
@@ -408,6 +479,11 @@ pub(super) fn diagnostic(reason: Rejection) -> (u8, &'static str) {
         Rejection::Conflict => (1, "Ownership conflict. Check 'collective status'."),
         Rejection::Busy => (1, "Busy. Try again after another operation finishes."),
         Rejection::ReaderLimit => (1, "Reader limit reached. Leave a collection first."),
+        Rejection::AliasTaken => (
+            1,
+            "Reader name already in use. Check 'collective ls' and choose another name.",
+        ),
+        Rejection::InvalidAlias => (2, crate::INVALID_ALIAS),
         Rejection::ShareLimit => (
             1,
             "Share limit reached. Check the snapshot size and 'collective status'.",

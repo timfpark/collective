@@ -722,6 +722,7 @@ fn stale_unsafe_and_missing_leased_endpoints_never_imply_absence() {
             "status",
             "status --verbose",
             "leave fixture",
+            "rename fixture other",
             "stop",
             "reader",
             "share town",

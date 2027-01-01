@@ -91,6 +91,96 @@ async fn local_listings_and_status_use_active_aliases_in_byte_order_without_read
 }
 
 #[tokio::test]
+async fn host_names_change_only_the_local_reader_and_conflicts_precede_duplicate_roots() {
+    let (sam, mut objects) = snapshot();
+    let archive = child(&objects, &sam, "archive");
+    let nested = child(&objects, &archive, "other.txt");
+    let (lee, page) = edition(&mut objects, "other.txt", b"Lee");
+    let expected = vec![sam.clone(), lee.clone(), archive, nested, page];
+    let recorded = publish(objects, move |peer| {
+        let dir = PrivateDir::new();
+        let host = dir.spawn("host");
+        dir.wait_status("Foreground host");
+        let (client, share) = dir.share();
+        client.after_link(0);
+        let link = PublicLink::new(sam.clone(), "not-for-display", peer).unwrap();
+        let (_, notice) = dir.spawn(&format!("join --as blog {link}")).finish(0);
+        assert!(notice.contains(&format!("Joined blog at {sam}")));
+        assert!(notice.contains("Try: collective open blog/page-07.txt"));
+        dir.spawn(&join(&lee, "blog", peer)).finish(0);
+        assert_eq!(dir.ok("ls"), "blog\nblog-2\n");
+        let before = dir.spawn("status --verbose").finish(0);
+
+        let trap = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let other = trap.local_addr().unwrap();
+        let repeat = PublicLink::new(sam.clone(), "different", other).unwrap();
+        let fresh = PublicLink::new(Cid::from_draft_sha256(b"new"), "blog", other).unwrap();
+        for command in [
+            format!("join --as BLOG-2 {repeat}"),
+            format!("join --as blog {fresh}"),
+            "rename blog-2 Blog".into(),
+        ] {
+            let (out, error) = dir.spawn(&command).finish(1);
+            assert!(
+                out.is_empty()
+                    && error.contains("collective ls")
+                    && error.contains("choose another")
+            );
+        }
+        for name in ["sam-blog", "Blog"] {
+            let (_, notice) = dir.spawn(&format!("join --as {name} {repeat}")).finish(0);
+            assert!(notice.contains(&format!("Already joined blog at {sam}")));
+            assert!(notice.contains(&format!("collective rename blog {name}")));
+        }
+        dir.ok("rename blog blog");
+        assert_eq!(dir.spawn("status --verbose").finish(0), before);
+
+        let stale = Handle::current().block_on(async {
+            let client = Attachment::connect(&dir.0.join("a/host")).await.unwrap();
+            let mut staged = client
+                .prepare(Role::Reader as u8, repeat.to_string().as_bytes())
+                .await
+                .unwrap();
+            staged.proposal().await.unwrap().unwrap();
+            staged
+        });
+        dir.ok("rename blog Blog");
+        assert_eq!(
+            Handle::current().block_on(stale.commit()).unwrap(),
+            Err(Rejection::Busy)
+        );
+        assert!(dir.spawn("ls blog").finish(1).1.contains("Not joined"));
+        dir.ok("rename Blog fixture");
+        dir.ok("rename fixture sam-blog");
+        dir.ok("rename blog-2 archive");
+        assert_eq!(dir.ok("ls"), "archive\nsam-blog\n");
+        assert!(
+            dir.spawn("rename blog other")
+                .finish(1)
+                .1
+                .contains("Not joined")
+        );
+        let status = dir.ok("status");
+        assert!(status.contains(&format!("Snapshot: fixture at {}", share.root())));
+        assert!(dir.0.join("fixture").is_dir());
+        assert!(status.contains(&format!("Joined sam-blog at {sam}")));
+        assert!(status.contains(&format!("Joined archive at {lee}")));
+        assert_eq!(dir.cache_report().lines().nth(1), before.1.lines().nth(1));
+        assert_eq!(
+            dir.spawn("open sam-blog/archive/other.txt").finish(0).0,
+            "unrelated"
+        );
+        assert_eq!(dir.spawn("open archive/other.txt").finish(0).0, "Lee");
+        Peer::connect(&share).get(&sam, 404);
+        assert_no_dials(trap);
+        dir.ok("stop");
+        host.finish(0);
+    })
+    .await;
+    assert_eq!(recorded, (2, expected));
+}
+
+#[tokio::test]
 async fn prompt_navigation_never_retries_a_child_as_an_alias() {
     let mut objects = Objects::new();
     let (band, band_page) = edition(&mut objects, "page", b"Band\n");
@@ -229,11 +319,14 @@ async fn reservations_serialize_aliases_and_duplicates_keep_the_original_route_e
         );
         let before = dir.ok("status");
         let aliases = dir.ok("ls");
-        let eighth = PublicLink::new(editions[7].0.clone(), &lower, peer).unwrap();
+        let eighth = Join {
+            link: PublicLink::new(editions[7].0.clone(), &lower, peer).unwrap(),
+            requested: None,
+        };
         let staged = Handle::current().block_on(async {
             let client = Attachment::connect(&dir.0.join("a/host")).await.unwrap();
             let mut staged = client
-                .prepare(Role::Reader as u8, eighth.to_string().as_bytes())
+                .prepare(Role::Reader as u8, &eighth.encode())
                 .await
                 .unwrap();
             let proposal = staged.proposal().await.unwrap().unwrap();
@@ -241,11 +334,27 @@ async fn reservations_serialize_aliases_and_duplicates_keep_the_original_route_e
                 reader::check(&eighth, &proposal).unwrap().0,
                 format!("{stem}-8")
             );
+            let explicit = Join {
+                link: eighth.link.clone(),
+                requested: Some(lower.clone()),
+            };
+            assert!(matches!(
+                reader::check(&explicit, &proposal),
+                Err(Error::Unknown)
+            ));
             staged
         });
         let pending = dir.ok("status");
         assert!(pending.contains("7 joined, 1 joining, 0 leaving"));
         assert!(!pending.contains(&editions[7].0.to_text()));
+        assert!(
+            dir.spawn(&format!("rename {name} {stem}-8"))
+                .finish(1)
+                .1
+                .contains("Busy")
+        );
+        dir.ok(&format!("rename {name} {lower}"));
+        dir.ok(&format!("rename {lower} {name}"));
         assert_eq!(dir.ok("ls"), aliases);
         let ninth = join(&editions[8].0, &lower, other);
         assert!(dir.spawn(&ninth).finish(1).1.contains("Busy"));
@@ -254,7 +363,7 @@ async fn reservations_serialize_aliases_and_duplicates_keep_the_original_route_e
         drop(staged);
         dir.wait_status(&before);
 
-        dir.spawn(&format!("join {eighth}")).finish(0);
+        dir.spawn(&format!("join {}", eighth.link)).finish(0);
         let full = dir.ok("status");
         assert!(full.contains("8 joined"));
         assert!(dir.cache_report().contains("8/8 occupied"));
@@ -326,8 +435,12 @@ async fn standalone_readers_share_only_verified_cids_and_leave_releases_only_one
         assert!(cache.contains(&format!("town: {total} B cached")));
         assert!(cache.contains(&format!("town-2: {shared} B cached")));
         assert!(cache.contains(&format!("{total} B used / {STORE_BYTES} B limit")));
-        let invalid = join(&file, "bad", trap.local_addr().unwrap());
-        assert!(owner.at_prompt(&invalid).contains("exit 7"));
+        let invalid = PublicLink::new(file, "town", trap.local_addr().unwrap()).unwrap();
+        assert!(
+            owner
+                .at_prompt(&format!("join --as bad {invalid}"))
+                .contains("exit 7")
+        );
         assert_eq!(dir.ok("status"), status);
         assert_eq!(dir.cache_report(), cache);
         assert!(
@@ -409,6 +522,70 @@ async fn supply(listener: &Listener, root: &Cid, objects: &Objects) {
     reply(&mut request(listener, root).await, &objects[root])
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn prompt_follows_the_selected_reader_through_rename_and_reuse_during_cd() {
+    let (sam, mut objects) = snapshot();
+    let archive = child(&objects, &sam, "archive");
+    let file = child(&objects, &archive, "other.txt");
+    let (lee, _) = edition(&mut objects, "other.txt", b"Lee");
+    let dir = PrivateDir::new();
+    let listener = Listener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let peer = listener.local_addr().unwrap();
+    let first = PublicLink::new(sam.clone(), "blog", peer).unwrap();
+    let second = PublicLink::new(lee.clone(), "blog", peer).unwrap();
+    let mut owner = dir.spawn(&format!("join --as sam {first}"));
+    supply(&listener, &sam, &objects).await;
+    assert!(owner.prompt().contains("Joined sam at"));
+    let add = format!("join --as archive {second}");
+    assert!(
+        dir.spawn(&add)
+            .finish(1)
+            .1
+            .contains("owning reader> prompt")
+    );
+    owner.enter(&format!("{add} --verbose"));
+    supply(&listener, &lee, &objects).await;
+    let joined = owner.prompt();
+    assert!(joined.contains("Joined archive at") && joined.ends_with("[/] reader> "));
+
+    owner.enter("cd sam/archive");
+    let mut pending = request(&listener, &archive).await;
+    dir.ok("rename sam sam-blog");
+    dir.ok("rename archive sam");
+    reply(&mut pending, &objects[&archive]).await.unwrap();
+    assert!(owner.prompt().ends_with("[/sam-blog/archive] reader> "));
+    dir.ok("rename sam-blog Sam-Blog");
+    assert!(owner.prompt().ends_with("[/Sam-Blog/archive] reader> "));
+    let here = "[/friends/archive] reader> ";
+    assert!(owner.at_prompt("rename Sam-Blog friends").ends_with(here));
+    assert!(
+        owner
+            .at_prompt("help")
+            .contains("relative to /friends/archive")
+    );
+    for command in ["rename friends SAM", &format!("join --as sam {first}")] {
+        let failure = owner.at_prompt(command);
+        assert!(failure.contains("exit 1") && failure.ends_with(here));
+    }
+    let duplicate = owner.at_prompt(&format!("join --as books {first}"));
+    assert!(
+        duplicate.contains("Already joined friends") && duplicate.contains("rename friends books")
+    );
+    assert!(duplicate.ends_with(here));
+    assert!(owner.at_prompt("open sam/other.txt").contains("exit 3"));
+    owner.enter("open other.txt");
+    supply(&listener, &file, &objects).await;
+    assert!(
+        owner
+            .prompt()
+            .contains(&format!("VERIFIED friends/archive/other.txt against {sam}"))
+    );
+    assert!(owner.at_prompt("leave").ends_with("[/] reader> "));
+    assert_eq!(dir.ok("ls"), "sam\n");
+    dir.ok("leave sam");
+    assert_eq!(owner.finish(0).0, "unrelated");
 }
 
 #[tokio::test]
@@ -523,7 +700,7 @@ async fn a_draining_reader_is_hidden_but_still_occupies_its_slot_until_handoff_s
     }
     let list = Action::List("town".into());
     let action = Action::Leave("town".into());
-    let location = sessions.readers.watch("town").unwrap();
+    let location = sessions.readers.select(&list).unwrap().watch();
     // A lost control request during the drain must not strand a closed slot.
     let first = sessions.dispatch(&list).await.unwrap();
     assert!(sessions.dispatch(&action).now_or_never().is_none());
@@ -543,20 +720,32 @@ async fn a_draining_reader_is_hidden_but_still_occupies_its_slot_until_handoff_s
         Response::Reply(Err(Rejection::NotJoined))
     ));
     let (ninth, _) = edition(&mut objects, "page", b"new");
-    let link = PublicLink::new(ninth.clone(), "town", listener.local_addr().unwrap()).unwrap();
+    let join = Join {
+        link: PublicLink::new(ninth.clone(), "town", listener.local_addr().unwrap()).unwrap(),
+        requested: None,
+    };
     assert_eq!(
-        sessions
-            .join(link.to_string().as_bytes(), None)
-            .await
-            .unwrap(),
+        sessions.join(&join.encode(), None).await.unwrap(),
         Err(Rejection::ReaderLimit)
     );
+    assert_eq!(
+        sessions
+            .join(format!("--as Town {}", join.link).as_bytes(), None)
+            .await
+            .unwrap(),
+        Err(Rejection::AliasTaken)
+    );
+    let rename = Action::rename("town-2", "TOWN").unwrap();
+    assert!(matches!(
+        sessions.dispatch(&rename).await.unwrap(),
+        Response::Reply(Err(Rejection::AliasTaken))
+    ));
     drop(result);
     assert!(matches!(leave.await.unwrap(), Response::Reply(Ok(_))));
     let receipt = add_root(&sessions, &listener, &objects, &ninth)
         .await
         .unwrap();
-    assert_eq!(reader::check(&link, &receipt[1..]).unwrap().0, "town");
+    assert_eq!(reader::check(&join, &receipt[1..]).unwrap().0, "town");
     assert!(location.active().await.is_none());
 }
 
@@ -584,6 +773,7 @@ async fn leave_drains_a_delayed_read_before_alias_reuse_without_cancelling_the_o
     assert!(dir.spawn("ls music").finish(1).1.contains("Busy"));
     assert_eq!(dir.ok("ls"), "music\ntown\n");
     assert!(dir.ok("status").contains("2 joined"));
+    dir.ok("rename music songs");
     dir.ok("leave town");
     let (out, error) = first.finish(1);
     assert!(out.is_empty() && error.contains("Not joined"));
@@ -600,6 +790,7 @@ async fn leave_drains_a_delayed_read_before_alias_reuse_without_cancelling_the_o
             .1
             .contains(&format!("Joined town at {new}"))
     );
+    dir.ok("rename town music");
     if let Err(error) = reply(&mut late, &objects[&old_page]).await {
         assert!(matches!(
             error.kind(),
@@ -609,12 +800,12 @@ async fn leave_drains_a_delayed_read_before_alias_reuse_without_cancelling_the_o
     reply(&mut concurrent, &objects[&song]).await.unwrap();
     let (out, notice) = second.finish(0);
     assert_eq!(out, "Waltz");
-    assert!(notice.contains(&format!("against {music}")));
+    assert!(notice.contains(&format!("VERIFIED music/page against {music}")));
     let expected = objects[&music].len() + objects[&song].len() + objects[&new].len();
     let status = dir.ok("status");
     assert!(dir.cache_report().contains(&format!("{expected} B used /")));
     assert!(!status.contains(&old.to_text()));
-    let read = dir.spawn("open town/page");
+    let read = dir.spawn("open music/page");
     supply(&listener, &new_page, &objects).await;
     let (out, notice) = read.finish(0);
     assert_eq!(out, "new");
@@ -633,14 +824,17 @@ async fn eight_joins_with_a_full_length_numbered_label_pass_receipt_check() {
     let label = format!("{stem}-2");
     for n in 0..readers::SLOTS {
         let (root, _) = edition(&mut objects, "page", &[n as u8]);
-        let link = PublicLink::new(root.clone(), &label, peer).unwrap();
-        let text = link.to_string();
+        let join = Join {
+            link: PublicLink::new(root.clone(), &label, peer).unwrap(),
+            requested: None,
+        };
+        let input = join.encode();
         let (result, ()) = tokio::join!(
-            sessions.join(text.as_bytes(), None),
+            sessions.join(&input, None),
             supply(&listener, &root, &objects)
         );
         let receipt = result.unwrap().unwrap();
         let expected = format!("{stem}-{}", n + 2);
-        assert_eq!(reader::check(&link, &receipt[1..]).unwrap().0, expected);
+        assert_eq!(reader::check(&join, &receipt[1..]).unwrap().0, expected);
     }
 }

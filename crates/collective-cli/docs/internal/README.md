@@ -9,7 +9,7 @@ or saves an edition.
 | Task | Implementation | Tests |
 | --- | --- | --- |
 | [Join a reader](#joining-and-dispatch) | [`Readers::prepare`](../../src/session/readers.rs) stages the [verified root](../../src/session/reader.rs) before `Readers::commit` binds a new alias. | [Standalone and attached joins](../../src/session/tests/join.rs) |
-| [Leave one reader](#session-lifetime) | [`Sessions::dispatch`](../../src/session/readers.rs) calls `Readers::leave` unless the last reader ends the standalone session. | [Cancellation and alias reuse](../../src/session/tests/multi.rs), [share stays active](../../src/session/tests/serve.rs) |
+| [Rename or leave one reader](#session-lifetime) | [`Sessions::dispatch_selected`](../../src/session/readers.rs) changes only the selected binding. Only the last leave ends a standalone reader. | [Renaming, cancellation and alias reuse](../../src/session/tests/multi.rs), [share stays active](../../src/session/tests/serve.rs) |
 | [List a directory or open a file](#joining-and-dispatch) | [`Joined::list`](../../src/session/reader.rs) and [`open::read`](../../src/session/open.rs) | [Listings](../../src/session/tests/join.rs), [joined and one-shot reads](../../src/session/tests/open.rs) |
 | [Share a snapshot](#sharing-and-withdrawal) | [`share::review`](../../src/session/share.rs) checks the [frozen directory](../../src/session/share/tree.rs) before the [catalog](../../src/session/share/catalog.rs) can activate a [peer listener](../../src/session/share/peer.rs). | [Import limits](../../src/import/tests.rs), [consent and withdrawal](../../src/session/tests/serve.rs), [grant isolation](../../src/session/share/catalog/tests.rs) |
 | [Choose or stop the session owner](#account-only-control) | [`registry::select`](../../src/session/registry.rs) and [private control](../../src/control.rs) | [Ownership and shutdown](../../src/session/tests.rs), [socket safety](../../src/control/tests.rs) |
@@ -189,7 +189,8 @@ Other platforms have no control channel or network fallback.
 - Ordinary control requests require a complete frame and end of input.
   Staged requests keep the client connected during preparation. For a
   join, check the proposed root, alias and suggestion before sending
-  `COMMIT`. Require the same binding in the final reply. Allow 16
+  `COMMIT`. A new `--as` binding must match the exact requested name.
+  Require the same binding in the final reply. Allow 16
   simultaneous exchanges, with a two-second deadline and a 16 KiB control
   body limit. A successful listing uses a separate bounded reply for up
   to 256 names, each with an optional directory marker and a newline.
@@ -264,13 +265,21 @@ in the host terminal. On stop, cancel work and close the control socket
 release.
 
 - The [reader slots](../../src/session/readers.rs) implement
-  [ADR 0028](../../../../docs/adrs/0028-browsing-joined-collections.md).
+  [ADR 0028](../../../../docs/adrs/0028-browsing-joined-collections.md) and
+  [local naming](../../../../docs/adrs/0035-collection-cli.md#which-blog-did-i-open).
   Count reservations and closing readers toward eight. Serialize new
   joins through confirmation. An active root keeps its alias and route,
   even at capacity. Allow two reads total through delivery to the
   client, with a task group and peer route per binding. Never hold
   the slot table across an await. Keep this eight-join control intact
   when testing [ADR 0045's proposed catalog](../../../../docs/adrs/0045-joined-snapshot-membership.md#how-to-decide).
+- Keep `Join::requested` separate from the public link. Check explicit
+  collisions against other active and closing readers before duplicate
+  detection or dialing. Reserve the proposed name through verification
+  and confirmation without blocking unrelated renames. `rename` changes
+  only the binding's watched alias, never its route, cache slot or cancellation
+  token. Reject a duplicate proposal if the binding left or changed names
+  before confirmation.
 - The [cache](../../src/session/cache.rs) manages one 16 MiB memory store.
   Disable automatic host cache writes. Stage a verified root outside
   the cache until commit. Plan least-recently-used evictions before
@@ -349,7 +358,10 @@ release.
   another alias. Shell and IPC paths stay qualified. Only `cd /` resets
   locally; other `cd` commands require a verified listing, not just a
   directory entry. Don't print the listing or change the shell's location.
-- Watch the exact binding without retaining its read guard. Give
+- `Readers::select` resolves the exact spelling once. For `cd`, watch
+  that binding **before** awaiting verification. Keep only the watch and
+  relative path, not a read guard. Redraw on a local or external rename
+  without discarding input or following a reused spelling. Give
   cancellation priority over [queued input](../../src/session/prompt/input.rs)
   and wait for the drain outcome. On external leave, discard buffered
   lines and partial input for the old location before redrawing `/`.
