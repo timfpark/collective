@@ -13,6 +13,99 @@ use crate::harness::{
 };
 
 #[test]
+fn hosting_experiment_rejects_protected_seeds_and_scale_overrides() {
+    for arg in ["--seeds=90000", "--seeds=1000,1000", "--peers=10000"] {
+        assert_eq!(run_cli(&["hosting-experiment", arg]).status.code(), Some(2));
+    }
+}
+
+#[test]
+#[ignore = "explicit HE-09 scale sweep outside PR Smoke"]
+fn hosting_experiment_reconciles_charges_and_validates_unseen_sizes_on_each_network() {
+    let dir = TempTestDir::new("hosting-experiment");
+    let path = dir.path("report.json");
+    let run = || {
+        let output = Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args(["hosting-experiment", "--seeds=1000", "--output"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_compare_succeeded("hosting-experiment", &output);
+        fs::read_to_string(&path).unwrap()
+    };
+    let raw = run();
+    assert!(raw == run());
+    let json = TestJson::parse_and_assert_canonical_key_order(&raw);
+    let report = json.obj();
+    for profile in ["direct", "tor"] {
+        let p = report["profiles"].obj()[profile].obj();
+        let cells = p["runs"].arr()[0].obj()["cells"].obj();
+        for (name, plan) in report["plan"].obj() {
+            let exact = plan.obj()["status"].as_str() == "exact";
+            assert_eq!(cells[name].is_null(), !exact);
+            if !exact {
+                continue;
+            }
+            let row = cells[name].obj();
+            let storage = row["storage"].obj();
+            let billed = storage["measurement"].obj();
+            let sum: u128 = [
+                "current_content",
+                "history_only_content",
+                "framing_links_indexes",
+                "local_metadata",
+                "unreclaimed",
+                "unknown",
+            ]
+            .iter()
+            .map(|k| billed[&format!("{k}_byte_ns")].as_u128())
+            .sum();
+            assert!(billed["local_metadata_byte_ns"].as_u128() > 0);
+            assert_eq!(sum, billed["durable_byte_ns"].as_u128());
+            assert_eq!(
+                sum as f64 / storage["duration_ns"].as_f64(),
+                row["costs"].obj()["mean_durable_bytes"].as_f64()
+            );
+            for period in ["warmup", "measurement"] {
+                let window = row["traffic"].obj()[period].obj();
+                let total = window["tx_bytes"].as_u64() + window["rx_bytes"].as_u64();
+                assert_eq!(
+                    total,
+                    window["by_cause_bytes"]
+                        .obj()
+                        .values()
+                        .map(TestJson::as_u64)
+                        .sum::<u64>()
+                );
+            }
+        }
+        let reference = cells["reference"].obj();
+        let shared = cells["shared"].obj();
+        assert!(shared["initial"].obj()["shared_subtrees"].as_u64() > 0);
+        assert!(
+            shared["initial"].obj()["physical_objects"].as_u64()
+                < reference["initial"].obj()["physical_objects"].as_u64()
+        );
+        assert_eq!(
+            cells["idle"].obj()["costs"].obj()["requested_read_bytes"].as_u64(),
+            0
+        );
+        let retry = cells["retry"].obj();
+        let extra = retry["traffic"].obj()["measurement"].obj()["retry_bytes"].as_u64();
+        assert!(extra > 0);
+        assert_eq!(
+            retry["costs"].obj()["requested_read_bytes"].as_u64(),
+            cells["timeout"].obj()["costs"].obj()["requested_read_bytes"].as_u64() + extra
+        );
+        assert!(cells["shared_retired"].obj()["retirement"].obj()["reclaimed_bytes"].as_u64() > 0);
+        for analysis in p["analysis"].obj().values() {
+            assert!(analysis.obj()["validation_passed"].as_bool());
+        }
+    }
+}
+
+#[test]
 fn storage_experiment_reconciles_hosts_and_both_profiles_with_the_ordinary_scorecard() {
     let dir = TempTestDir::new("storage-experiment");
     let run = |args: &[&str]| {

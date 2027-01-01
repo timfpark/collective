@@ -125,6 +125,21 @@ checks per-host operations, eligible readers, edit windows, individual
 waves and their union before writing. See the [overlap and failure cases](../../src/traffic/tests.rs)
 and [attempt join test](../../tests/sim_cli_e2e/stage2_dag.rs).
 
+## Separate scale effects
+
+The [hosting plan](../../src/hosting/plan.rs) labels exact, infeasible,
+resource-capped and model-only rows before constructing a scenario.
+Only exact rows enter the [driver](../../src/hosting/mod.rs). Run the
+ordinary whole-DAG host twice, once with both observers and once without.
+Reconcile storage in both windows and traffic by cause, not just operation.
+Keep process timing and peak memory outside the deterministic report.
+
+The [estimator](../../src/hosting/analysis.rs) pairs by profile and seed.
+Use the observed physical count, not the leaf count. Adjust whole-leaf
+reads for offered bytes before taking the object difference. Never use
+validation cells to fit terms. See the [input and isolation tests](../../src/hosting/tests.rs)
+and [release replay command](../external/hosting-experiment.md#reproduce).
+
 ## Join repair decisions to costs
 
 [`repair-experiment`](../external/repair-experiment.md) enables the

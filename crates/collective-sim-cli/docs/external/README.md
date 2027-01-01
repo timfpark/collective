@@ -73,6 +73,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`storage-experiment`](./storage-experiment.md) shows how much durable
   storage goes to current content, older editions and overhead on each
   simulated disk and across the community.
+- [`hosting-experiment`](./hosting-experiment.md) varies content, object
+  count, peers and time independently. Compare measured storage and traffic
+  with predictions for two reserved 3 MiB cases and see which cases cannot run.
 - [`publication-experiment`](./publication-experiment.md) compares two
   approved blog releases with and without a separate history of local saves.
   It checks what readers can see and measures storage, recovery and traffic.

@@ -193,6 +193,10 @@ pub(crate) enum Experiment<'a> {
     Replicas(&'a mut replicas::Report),
     Storage(&'a mut storage::Report),
     Traffic(&'a Probe),
+    Hosting {
+        traffic: &'a Probe,
+        storage: &'a mut storage::Report,
+    },
     Repairs {
         capture: Option<RepairCapture<'a>>,
         isolation: Option<Isolation>,
@@ -222,6 +226,9 @@ pub(super) fn run_single_seed_inner(
         Some(Experiment::Replicas(report)) => (None, Some(report), None, None, None),
         Some(Experiment::Storage(report)) => (None, None, Some(report), None, None),
         Some(Experiment::Traffic(probe)) => (None, None, None, Some(probe), None),
+        Some(Experiment::Hosting { traffic, storage }) => {
+            (None, None, Some(storage), Some(traffic), None)
+        }
         Some(Experiment::Repairs {
             capture:
                 Some(RepairCapture {

@@ -12,7 +12,7 @@
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
 //!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `membership-experiment`, `filesystem-experiment`, `directory-experiment`,
 //!   `filesystem-benchmark`, `compression-experiment`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
-//!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`, `repair-experiment`, `absence-experiment`, `sensitivity-experiment`, `fairness-experiment`,
+//!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`, `hosting-experiment`, `repair-experiment`, `absence-experiment`, `sensitivity-experiment`, `fairness-experiment`,
 //!   `publication-experiment`, `catch-up-experiment`, `recipient-experiment`, `content-encryption-experiment`, `dpc-experiment`,
 //!   `calendar-experiment`, `population-experiment`, `compare`, `product-evidence`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
@@ -46,6 +46,7 @@
 //! - `recovery`: separate full-copy vs hybrid trials on fixed ADR 0015 cuts.
 //! - `transfer`: paired shard admissions under source loss, optionally pipelined.
 //! - `traffic`: whole-DAG request attribution, repair costs and transport sensitivity.
+//! - `hosting`: matched whole-DAG storage, traffic and protocol-state measurements.
 //! - `fixture`: internal Stage 1 library workload fixture
 //!   (`Collection` -> `Book` -> `Page`) in the namespaced draft
 //!   (`0x82`) layered over `collective-host`'s schema-agnostic Merkle
@@ -92,6 +93,7 @@ mod filesystem;
 mod fixture;
 #[cfg(test)]
 mod fixture_tests;
+mod hosting;
 mod json;
 mod library_replay;
 mod milestone;
@@ -231,6 +233,9 @@ fn main() -> ExitCode {
         }
         Ok(CliCommand::TrafficExperiment { seeds, output }) => {
             finish_experiment(traffic::execute(&seeds, output.as_deref()))
+        }
+        Ok(CliCommand::HostingExperiment { seeds, output }) => {
+            finish_experiment(hosting::execute(&seeds, output.as_deref()))
         }
         Ok(CliCommand::RepairExperiment { seeds, output }) => {
             finish_experiment(traffic::repair::execute(&seeds, output.as_deref()))

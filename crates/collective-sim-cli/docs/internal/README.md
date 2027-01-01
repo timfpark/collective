@@ -55,6 +55,8 @@ The optional [traffic](../external/traffic-experiment.md),
 [repair attribution](./stage2.md#join-repair-decisions-to-costs) and
 [storage](../external/storage-experiment.md) experiments use the same
 path and check the result against an unmetered replay.
+The [hosting sweep](./stage2.md#separate-scale-effects) combines storage
+and traffic observation on a fixed set of generated manifests.
 The [transport sensitivity study](./stage2.md#isolate-link-and-timer-effects)
 reuses those checks on derived inputs, not new scorecard scenarios.
 The [absence study](./stage2.md#separate-sleep-from-loss) compares that
