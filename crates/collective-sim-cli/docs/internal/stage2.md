@@ -101,3 +101,17 @@ snapshots. Freeze before teardown. The [report](../../src/traffic/report.rs)
 checks per-host operations, eligible readers, edit windows, individual
 waves and their union before writing. See the [overlap and failure cases](../../src/traffic/tests.rs)
 and [attempt join test](../../tests/sim_cli_e2e/stage2_dag.rs).
+
+## Measure capacity and upload time
+
+For [`fairness-experiment`](../external/fairness-experiment.md), register
+the [roster](../../src/stage2/observer/fairness.rs) after seeding, before
+any host sleeps. Keep the ordinary pre-departure pin check. Start the
+[activity capture](../../../collective-sim/src/activity.rs) at the warm
+snapshot and take it before shutdown. Reconcile every sender with its
+transport delta and the honest subset with Stage 2. Never sum receives
+into a sender bill or use a repair interval to infer purpose.
+
+`Window::measure` subtracts integer progress at arbitrary cuts. See the
+[boundary and failure tests](../../src/stage2/observer/fairness/tests.rs)
+and [traffic report join](../../tests/sim_cli_e2e/stage2_dag.rs).

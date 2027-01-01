@@ -109,6 +109,10 @@ pub enum CliCommand {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
     },
+    FairnessExperiment {
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
     PublicationExperiment {
         output: Option<PathBuf>,
     },
@@ -283,6 +287,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli replica-experiment [--diagnostics] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli storage-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli traffic-experiment [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli fairness-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli publication-experiment [--output <json>]\n  \
      collective-sim-cli catch-up-experiment [--output <json>]\n  \
      collective-sim-cli recipient-experiment [--seeds <list> | --benchmark <mlkem768|xwing>] [--output <json>]\n  \
@@ -347,6 +352,7 @@ pub fn usage_text() -> &'static str {
        --diagnostics              Include bounded synthetic host/CID changes in replica-experiment JSON\n  \
        storage-experiment         Break down Stage 2 smoke durable byte-time by content and retention\n  \
        traffic-experiment         Attribute Stage 2 smoke traffic by initiating work and charged interface\n  \
+       fairness-experiment        Measure per-host capacity and sender load on the Stage 2 smoke control\n  \
        publication-experiment     Compare separate and public-only blog histories (fixed 20 pairs; no --seeds)\n  \
        catch-up-experiment        Compare fixed, following and every-release blog reads (fixed 20 pairs; no --seeds)\n  \
        recipient-experiment       With --features recipient-trial: compare synthetic offline grants; --benchmark measures one profile locally instead\n  \
@@ -478,6 +484,7 @@ where
         | "replica-experiment"
         | "storage-experiment"
         | "traffic-experiment"
+        | "fairness-experiment"
         | "publication-experiment"
         | "catch-up-experiment"
         | "content-encryption-experiment"
@@ -488,7 +495,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -717,6 +724,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
         "bootstrap-experiment" => CliCommand::BootstrapExperiment { seeds, output },
         "storage-experiment" => CliCommand::StorageExperiment { seeds, output },
         "traffic-experiment" => CliCommand::TrafficExperiment { seeds, output },
+        "fairness-experiment" => CliCommand::FairnessExperiment { seeds, output },
         "reconnect-experiment" => CliCommand::ReconnectExperiment {
             seeds,
             output,

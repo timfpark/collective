@@ -25,6 +25,7 @@ use collective_storage::{
 };
 use sha2::{Digest, Sha256};
 
+use crate::activity::UsagePeaks;
 use crate::executor::SimCore;
 use crate::host::HostId;
 use crate::trace::TraceEventKind;
@@ -94,11 +95,18 @@ struct SimStoreState {
     budget: CapacityBudget,
     durable: StoreSnapshot,
     live: StoreSnapshot,
+    peaks: Option<UsagePeaks>,
     destroyed: bool,
     injected_io_errors: VecDeque<String>,
 }
 
 impl SimStoreState {
+    fn record_live(&mut self, bytes: u64) {
+        if let Some(peaks) = &mut self.peaks {
+            peaks.live = peaks.live.max(bytes);
+        }
+    }
+
     fn check_not_destroyed(&self) -> Result<(), LocalStoreError> {
         if self.destroyed {
             Err(LocalStoreError::Io(format!(
@@ -260,6 +268,7 @@ impl SimLocalStore {
                 budget: CapacityBudget::new(budget_bytes),
                 durable: StoreSnapshot::default(),
                 live: StoreSnapshot::default(),
+                peaks: None,
                 destroyed: false,
                 injected_io_errors: VecDeque::new(),
             })),
@@ -504,6 +513,23 @@ impl SimLocalStore {
         state.injected_io_errors.clear();
     }
 
+    pub(crate) fn begin_usage_capture(&self) -> Result<(), LocalStoreError> {
+        let mut state = self.state.lock().expect("sim local store lock poisoned");
+        state.peaks = Some(UsagePeaks {
+            live: state.live.total_bytes()?,
+            durable: state.durable.total_bytes()?,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn take_usage_capture(&self) -> Option<UsagePeaks> {
+        self.state
+            .lock()
+            .expect("sim local store lock poisoned")
+            .peaks
+            .take()
+    }
+
     pub(crate) fn flush_sync(&self) -> Result<u64, LocalStoreError> {
         let durable_bytes = {
             let mut state = self.state.lock().expect("sim local store lock poisoned");
@@ -511,6 +537,9 @@ impl SimLocalStore {
             let live_total = state.live.total_bytes()?;
             state.budget.check_total(live_total)?;
             state.durable = state.live.clone();
+            if let Some(peaks) = &mut state.peaks {
+                peaks.durable = peaks.durable.max(live_total);
+            }
             live_total
         };
         self.core.record_trace(
@@ -525,6 +554,7 @@ impl SimLocalStore {
         let mut state = self.state.lock().expect("sim local store lock poisoned");
         let usage = state.usage();
         state.live = state.durable.clone();
+        state.record_live(usage.durable_bytes());
         CrashRecoverySummary {
             discarded_volatile_bytes: usage.volatile_bytes(),
             surviving_durable_bytes: usage.durable_bytes(),
@@ -631,7 +661,7 @@ impl LocalStore for SimLocalStore {
                     None => 0,
                 };
                 let current_total = state.live.total_bytes()?;
-                let _projected_total =
+                let projected_total =
                     state
                         .budget
                         .check_replacement(current_total, old_len, new_len)?;
@@ -648,6 +678,7 @@ impl LocalStore for SimLocalStore {
                     })?;
                 state.live.objects.insert(cid.clone(), bytes);
                 state.live.corrupt_objects.remove(cid);
+                state.record_live(projected_total);
                 #[cfg(debug_assertions)]
                 state.live.debug_assert_accounting();
                 format!("cid={cid} bytes={new_len}")
@@ -819,7 +850,7 @@ impl LocalStore for SimLocalStore {
                 };
 
                 let current_total = state.live.total_bytes()?;
-                let _projected_total = state.budget.check_replacement(
+                let projected_total = state.budget.check_replacement(
                     current_total,
                     old_entry_bytes,
                     new_entry_bytes,
@@ -849,6 +880,7 @@ impl LocalStore for SimLocalStore {
                     .live
                     .corrupt_metadata
                     .remove(&(namespace.clone(), Box::<[u8]>::from(key)));
+                state.record_live(projected_total);
                 #[cfg(debug_assertions)]
                 state.live.debug_assert_accounting();
                 format!(
@@ -950,7 +982,7 @@ impl LocalStore for SimLocalStore {
                 } else {
                     let pin_bytes = pin_record_bytes(cid);
                     let current_total = state.live.total_bytes()?;
-                    let _projected_total = state.budget.check_addition(current_total, pin_bytes)?;
+                    let projected_total = state.budget.check_addition(current_total, pin_bytes)?;
 
                     state.live.metadata_bytes = state
                         .live
@@ -962,6 +994,7 @@ impl LocalStore for SimLocalStore {
                             )
                         })?;
                     state.live.pins.insert(cid.clone());
+                    state.record_live(projected_total);
                     #[cfg(debug_assertions)]
                     state.live.debug_assert_accounting();
                     true

@@ -66,6 +66,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`traffic-experiment`](./traffic-experiment.md) separates reads, placement,
   edits, maintenance, discovery and inventory in the Stage 2 smoke workload.
   Compare bytes sent with the bandwidth charged to honest hosts.
+- [`fairness-experiment`](./fairness-experiment.md) shows each host's
+  capacity, time online, bytes sent, storage peaks and pin outcomes.
+  Its optional JSON supports rolling windows between any two instants.
 - [`storage-experiment`](./storage-experiment.md) shows how much durable
   storage goes to current content, older editions and overhead on each
   simulated disk and across the community.

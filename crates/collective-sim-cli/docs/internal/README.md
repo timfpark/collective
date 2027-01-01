@@ -49,7 +49,8 @@ comparison nor official milestones.
    The [suite report](../../src/scorecard/suite_report.rs) counts a
    replay mismatch as a safety failure.
 
-The optional [traffic](../external/traffic-experiment.md) and
+The optional [traffic](../external/traffic-experiment.md),
+[per-host load](../external/fairness-experiment.md) and
 [storage](../external/storage-experiment.md) experiments use the same
 path and check the result against an unmetered replay.
 The [90-day calendar](./stage2.md#replay-a-synthetic-calendar) uses the
