@@ -25,6 +25,7 @@ Opt-in
 [public and keyed library reads](./docs/external/README.md#replay-the-library-fixtures),
 [offline recipient envelopes](./docs/external/recipient-experiment.md),
 [traffic attribution](./docs/external/traffic-experiment.md),
+[per-host capacity and sender load](./docs/external/fairness-experiment.md),
 [durable storage breakdowns](./docs/external/storage-experiment.md),
 [separate blog publication history](./docs/external/publication-experiment.md),
 [catching up after an absence](./docs/external/catch-up-experiment.md),

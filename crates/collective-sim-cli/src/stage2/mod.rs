@@ -18,6 +18,7 @@
 //!   mandatory durable-pin capacity accounting.
 //! - `observer::replicas`: separate whole-DAG observation and exposure report.
 //! - `observer::storage`: opt-in attribution of durable byte-time on the same control.
+//! - `observer::fairness`: opt-in per-host capacity and upload timelines.
 
 mod observer;
 mod placement;
@@ -37,7 +38,7 @@ use collective_transport::OperationId;
 
 pub(crate) use self::observer::{
     ActiveEdition, LogicalLeafEntry, SamplingLocalStore, Stage2Observer, WeakStage2Observer,
-    replicas, storage,
+    fairness, pinned_evictions, replicas, storage,
 };
 #[allow(unused_imports)]
 pub(crate) use self::placement::{DepartureWaveError, PlacementSearchError};

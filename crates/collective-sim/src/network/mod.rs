@@ -232,6 +232,7 @@ impl SimNetwork {
         let mut state = self.state.lock().expect("sim network lock poisoned");
         if let Some(entry) = state.hosts.get_mut(&host_id) {
             entry.state = HostState::Running;
+            entry.queues.uplink.set_online(true);
         }
     }
 
@@ -252,6 +253,7 @@ impl SimNetwork {
         let mut state = self.state.lock().expect("sim network lock poisoned");
         if let Some(entry) = state.hosts.get_mut(&host_id) {
             entry.state = HostState::Running;
+            entry.queues.uplink.set_online(true);
             entry.boot_generation = boot_generation;
             entry.host_cancel = host_cancel;
             entry.handler = None;
@@ -307,6 +309,7 @@ impl SimNetwork {
             let mut state = self.state.lock().expect("sim network lock poisoned");
             let dropped_handler = if let Some(entry) = state.hosts.get_mut(&host_id) {
                 entry.state = new_state;
+                entry.queues.uplink.set_online(false);
                 if clear_handler {
                     entry.handler.take()
                 } else {
@@ -593,6 +596,15 @@ impl SimNetwork {
             .hosts
             .get(&host_id)
             .map(|h| h.profile)
+    }
+
+    pub(crate) fn host_uplink(&self, host_id: HostId) -> Option<Arc<queue::LinkQueue>> {
+        self.state
+            .lock()
+            .expect("sim network lock poisoned")
+            .hosts
+            .get(&host_id)
+            .map(|h| Arc::clone(&h.queues.uplink))
     }
 
     pub(crate) fn host_telemetry(&self, host_id: HostId) -> Option<HostNetworkTelemetry> {
