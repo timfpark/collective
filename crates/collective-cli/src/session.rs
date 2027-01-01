@@ -32,6 +32,8 @@ use crate::control::{Confirmation, Rejection, Reply, Request, Response};
 use crate::link::PublicLink;
 pub(super) use reader::{Action, Join};
 use readers::Readers;
+#[cfg(feature = "membership-trial")]
+pub(crate) use readers::trial;
 use registry::Selection;
 #[cfg(test)]
 pub(super) use registry::account_lock;

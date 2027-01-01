@@ -50,6 +50,9 @@ a lost publisher. It adds no `publish` command or permission to share.
 The `mount-trial` feature wires only a
 [non-shipping example](../collective-mount/docs/external/README.md).
 It does not add a command or attach to preview readers.
+The separate `membership-trial` feature is for the
+[machine benchmark](../collective-sim-cli/docs/external/membership-benchmark.md)
+only. Do not distribute that build.
 
 - [Local installation, removal and commands](./docs/external/README.md)
 - [Entrypoint and implementation invariants](./docs/internal/README.md)

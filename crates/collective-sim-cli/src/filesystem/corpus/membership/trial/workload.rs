@@ -50,15 +50,7 @@ impl Workload {
             return Err("truncated membership generator".into());
         };
         let fields = fixture.as_object().ok_or("missing SCM workload")?;
-        let mut phases = operations::schedule(&population)?;
-        phases.retain(|phase| match phase.initial {
-            "first_eight" => requested == CONTROL,
-            "empty" | "town_music_roots_only" => requested == 2,
-            _ => true,
-        });
-        if requested == 2 {
-            phases.extend(pressure(&population)?);
-        }
+        let mut phases = phases(&population)?;
         if stress {
             phases.retain(|p| p.name == "catalog");
             phases[0]
@@ -127,6 +119,19 @@ impl Workload {
         }
         limits
     }
+}
+
+pub(super) fn phases(population: &Population) -> Result<Vec<Phase>, Error> {
+    let mut phases = operations::schedule(population)?;
+    phases.retain(|phase| match phase.initial {
+        "first_eight" => population.count == CONTROL,
+        "empty" | "town_music_roots_only" => population.count == 2,
+        _ => true,
+    });
+    if population.count == 2 {
+        phases.extend(pressure(population)?);
+    }
+    Ok(phases)
 }
 
 pub(super) fn content(bytes: &[u8]) -> Json {

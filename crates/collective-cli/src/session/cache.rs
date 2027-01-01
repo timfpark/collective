@@ -28,6 +28,10 @@ struct Index {
     oldest: BTreeMap<u64, Cid>,
     tick: u64,
     usage: Usage,
+    #[cfg(feature = "membership-trial")]
+    hits: u64,
+    #[cfg(feature = "membership-trial")]
+    evictions: u64,
 }
 
 struct Entry {
@@ -40,6 +44,40 @@ struct Entry {
 }
 
 impl Cache {
+    #[cfg(feature = "membership-trial")]
+    pub(super) async fn trial_evict(&self, cid: &Cid) -> Reply<()> {
+        let mut index = self.index.lock().await;
+        let entry = index.objects.get(cid).ok_or(Rejection::NotHeld)?;
+        if Rc::strong_count(&entry.pin) != 1 {
+            return Err(Rejection::Busy);
+        }
+        self.remove(&mut index, cid).await?;
+        index.evictions += 1;
+        Ok(())
+    }
+
+    #[cfg(feature = "membership-trial")]
+    pub(super) async fn trial_usage(&self) -> (usize, usize, usize, u64, u64) {
+        let index = self.index.lock().await;
+        let claims = index
+            .objects
+            .values()
+            .map(|e| e.readers.iter().filter(|&&r| r).count())
+            .sum();
+        let pins = index
+            .objects
+            .values()
+            .map(|e| Rc::strong_count(&e.pin) - 1)
+            .sum();
+        (
+            index.objects.len(),
+            claims,
+            pins,
+            index.hits,
+            index.evictions,
+        )
+    }
+
     pub(super) fn new(limit: u64) -> Self {
         Self {
             store: Arc::new(MemoryLocalStore::new(limit)),
@@ -69,12 +107,21 @@ impl Cache {
             };
             for victim in victims {
                 self.remove(&mut index, &victim).await?;
+                #[cfg(feature = "membership-trial")]
+                {
+                    index.evictions += 1;
+                }
             }
             self.store
                 .put_object(cid, raw)
                 .await
                 .map_err(|_| Rejection::Failed)?;
             index.usage.total += bytes;
+        } else {
+            #[cfg(feature = "membership-trial")]
+            {
+                index.hits += 1;
+            }
         }
         Ok(Some(index.touch(slot, cid, bytes)))
     }

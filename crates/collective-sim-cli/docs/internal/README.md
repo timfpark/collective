@@ -25,6 +25,7 @@ comparison nor official milestones.
 | [Check a filesystem read](#follow-a-filesystem-read) | [`filesystem::execute`](../../src/filesystem.rs) | [Verified paths and replay](../../tests/sim_cli_e2e/filesystem_read.rs) |
 | [Change the public archive inputs](#reuse-the-public-archive-inputs) | [Corpus generator](../../src/filesystem/corpus.rs) and [logical model](../../src/filesystem/corpus/logical.rs) | [Edit histories and identity](../../tests/sim_cli_e2e/filesystem_corpus.rs) |
 | [Simulate snapshot membership](#replay-membership-under-load) | [Membership driver](../../src/filesystem/corpus/membership/trial/driver.rs) and [report](../../src/filesystem/corpus/membership/trial/report.rs) | [Cross-process replay and companion checks](../../tests/sim_cli_e2e/filesystem_read.rs) |
+| [Measure real snapshot owners](../external/membership-benchmark.md) | [Process orchestration](../../src/filesystem/corpus/membership/trial/machine/run.rs), [HTTP oracle](../../src/filesystem/corpus/membership/trial/machine/wire.rs) and [counters](../../src/filesystem/corpus/membership/trial/machine/resources.rs) | [Bounded checks and opt-in 10,000 joins](../../src/filesystem/corpus/membership/trial/machine/tests.rs) |
 | [Register product evidence](./scoring.md#register-product-evidence) | [Case registry](../../src/compare/product/plan.rs) and [comparison](../../src/compare/product/analysis.rs) | [Validation and rollback](../../src/compare/product/tests.rs) |
 
 ## Follow a simulation seed
@@ -224,6 +225,14 @@ cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
 ```
 
 ## Reuse the public archive inputs
+
+For [SCM-4](../external/membership-benchmark.md), keep the [answer checks](../../src/filesystem/corpus/membership/trial/machine/driver.rs)
+in this process. Start the [trial-only owners](../../../collective-cli/src/session/readers/trial.rs)
+as children, never dependencies. Reuse SCM-5's phases and paired statistics,
+not its slot model, links or virtual clock. Count each root only after the
+commit receipt. Drop every unfinished exchange before acknowledging stop.
+Keep the [advisory report](../../src/filesystem/corpus/membership/trial/machine/report.rs)
+out of replay and `product_evidence`.
 
 For [many joined snapshots](../external/filesystem-corpus.md#many-snapshots-few-active-reads),
 use [`membership::Population`](../../src/filesystem/corpus/membership.rs)

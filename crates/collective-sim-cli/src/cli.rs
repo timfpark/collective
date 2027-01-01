@@ -57,6 +57,8 @@ pub enum CliCommand {
         output: Option<PathBuf>,
     },
     MembershipExperiment(membership::trial::Args),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    MembershipBenchmark(membership::trial::machine::Args),
     FilesystemBenchmark(Benchmark),
     #[cfg(feature = "dpc-trial")]
     DpcExperiment(crate::filesystem::corpus::dpc::Args),
@@ -293,6 +295,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli filesystem-corpus [--case <quick|personal-web-tiny|personal-web|edits|parts|million|history|fill|chunks|hybrid|sizes|trees|combined|catalogs|manifests>] [--output <json>]\n  \
      collective-sim-cli filesystem-corpus --memberships <n> [--max-generated <n>] [--output <json>]\n  \
      collective-sim-cli membership-experiment <smoke|full|stress> --output <json>\n  \
+     collective-sim-cli membership-benchmark <smoke|full|stress> --owner <trial-binary> --hardware <description> --rustc <version> [--heap-probe <profiler>] --output <json>\n  \
      collective-sim-cli filesystem-benchmark --case <sizes|trees|combined|quick|million|personal-web-tiny|personal-web> --layout <name> --hardware <description> --rustc <version> [--repeats <n>] [--fsx-19 <dry-run|measure>] [--output <json>]\n  \
      collective-sim-cli compression-experiment [--case <personal-web-tiny|personal-web>] [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli dpc-experiment <smoke|full> --run-dir <dir> [--jobs <n>]\n  \
@@ -374,6 +377,7 @@ pub fn usage_text() -> &'static str {
        library-replay             Verify public and keyed library citations\n  \
        filesystem-read            List, open and reread a verified file\n  \
        membership-experiment      Replay eight slots vs the temporary catalog; fixed seeds, no Holdout. Stress is bounded and unscored.\n  \
+       membership-benchmark       Release-only machine companion on Linux/macOS. Use a membership-trial owner, not the preview.\n  \
        filesystem-experiment      Measure cold, after-listing and retained reads; --case parallel compares one vs four concurrent index page requests; --case batch adds bounded multi-get\n  \
        filesystem-shard-experiment Compare one public layout choice on fixed full-copy shard placement\n  \
        directory-experiment       Compare directory proofs, listings and edits\n  \
@@ -484,6 +488,12 @@ where
         "sensitivity-experiment" => sensitivity::Args::parse(&items[1..]),
         "filesystem-benchmark" => Benchmark::parse(&items[1..]),
         "membership-experiment" => membership::trial::Args::parse(&items[1..]),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        "membership-benchmark" => membership::trial::machine::Args::parse(&items[1..]),
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        "membership-benchmark" => Err(CliError::new(
+            "membership-benchmark requires macOS or Linux",
+        )),
         #[cfg(feature = "compression-trial")]
         "compression-experiment" => parse_fixture_args("compression-experiment", &items[1..]),
         #[cfg(not(feature = "compression-trial"))]
@@ -548,7 +558,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'hosting-experiment', 'scale-experiment', 'repair-experiment', 'coordination-experiment', 'absence-experiment', 'sensitivity-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'membership-benchmark', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'hosting-experiment', 'scale-experiment', 'repair-experiment', 'coordination-experiment', 'absence-experiment', 'sensitivity-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }

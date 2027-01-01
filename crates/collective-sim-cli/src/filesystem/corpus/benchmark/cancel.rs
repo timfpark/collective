@@ -11,7 +11,7 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 static REGISTERED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) fn install() -> Result<(), Error> {
+pub(in crate::filesystem::corpus) fn install() -> Result<(), Error> {
     use signal_hook::consts::{SIGINT, SIGTERM};
 
     let result = REGISTERED.get_or_init(|| {
@@ -29,11 +29,11 @@ pub(super) fn install() -> Result<(), Error> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub(super) fn install() -> Result<(), Error> {
+pub(in crate::filesystem::corpus) fn install() -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn check() -> Result<(), Error> {
+pub(in crate::filesystem::corpus) fn check() -> Result<(), Error> {
     if INTERRUPTED.load(Ordering::Relaxed) {
         return Err("benchmark interrupted by signal".into());
     }

@@ -378,6 +378,13 @@ fn parse_reader(
 }
 
 fn main() -> io::Result<ExitCode> {
+    #[cfg(all(
+        feature = "membership-trial",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    if env::args_os().nth(1).as_deref() == Some(OsStr::new("--membership-trial")) {
+        return session::trial::run();
+    }
     match parse_command(env::args_os().skip(1)) {
         Ok((Command::Help, verbose)) => {
             let code = write_output(HELP.as_bytes())?;
