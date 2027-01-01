@@ -162,6 +162,9 @@ These commands produce separate reports, never inputs to `compare`:
   public data and temporary files, not the network or a disk object store.
   For matched Mac and Raspberry Pi runs, use the
   [FSX-19 runbook and report template](./filesystem-hardware.md).
+- [`mount-benchmark`](./mount-benchmark.md) prepares the personal web
+  and scores a separate Linux trial against the ordinary verified reader.
+  Neither operation mounts anything. Native verification is pending.
 - [`compression-experiment`](./compression-experiment.md) compares leaving
   content alone with adaptive Zstandard, LZ4 and Brotli on the same personal
   web. Enable `compression-trial` for this command and its in-memory

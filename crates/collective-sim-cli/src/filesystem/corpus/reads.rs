@@ -42,15 +42,26 @@ pub(super) const PHASES: [(&str, &str); 4] = [
     ("repeat", "retained"),
 ];
 
-struct Target {
+pub(super) struct Target {
     case: Case,
-    request: Request,
-    parent_listing: usize,
+    pub(super) request: Request,
+    pub(super) parent_listing: usize,
     access: Option<Access>,
 }
 
 impl Target {
-    fn kind(&self) -> &'static str {
+    pub(super) fn lookups(&self) -> Option<&[Cid]> {
+        self.access.as_ref().map(|access| access.cids.as_slice())
+    }
+
+    pub(super) fn fault_cid(&self) -> Result<&Cid, Error> {
+        self.access
+            .as_ref()
+            .ok_or("unsupported fault target")?
+            .fault_cid(self)
+    }
+
+    pub(super) fn kind(&self) -> &'static str {
         if matches!(self.case, Case::Parallel | Case::Batch) {
             match (&self.request.op, &self.request.expected, self.request.fault) {
                 (Op::List(None), Answer::Listing(257, _), _) => return "listing_257",
@@ -88,34 +99,42 @@ struct Plan {
     objects: Objects,
 }
 
+pub(super) fn targets(
+    case: Case,
+    requests: Vec<Request>,
+    graphs: &[Option<Graph>],
+) -> Result<Vec<Target>, Error> {
+    // Even the cache-priming operations have answers frozen by FSX-01.
+    let listings: BTreeMap<_, _> = requests
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r.op, Op::List(None)))
+        .map(|(i, r)| ((r.target, r.path.clone()), i))
+        .collect();
+    let mut targets = Vec::new();
+    for request in requests {
+        let parent = request.path.rsplit_once('/').map_or("", |(p, _)| p);
+        let parent_listing = *listings
+            .get(&(request.target, parent.to_owned()))
+            .ok_or_else(|| format!("no parent listing for '{}'", request.path))?;
+        let playback = matches!(case, Case::PersonalWeb { .. }) && matches!(request.op, Op::Read);
+        let access = graphs[request.target]
+            .as_ref()
+            .map(|graph| Access::plan(graph, &request, playback))
+            .transpose()?;
+        targets.push(Target {
+            case,
+            request,
+            parent_listing,
+            access,
+        });
+    }
+    Ok(targets)
+}
+
 impl Plan {
     fn new(case: Case, requests: Vec<Request>, graphs: Vec<Option<Graph>>) -> Result<Self, Error> {
-        // Even the cache-priming operations have answers frozen by FSX-01.
-        let listings: BTreeMap<_, _> = requests
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| matches!(r.op, Op::List(None)))
-            .map(|(i, r)| ((r.target, r.path.clone()), i))
-            .collect();
-        let mut targets = Vec::new();
-        for request in requests {
-            let parent = request.path.rsplit_once('/').map_or("", |(p, _)| p);
-            let parent_listing = *listings
-                .get(&(request.target, parent.to_owned()))
-                .ok_or_else(|| format!("no parent listing for '{}'", request.path))?;
-            let playback =
-                matches!(case, Case::PersonalWeb { .. }) && matches!(request.op, Op::Read);
-            let access = graphs[request.target]
-                .as_ref()
-                .map(|graph| Access::plan(graph, &request, playback))
-                .transpose()?;
-            targets.push(Target {
-                case,
-                request,
-                parent_listing,
-                access,
-            });
-        }
+        let targets = targets(case, requests, &graphs)?;
         let mut objects = Objects::new();
         for graph in graphs.into_iter().flatten() {
             if case == Case::Catalogs {
@@ -313,10 +332,10 @@ fn run(
     };
     let mut visits = Vec::new();
     for (index, target) in plan.targets.iter().enumerate() {
-        let Some(access) = &target.access else {
+        if target.access.is_none() {
             visits.push(Visit::default());
             continue;
-        };
+        }
         let trial = schedule.map(Trial::new);
         let cold = session(sim, trial.as_ref())?;
         let browse = session(sim, trial.as_ref())?;
@@ -324,7 +343,7 @@ fn run(
         let fault = if let Some(fault) = target.request.fault {
             Some(object_fault(
                 ids[0],
-                access.fault_cid(target)?.clone(),
+                target.fault_cid()?.clone(),
                 fault,
                 trial
                     .as_ref()

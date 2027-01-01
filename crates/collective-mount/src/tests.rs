@@ -9,6 +9,7 @@ use collective_fs::draft::file::MAX_DATA_BYTES;
 use collective_fs::draft::snapshot::{SnapshotEntry, SnapshotLimits, build_snapshot};
 
 use super::*;
+use benchmark::{Answer, Fault, MatchedReader, Query};
 
 const UID: u32 = 123;
 const PART: usize = MAX_DATA_BYTES;
@@ -364,6 +365,128 @@ fn a_bad_second_part_releases_no_first_part_or_cache_claim() {
         view.status().counters.source_requests,
         after.counters.source_requests + 1
     );
+}
+
+#[test]
+fn trial_faults_match_on_the_reader_and_adapter_without_polluting_the_source() {
+    let mut data = vec![7; PART];
+    data.extend_from_slice(b"tail");
+    let source = page(&data);
+    let tail = source
+        .objects
+        .iter()
+        .find(|(_, b)| b.ends_with(b"tail"))
+        .unwrap()
+        .0
+        .clone();
+    let limits = Limits {
+        cold: true,
+        read_ahead: false,
+        ..Limits::default()
+    };
+    for (fault, result) in [
+        (Fault::Missing(tail.clone()), Err(Error::Unavailable)),
+        (Fault::Corrupt(tail.clone()), Err(Error::Corrupt)),
+        (Fault::DropOnce(tail.clone()), Ok(vec![7, b't'])),
+    ] {
+        let mut reader = MatchedReader::new(page(&data), limits, Some(fault.clone())).unwrap();
+        let view = View::trial(UID, vec![("web", page(&data))], limits, Some(fault), true).unwrap();
+        assert_eq!(reader.status().counters.evictions, 1);
+        assert_eq!(view.status().cache_bytes, 0);
+        let fd = file(&view, "web");
+        let offset = PART as u64 - 1;
+        let range = || Query::Range(offset..offset + 2);
+        assert_eq!(
+            reader.query("page", range(), || {}),
+            result.clone().map(Answer::Bytes)
+        );
+        assert_eq!(read(&view, fd, offset, 2), result);
+        let (a, b) = (reader.status(), view.status());
+        assert_eq!(a.requested, b.requested);
+        assert_eq!(a.counters.reply_bytes, b.counters.reply_bytes);
+        for status in [a, b] {
+            let count = 4 + u64::from(result.is_ok());
+            assert_eq!(status.counters.request_bytes, count * 36);
+            assert_eq!(status.counters.source_requests, count);
+            assert_eq!(status.counters.retries, u64::from(result.is_ok()));
+            assert_eq!(status.counters.source_failures, 1);
+            assert_eq!(status.resident.contains(&tail), result.is_ok());
+            assert_eq!(
+                status.counters.delivered_bytes,
+                if result.is_ok() { 2 } else { 0 }
+            );
+        }
+        if result.is_ok() {
+            reader.query("page", range(), || {}).unwrap();
+            read(&view, fd, offset, 2).unwrap();
+            assert_eq!(reader.status().counters.source_requests, 5);
+            assert_eq!(view.status().counters.source_requests, 5);
+        }
+    }
+}
+
+#[test]
+fn trial_drop_cannot_bypass_the_budget_or_offline_mode() {
+    for offline in [false, true] {
+        let source = page(b"post");
+        let fault = Fault::DropOnce(source.root().clone());
+        let limits = Limits {
+            offline,
+            cold: true,
+            wire_bytes_per_second: 36,
+            ..Limits::default()
+        };
+        let mut reader = MatchedReader::new(source, limits, Some(fault)).unwrap();
+        let error = reader.query("page", Query::Read, || {}).unwrap_err();
+        assert_eq!(
+            error,
+            if offline {
+                Error::Unavailable
+            } else {
+                Error::Busy
+            }
+        );
+        let status = reader.status();
+        assert_eq!(status.cache_bytes, 0);
+        assert_eq!(status.counters.request_bytes, if offline { 0 } else { 36 });
+        assert_eq!(status.counters.retries, 0);
+    }
+}
+
+#[test]
+fn a_withheld_parent_is_never_a_miss_and_background_costs_are_in_the_totals() {
+    let source = page(b"present");
+    let fault = Fault::Missing(source.root().clone());
+    let limits = Limits {
+        cold: true,
+        ..Limits::default()
+    };
+    let mut reader = MatchedReader::new(page(b"present"), limits, Some(fault.clone())).unwrap();
+    assert_eq!(
+        reader.query("absent", Query::Lookup, || {}),
+        Err(Error::Unavailable)
+    );
+    let view = View::trial(UID, vec![("web", source)], limits, Some(fault), true).unwrap();
+    let result = view.dispatch_from(
+        UID,
+        1,
+        true,
+        Operation::Lookup {
+            parent: ROOT,
+            name: b"web",
+        },
+        |r| r,
+    );
+    assert_eq!(result.unwrap_err(), Error::Unavailable);
+    let status = view.status();
+    assert_eq!(status.requested, reader.status().requested);
+    assert_eq!(status.counters.source_requests, 1);
+    assert_eq!(status.counters.background_source_requests, 1);
+    assert_eq!(
+        status.counters.background_wire_bytes,
+        status.counters.request_bytes
+    );
+    assert!(status.resident.is_empty() && reader.status().resident.is_empty());
 }
 
 #[test]
@@ -886,4 +1009,105 @@ fn failed_invalidation_closes_access_instead_of_reporting_success() {
     assert!(notified);
     assert_eq!(read(&view, survivor, 0, 1), Err(Error::Stale));
     assert_eq!(read(&view, fd, 0, 1), Err(Error::Stale));
+}
+
+#[test]
+fn operator_trial_view_serves_over_512_source_requests_without_wedging() {
+    let entries: Vec<_> = (0..256usize)
+        .map(|i| {
+            (
+                format!("photos/coast/photo-{i:03}.jpg"),
+                vec![i as u8; 5 * 1024],
+            )
+        })
+        .collect();
+    let files: Vec<_> = entries
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    let view = View::trial(
+        UID,
+        vec![("web", page(b"Hello\n")), ("photos", snapshot(&files))],
+        Limits::default(),
+        None,
+        false,
+    )
+    .unwrap();
+    let photos = lookup(&view, ROOT, "photos").unwrap();
+    let dir = lookup(&view, photos, "photos").unwrap();
+    let coast = lookup(&view, dir, "coast").unwrap();
+    for (i, (_, expected)) in entries.iter().enumerate() {
+        let name = format!("photo-{i:03}.jpg");
+        let node = lookup(&view, coast, &name).unwrap();
+        let handle = open(&view, node, File).unwrap();
+        assert_eq!(read(&view, (node, handle), 0, 5 * 1024).unwrap(), *expected);
+        view.release(node, handle).unwrap();
+    }
+    view.change(Change::Switch("web", page(b"Updated\n")), |_| Ok(()))
+        .unwrap();
+    assert_eq!(read(&view, file(&view, "web"), 0, 8).unwrap(), b"Updated\n");
+    let status = view.status();
+    assert!(status.counters.source_requests > 512);
+    assert_eq!(status.counters.busy, 0);
+    assert!(status.requested.is_empty());
+    assert!(!status.resident.is_empty());
+}
+
+#[test]
+fn four_kib_reads_without_read_ahead_finish_eight_mib_track_while_source_rate_limit_holds() {
+    let mut track = Vec::with_capacity(8 * PART + 17);
+    for part in 0..8u8 {
+        track.extend(std::iter::repeat_n(part.wrapping_add(1), PART));
+    }
+    track.extend_from_slice(&[b'!'; 17]);
+
+    let limits = Limits {
+        cold: true,
+        read_ahead: false,
+        ..Limits::default()
+    };
+    let view = View::trial(
+        UID,
+        vec![("web", snapshot(&[("music/track.flac", &track)]))],
+        limits,
+        None,
+        true,
+    )
+    .unwrap();
+    let root = lookup(&view, ROOT, "web").unwrap();
+    let music = lookup(&view, root, "music").unwrap();
+    let node = lookup(&view, music, "track.flac").unwrap();
+    let fd = (node, open(&view, node, File).unwrap());
+    let mut assembled = Vec::with_capacity(track.len());
+    for offset in (0..track.len() as u64).step_by(4096) {
+        assembled.extend(read(&view, fd, offset, 4096).unwrap());
+    }
+    assert_eq!(assembled, track);
+    let status = view.status();
+    assert_eq!(status.counters.reads, 2049);
+    assert_eq!(status.counters.source_requests, 12);
+    assert_eq!(status.counters.busy, 0);
+    assert_eq!(status.counters.prefetch_charged, 0);
+
+    let tight = Limits {
+        cold: true,
+        read_ahead: false,
+        source_requests_per_second: 4,
+        ..Limits::default()
+    };
+    let limited = View::trial(
+        UID,
+        vec![("web", snapshot(&[("music/track.flac", &track)]))],
+        tight,
+        None,
+        true,
+    )
+    .unwrap();
+    let root = lookup(&limited, ROOT, "web").unwrap();
+    let music = lookup(&limited, root, "music").unwrap();
+    let node = lookup(&limited, music, "track.flac").unwrap();
+    let fd = (node, open(&limited, node, File).unwrap());
+    assert_eq!(read(&limited, fd, 0, 4096).unwrap(), &track[..4096]);
+    assert_eq!(read(&limited, fd, 4096, 4096).unwrap(), &track[4096..8192]);
+    assert_eq!(read(&limited, fd, PART as u64, 4096), Err(Error::Busy));
 }
