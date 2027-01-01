@@ -136,6 +136,13 @@ counts or the first differing output byte. Negative checks substitute
 a sibling CID, change a byte and add a request to a cached read.
 This checks behavior, not elapsed time, disk durability or live Tor.
 
+The same target includes a separate
+[membership trial](../../../collective-fs/docs/external/README.md#temporary-snapshot-membership)
+test. It compares root verification, cold and warm reads and resource
+counts in simulation and against a confirmed loopback share. Leaving
+the trial reader must not withdraw that share. This test does not change
+the preview's eight-reader limit or qualify higher limits.
+
 ## Single-object exchange
 
 From the repository root:

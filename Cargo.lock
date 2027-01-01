@@ -493,7 +493,7 @@ dependencies = [
  "collective-transport",
  "collective-working-folder",
  "futures-util",
- "nix",
+ "nix 0.31.4",
  "rustix",
  "serde",
  "serde_json",
@@ -507,6 +507,7 @@ name = "collective-fs"
 version = "0.1.0"
 dependencies = [
  "collective-object",
+ "collective-runtime",
  "serde_json",
  "zeroize",
 ]

@@ -77,6 +77,31 @@ first. Publication is up to the caller. An error returns neither part.
 The [draft format](../../../../spec/formats/draft-entity-v0.md) requires
 explicit draft permission. It is not for durable data or real secrets.
 
+## Temporary snapshot membership
+
+Enable `collective-fs`'s **`membership-trial`** feature in a measurement
+driver, not the shipped command. [ADR 0045](../../../../docs/adrs/0045-joined-snapshot-membership.md)
+keeps the eight-reader preview as the control. Create one in-memory
+[`Catalog`](../../src/draft/membership.rs) per owner.
+
+- Parse the entire [public loopback link](../../src/draft/link.rs) at
+  both ends. `prepare` checks just the root directory. Check the proposed
+  root and alias before `commit`; drop the proposal to cancel. A repeat
+  returns the existing name without adopting a different source.
+- `select` captures the generation, root, source, policy and relative
+  path. Use `run` for an immediate result or `deliver` for a cancellable
+  handoff. The [driver](../../src/draft/membership/work.rs) supplies
+  the clock and one bounded fetch by bare CID. Neither lookup nor
+  verification grants permission to serve.
+- `status`, `detail`, `by_root` and `cached` are local observations.
+  Pull `aliases` through the `None` end marker. Discard an incomplete
+  listing on `Changed`. `leave` drains one join before freeing its name.
+  Dropping the owner forgets everything.
+
+Run `cargo test --locked -p collective-fs --features membership-trial --test membership`.
+The [parity check](../../../collective-parity/docs/external/README.md#verified-filesystem-reads)
+also exercises the same interface over simulation and loopback HTTP.
+
 ## Experimental inline cutoffs
 
 For the [sizing comparison](../../../collective-sim-cli/docs/external/filesystem-sizes.md),

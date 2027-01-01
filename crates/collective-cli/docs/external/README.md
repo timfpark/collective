@@ -426,8 +426,8 @@ together across all names. `Busy` means try again later. For
 replacing another reader.
 
 An idle reader still uses a slot even if its root leaves the cache.
-[Joining more snapshots without keeping readers running](../../../../docs/adrs/0045-joined-snapshot-membership.md)
-is a design, not an option in this preview.
+The [trial of joining more snapshots](../../../collective-fs/docs/external/README.md#temporary-snapshot-membership)
+is not an option in this preview.
 
 Use exactly one address: `127.0.0.1` or `[::1]` with a decimal port from
 `1` to `65535` and no leading zeros. Keep the fields in the order shown,

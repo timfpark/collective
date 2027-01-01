@@ -2,8 +2,8 @@
 
 - **Kind:** `binary`
 - **Runtime:** `io`
-- **Workspace dependencies:** [`collective-object`](../collective-object/README.md);
-  on Linux and macOS, [`collective-fs`](../collective-fs/README.md),
+- **Workspace dependencies:** [`collective-object`](../collective-object/README.md),
+  [`collective-fs`](../collective-fs/README.md); on Linux and macOS,
   [`collective-host`](../collective-host/README.md),
   [`collective-http`](../collective-http/README.md),
   [`collective-runtime`](../collective-runtime/README.md),
