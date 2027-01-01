@@ -57,6 +57,9 @@ to see uncertainty and series changes without a performance floor.
 The [retained access companion](../crates/collective-sim-cli/docs/external/reports.md#retained-access-and-revocation)
 checks draft grants and forward revocation on generated editions. Neither
 report is a baseline, milestone or Stage 2 input.
+The separate [fairness experiment](../crates/collective-sim-cli/docs/external/fairness-experiment.md)
+measures capacity and sender load per simulated host without scoring or
+activating Dimension 5.
 
 ## Running suites and comparisons locally
 

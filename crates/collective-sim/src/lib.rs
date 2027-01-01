@@ -36,6 +36,7 @@
 //!   [`TraceFingerprint`]: ordered structured trace log and canonical SHA-256
 //!   fingerprinting.
 
+mod activity;
 pub mod error;
 pub mod executor;
 pub mod host;
@@ -44,6 +45,7 @@ pub mod simulator;
 pub mod store;
 pub mod trace;
 
+pub use activity::{HostActivity, UploadSpan};
 pub use error::SimError;
 pub use executor::{EventId, SimClock, SimScheduler, TieBreakingMode};
 pub use host::{

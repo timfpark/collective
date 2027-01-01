@@ -35,6 +35,11 @@ injection, reads, writes and durability probes; never retry as a draft.
 - **Permanent departure:** Cancel work and erase both snapshots. `Departed`
   is terminal, even for callers holding an old store handle.
 
+For opt-in [host activity](../../src/activity.rs), update the live peak
+on successful growth and recovery, the durable peak on flush. Keep both
+across erasure. Open and close online intervals on the actual network
+state transitions, not on proposed outage schedules.
+
 ## Follow a peer call
 
 - [`network`](../../src/network/mod.rs): `SimNetwork` owns host registration,
@@ -69,6 +74,10 @@ injection, reads, writes and durability probes; never retry as a draft.
 - [`queue`](../../src/network/queue.rs): `deliver_wire_frame` pipelines the
   sender's uplink and receiver's downlink through separate FIFO queues.
   Tor adds a queue per circuit direction. Cancellation frees slots immediately.
+  Only the physical uplink records upload spans. Include partial bytes
+  at cancellation or the [closing cut](../../tests/network_transport/telemetry_and_determinism.rs)
+  without completing the transfer. Merge adjacent spans only when integer
+  serialization would agree at every intermediate instant.
 - [`stream`](../../src/network/stream.rs): `SimChunkStream` pulls one chunk
   at a time. On early drop, cancel the handler before dropping its stream;
   on clean EOF, disarm the cancellation guard.

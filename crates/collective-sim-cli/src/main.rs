@@ -12,7 +12,7 @@
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
 //!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `membership-experiment`, `filesystem-experiment`, `directory-experiment`,
 //!   `filesystem-benchmark`, `compression-experiment`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
-//!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`,
+//!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`, `fairness-experiment`,
 //!   `publication-experiment`, `catch-up-experiment`, `recipient-experiment`, `content-encryption-experiment`, `dpc-experiment`,
 //!   `calendar-experiment`, `compare`, `product-evidence`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
@@ -74,7 +74,7 @@
 //!   Merkle-path survival verification and retirement orphan reconciliation
 //!   (`survival.rs`), bounded exact post-departure redundancy placement search
 //!   (`placement.rs`), opt-in whole-DAG replica timelines (`observer/replicas.rs`),
-//!   durable storage attribution (`observer/storage.rs`),
+//!   durable storage attribution (`observer/storage.rs`), per-host load (`observer/fairness.rs`),
 //!   and separated unit tests (`tests.rs`).
 //! - `suite`: ADR 0008 `smoke`, `full`, and `holdout` suite orchestration with
 //!   repeatable `--scenario` filtering, `--extra-seeds` holdout injection,
@@ -231,6 +231,9 @@ fn main() -> ExitCode {
         }
         Ok(CliCommand::TrafficExperiment { seeds, output }) => {
             finish_experiment(traffic::execute(&seeds, output.as_deref()))
+        }
+        Ok(CliCommand::FairnessExperiment { seeds, output }) => {
+            finish_experiment(stage2::fairness::execute(&seeds, output.as_deref()))
         }
         Ok(CliCommand::PublicationExperiment { output }) => {
             finish_experiment(filesystem::corpus::publication::execute(output.as_deref()))

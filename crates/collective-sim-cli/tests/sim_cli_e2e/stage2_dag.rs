@@ -168,6 +168,102 @@ fn replica_experiment_replays_the_control_and_reconciles_sparse_holder_changes()
 }
 
 #[test]
+fn fairness_experiment_joins_measured_sender_totals_and_preserves_departed_hosts() {
+    let dir = TempTestDir::new("fairness-experiment");
+    let run = |cmd: &str| {
+        let path = dir.path("report.json");
+        let output = Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args([cmd, "--seeds=1000", "--output"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_compare_succeeded(cmd, &output);
+        let text = fs::read_to_string(path).unwrap();
+        assert!(!text.contains("oak-central") && !text.contains("cedar-uni"));
+        TestJson::parse_and_assert_canonical_key_order(&text)
+    };
+    let load = run("fairness-experiment");
+    let traffic = run("traffic-experiment");
+    let report = load.obj();
+    assert_eq!(
+        report["scenario_manifest_sha256"],
+        traffic.obj()["scenario_manifest_sha256"]
+    );
+    assert!(report["observation_parity"].as_bool());
+    assert_eq!(report["runs"].arr().len(), 2);
+    for (i, profile) in ["direct", "tor"].iter().enumerate() {
+        let measured = report["runs"].arr()[i].obj();
+        let charges = traffic.obj()["runs"].arr()[i].obj();
+        for key in [
+            "seed",
+            "link_profile_sha256",
+            "trace_fingerprint",
+            "trace_events",
+        ] {
+            assert_eq!(measured[key], charges[key]);
+        }
+        let window = measured["measurement"].obj();
+        let traffic = charges["traffic"].obj();
+        assert_eq!(measured["profile"].as_str(), *profile);
+        for key in ["t_warm_ns", "t_end_ns"] {
+            assert_eq!(window[key], traffic[key]);
+        }
+        assert_eq!(
+            window["sender_only_bytes"],
+            traffic["measurement"].obj()["total"].obj()["sender_only_bytes"]
+        );
+        let hosts = window["per_host"].arr();
+        assert_eq!(hosts.len(), 20);
+        for (index, row) in hosts.iter().enumerate() {
+            let host = row.obj();
+            let costs = traffic["per_host"].arr()[index].obj();
+            assert_eq!(host["host"], costs["host"]);
+            let bytes = costs["measurement"].obj()["total"].obj();
+            assert_eq!(host["egress_bytes"], bytes["tx_bytes"]);
+            assert_eq!(host["ingress_bytes"], bytes["rx_bytes"]);
+            let bps = host["uplink_bps"].as_u128();
+            let sent_at = |t: u128| {
+                host["upload_spans"]
+                    .arr()
+                    .iter()
+                    .map(|p| {
+                        let elapsed = t.saturating_sub(p.arr()[0].as_u128());
+                        (elapsed * bps / 8_000_000_000).min(p.arr()[1].as_u128())
+                    })
+                    .sum::<u128>()
+            };
+            assert_eq!(
+                sent_at(window["t_end_ns"].as_u128()) - sent_at(window["t_warm_ns"].as_u128()),
+                bytes["tx_bytes"].as_u128()
+            );
+            let online: u64 = host["online_intervals_ns"]
+                .arr()
+                .iter()
+                .map(|p| p.arr()[1].as_u64() - p.arr()[0].as_u64())
+                .sum();
+            assert_eq!(host["online_ns"].as_u64(), online);
+            assert_eq!(host["capacity_bps_ns"].as_u128(), bps * u128::from(online));
+        }
+        let publisher = hosts[0].obj();
+        assert_eq!(publisher["end_state"].as_str(), "departed");
+        assert_eq!(publisher["online_ns"].as_u64(), 275_000_000_000);
+        assert!(publisher["peak_durable_bytes"].as_u64() > 0);
+        assert_eq!(publisher["pinned_count"].as_u64(), 3);
+        assert_eq!(publisher["pinned_evictions"].as_u64(), 0);
+        let nat = hosts[10].obj();
+        assert_eq!(nat["inbound_eligible"].as_bool(), *profile == "tor");
+        assert_eq!(nat["eligible_online_ns"].as_u64() > 0, *profile == "tor");
+    }
+    assert_eq!(
+        run_cli(&["fairness-experiment", "--seeds=90000"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
 fn traffic_experiment_joins_every_charge_to_a_bounded_attempt() {
     let dir = TempTestDir::new("traffic-experiment");
     let path = dir.path("traffic.json");

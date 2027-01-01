@@ -2,6 +2,7 @@
 //! `Stage2ObserverState`), active edition state (`LogicalLeafEntry`,
 //! `ActiveEdition`), and `SamplingLocalStore` wrapper (ADR 0008).
 
+pub(crate) mod fairness;
 pub(crate) mod replicas;
 pub(crate) mod storage;
 
@@ -189,6 +190,7 @@ struct ActiveEditTracker {
 
 struct Stage2ObserverState {
     traffic: Option<Probe>,
+    fairness: Option<fairness::Capture>,
     honest_stores: BTreeMap<HostId, SimLocalStore>,
     honest_transports: BTreeMap<HostId, SimPeerTransport>,
     sleeping_hosts: BTreeSet<HostId>,
@@ -481,6 +483,7 @@ impl Stage2Observer {
         Self {
             inner: Arc::new(Mutex::new(Stage2ObserverState {
                 traffic: None,
+                fairness: None,
                 honest_stores,
                 honest_transports,
                 sleeping_hosts: BTreeSet::new(),
@@ -763,22 +766,16 @@ impl Stage2Observer {
         if !usage.is_within_budget() || durable_bytes > usage.budget_bytes {
             state.departed_budget_violations = state.departed_budget_violations.saturating_add(1);
         }
-        let durable_pins = store.durable_pinned_cids();
-        let live_cids = store.live_object_cids();
-        if let Some(expected_pins) = state.expected_pinned_cids.get(&host_id).cloned() {
-            let expected_present = state
-                .expected_pinned_objects
-                .get(&host_id)
-                .cloned()
-                .unwrap_or_default();
-            for pin_cid in &expected_pins {
-                let pin_intact = durable_pins.contains(pin_cid);
-                let obj_intact = !expected_present.contains(pin_cid)
-                    || (store.contains_durable_object(pin_cid) && live_cids.contains(pin_cid));
-                if !pin_intact || !obj_intact {
-                    state.departed_pinned_evictions =
-                        state.departed_pinned_evictions.saturating_add(1);
-                }
+        if let Some(expected) = state.expected_pinned_cids.get(&host_id) {
+            let present = state.expected_pinned_objects.get(&host_id);
+            let checked_present = present.is_some();
+            let evictions = pinned_evictions(&store, &store.live_object_cids(), expected, present);
+            state.departed_pinned_evictions =
+                state.departed_pinned_evictions.saturating_add(evictions);
+            if checked_present && let Some(capture) = &mut state.fairness {
+                capture
+                    .departed_pins
+                    .insert(host_id, (usage.pinned_count, evictions));
             }
         }
         for cid in store.durable_object_cids() {
@@ -1375,6 +1372,23 @@ impl Stage2Observer {
             sleep_outages: state.sleep_outages.clone(),
         })
     }
+}
+
+pub(crate) fn pinned_evictions(
+    store: &SimLocalStore,
+    live_cids: &BTreeSet<Cid>,
+    expected: &BTreeSet<Cid>,
+    expected_present: Option<&BTreeSet<Cid>>,
+) -> u64 {
+    let durable_pins = store.durable_pinned_cids();
+    expected
+        .iter()
+        .filter(|cid| {
+            !durable_pins.contains(*cid)
+                || (expected_present.is_some_and(|set| set.contains(*cid))
+                    && !(store.contains_durable_object(cid) && live_cids.contains(*cid)))
+        })
+        .count() as u64
 }
 
 // ---------------------------------------------------------------------------

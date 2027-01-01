@@ -13,6 +13,7 @@ use collective_runtime::{
 };
 use collective_transport::{OperationId, PeerHandler, PeerId, ReachabilityMode};
 
+use crate::activity::{HostActivity, UplinkCapture};
 use crate::error::SimError;
 use crate::executor::{
     EventId, PoppedWork, SimClock, SimCore, SimScheduler, SimTaskSpawner, TieBreakingMode,
@@ -610,6 +611,35 @@ impl Simulator {
     #[must_use]
     pub fn network_telemetry(&self) -> NetworkTelemetrySnapshot {
         self.network.telemetry_snapshot()
+    }
+
+    /// Start a fresh observation of this physical slot, including the current
+    /// storage usage and any transmission in progress. At most `max_spans`
+    /// online periods and upload spans combined are retained for this host.
+    pub fn begin_host_activity(&mut self, id: HostId, max_spans: usize) -> Result<(), SimError> {
+        let host = self.hosts.get(&id).ok_or(SimError::UnknownHost(id))?;
+        let uplink = self
+            .network
+            .host_uplink(id)
+            .ok_or(SimError::UnknownHost(id))?;
+        let bps = self.host_network_profile(id)?.access_link().uplink_bps;
+        host.store.begin_usage_capture()?;
+        uplink.begin_capture(UplinkCapture::new(
+            self.now(),
+            host.state.is_running(),
+            bps,
+            max_spans,
+        ));
+        Ok(())
+    }
+
+    /// Stop observation without committing or cancelling in-flight work.
+    /// Works after departure. `None` means there was no active observation;
+    /// reject [`HostActivity::truncated`] before using the timeline.
+    pub fn take_host_activity(&mut self, id: HostId) -> Option<HostActivity> {
+        let now = self.now();
+        let capture = self.network.host_uplink(id)?.take_capture(now)?;
+        Some(capture.finish(now, self.hosts.get(&id)?.store.take_usage_capture()?))
     }
 
     /// Ordered observations of scoped traffic for the scenario driver only.
