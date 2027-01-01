@@ -43,6 +43,28 @@ impl Review {
 /// Only a local yes or a matching COMMIT on the selected stream grants consent.
 struct Consent(Review);
 
+#[cfg(feature = "membership-trial")]
+impl Catalog {
+    /// The driver can confirm only this synthetic tree, never a path or reader bytes.
+    pub(super) async fn trial_notices(&self, expected: Cid) -> Reply<()> {
+        let entries = Entries::from([("hours.txt".into(), Some(b"9-12\n".to_vec()))]);
+        let tree = Tree::verify(
+            import::build(&entries).map_err(|_| Rejection::Failed)?,
+            &entries,
+        )?;
+        let slot = self.reserve("notices")?;
+        let review = Review {
+            id: slot.work.id,
+            name: "notices".into(),
+            root: expected,
+        };
+        slot.stage(&review, tree)?;
+        slot.activate(Consent(review), LoopbackTcpListener::bind)
+            .await?;
+        Ok(())
+    }
+}
+
 struct Frozen {
     path: PathBuf,
     entries: Entries,

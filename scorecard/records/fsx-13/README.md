@@ -14,9 +14,9 @@ request limits. It extends the comparison to a different layout: only
 adaptive directories with adaptive file manifests met both limits and
 the capacity requirement.
 
-[Adoption (#218)](https://github.com/timfpark/collective/issues/218)
-remains a separate human decision. It still needs [the user trial](https://github.com/timfpark/collective/issues/209)
-and representative small-machine and cold-storage measurements.
+[ADR 0046](../../../docs/adrs/0046-adaptive-public-filesystem.md)
+records the later [#218 decision](https://github.com/timfpark/collective/issues/218)
+on that different combination. The rejection here still stands.
 
 ## Verdicts
 
