@@ -109,7 +109,12 @@ impl Session {
 
     fn reserve(&self, pending: PendingPages, root_len: usize) -> Result<u64> {
         let pages = pending.projected(page_count(&self.db.conn)?, root_len)?;
-        capacity::reserve(&self.db.files.dir, self.live.limits.disk, pages, false)?;
+        capacity::reserve(
+            &self.db.files.dir,
+            self.live.limits.disk,
+            pages,
+            Some(&self.db.files.name),
+        )?;
         Ok(pages)
     }
 
@@ -304,7 +309,12 @@ impl Session {
         // if SQLite needed more structural pages than the staging estimate.
         let pages = page_count(&tx)?;
         if pages > reserved {
-            capacity::reserve(&self.db.files.dir, self.live.limits.disk, pages, false)?;
+            capacity::reserve(
+                &self.db.files.dir,
+                self.live.limits.disk,
+                pages,
+                Some(&self.db.files.name),
+            )?;
         }
         self.lease.recheck()?;
         self.db.files.check()?;

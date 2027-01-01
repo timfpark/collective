@@ -13,7 +13,8 @@ or saves an edition.
 | [List a directory or open a file](#joining-and-dispatch) | [`Joined::list`](../../src/session/reader.rs) and [`open::read`](../../src/session/open.rs) | [Listings](../../src/session/tests/join.rs), [joined and one-shot reads](../../src/session/tests/open.rs) |
 | [Share a snapshot](#sharing-and-withdrawal) | [`share::review`](../../src/session/share.rs) checks the [frozen directory](../../src/session/share/tree.rs) before the [catalog](../../src/session/share/catalog.rs) can activate a [peer listener](../../src/session/share/peer.rs). | [Import limits](../../src/import/tests.rs), [consent and withdrawal](../../src/session/tests/serve.rs), [grant isolation](../../src/session/share/catalog/tests.rs) |
 | [Choose or stop the session owner](#account-only-control) | [`registry::select`](../../src/session/registry.rs) and [private control](../../src/control.rs) | [Ownership and shutdown](../../src/session/tests.rs), [socket safety](../../src/control/tests.rs) |
-| [Prepare or check protected storage](#protected-storage) | [`storage::run`](../../src/session/storage/mod.rs) | [Consent, locking and reopening](../../src/session/storage/tests.rs) |
+| [Manage protected storage](#protected-storage) | [`storage::run`](../../src/session/storage/mod.rs) | [Consent, locking, rotation and retirement](../../src/session/storage/tests.rs) |
+| [Review publisher authority (internal only)](#publisher-identity) | [Publisher owner](../../src/session/storage/publisher/mod.rs) | [Isolated custody, release and recovery](../../src/session/storage/tests/publishing.rs) |
 | [Review a working folder (internal only)](#reviewing-the-whole-folder) | [`Base::read`](../../src/working_folder/review/base.rs), then [`ReviewFolder::review` and `Review::revalidate`](../../src/working_folder/review.rs) | [Offline base, exclusions and changed files](../../src/working_folder/tests/review.rs) |
 | [Check the walkthrough](#walkthrough-evidence) | [Action counter](../../tests/walkthrough/task/mod.rs) and [recorder](../../tests/walkthrough/evidence.rs) | [Synthetic traces](../../tests/walkthrough/task/tests.rs), [installed binary](../../tests/walkthrough.rs) |
 
@@ -204,9 +205,11 @@ Other platforms have no control channel or network fallback.
   to the caller. Discover without creating, keep the selected connection
   or recheck standalone ownership under the gate **after** consent.
   Never hold that gate across review, key service calls or storage I/O.
-- [Storage control](../../src/control/storage.rs) extends the private
-  exchange for review and one vault question. Only the bounded operation,
-  reviewed settings, confirmation and a closed result cross the socket.
+- [Storage control](../../src/control/storage.rs) keeps one private
+  exchange across review and vault confirmations. Setup asks once;
+  rotation, retirement and new publisher setup ask separately for each
+  created or deleted key. Only the bounded operation, reviewed settings,
+  location identity, confirmations and a closed result cross the socket.
   Reject lost replies without trying another owner. Map failures to
   [safe guidance](../../src/session/storage/failure.rs) before sending.
 - The [owner](../../src/session/storage/owner.rs) moves the handle and
@@ -216,6 +219,11 @@ Other platforms have no control channel or network fallback.
   before opening a provider. Recheck [Linux settings](../../src/session/storage/enrollment.rs)
   and the clean authenticated inventory on reuse. Do not bind the store
   to the preview engine.
+- Bind rotation and retirement review to the same directory and retirement
+  state under that lock. Create each change's vault callback for the
+  current caller, even on a warm host. [Pending rotation](../../../collective-storage-fs/docs/internal/README.md#account-store)
+  allows use but changes `rotate` into cleanup only. Finishing retirement
+  releases only the store slot, not the host.
 - [Tests](../../src/session/storage/tests.rs) use a scripted provider,
   protected memory, real directory locks and Unix sockets. Keep disposable
   disk tests in [parity](../../../collective-parity/docs/external/storage-parity.md).
@@ -231,6 +239,37 @@ Other platforms have no control channel or network fallback.
   tips, independent history pins without catalog proof, conflicts or
   gaps keep the authenticated write block. Never let an archive path
   select the original account or trigger a rebind.
+
+## Publisher identity
+
+Internal only. [ADR 0033](../../../../docs/adrs/0033-public-releases-and-local-history.md#who-can-sign-and-what-advances)
+requires a separate decision before the first release. No preview command
+invokes `publisher_identity`. Never infer authority from a name, link,
+join, folder registration or saved commit.
+
+- [Review](../../src/session/storage/publisher/review.rs) the account,
+  registered folder, saved edition and relative selection (`.` for all),
+  public audience, collection ID, policy and key fingerprints at the
+  calling terminal. Compare the offline fingerprint independently.
+  No provider selectors, raw keys or signing permits in replies.
+- [Verify](../../src/session/storage/publisher/policy.rs) retained or
+  explicitly supplied public v1 evidence offline. Check both branches
+  from genesis, retain verified advances even on revocation and freeze on
+  a verified dispute. Reopen the exact daily items in the same account.
+- [Records](../../src/session/storage/publisher/records.rs) distinguish
+  unbound credentials from the one-to-one mapping of folder key and
+  subtree to collection. A later save changes the review, not that mapping.
+  `review` returns in-process consent. Recheck with `prepare_install` under
+  the owner gate. Stage the returned puts **only with the first release**
+  through its single flush. The release coordinator must still resolve
+  the named directory in the saved tree, review disclosure and obtain
+  signing consent. Only the synthetic tests supply a release here.
+- [Recovery](../../src/session/storage/publisher/recovery.rs) reserves a
+  replacement for a missing publisher. Confirm the exact successor before
+  using the daily governor or installing an externally endorsed policy.
+  Preserve the collection ID and public history. Stop on a partial
+  provider write, invalid proof, changed authority or uncertain outcome.
+  Signed macOS and enrolled Linux restart tests remain hardware gates.
 
 ## Session lifetime
 
@@ -410,6 +449,13 @@ dials. A separate same-account test joins a different snapshot under the
 same name and checks that only the confirmed share remains fetchable.
 Other checks inject corrupt bytes, exceed the reader's cache
 limit and ask for a cached object back over an outbound connection.
+
+The [two-snapshot walkthrough](../../../../docs/adrs/0028-browsing-joined-collections.md#how-to-check-the-decision)
+uses a separate observer for each publisher. In both ownership modes it
+checks overlapping paths, a failed join, a corrupt final file part and
+an outage. An independent client reads the confirmed `notices` share,
+but its listener returns empty `404` replies for reader-only objects.
+This test is separate from the recorded visitor tasks.
 
 Inspect live sockets using `/proc` on Linux or `/usr/sbin/lsof` on macOS,
 with the confirmed share as a positive control. Check child process groups,

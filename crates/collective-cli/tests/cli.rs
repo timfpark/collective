@@ -86,6 +86,8 @@ fn clean_install_runs_without_setup_and_removes_completely() {
         "stop --recover-stale",
         "storage init",
         "storage status",
+        "storage rotate",
+        "storage retire",
         "storage backup <archive> --key-fd <fd>",
         "storage restore <archive> --key-fd <fd> --store-dir",
         "storage reconcile",
@@ -278,6 +280,34 @@ fn recovery_requires_explicit_private_input_and_cannot_be_approved_by_a_pipe() {
         assert!(output.stdout.is_empty());
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains("terminal") && !error.contains("not-for-display"));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn changes_refuse_piped_consent_and_setup_options_before_discovery() {
+    for action in ["rotate", "retire"] {
+        assert_rejected(&["storage", action, "--yes"], "storage rotate");
+        assert_rejected(
+            &["storage", action, "--disk-limit", "1GiB"],
+            "storage retire",
+        );
+        for flags in [&[][..], &["--non-interactive"]] {
+            let output = run_command(
+                profile::command(BIN)
+                    .args(["storage", action, "--store-dir", "/not-for-display"])
+                    .args(flags)
+                    .env("COLLECTIVE_CONTROL_DIR", BIN)
+                    .stdin(std::process::Stdio::null()),
+            )
+            .unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            assert!(output.stdout.is_empty());
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                error.contains("confirmation in a terminal") && !error.contains("not-for-display")
+            );
+        }
     }
 }
 

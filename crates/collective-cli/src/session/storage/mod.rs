@@ -8,6 +8,7 @@ mod enrollment;
 mod failure;
 mod offline;
 mod owner;
+pub(crate) mod publisher;
 #[cfg(test)]
 mod tests;
 
@@ -17,9 +18,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{Error, Interrupt, Owner, STATUS, STOP, prompt, registry};
-use crate::control::{Rejection, Request, Response, Server, StorageClient};
+use crate::control::{
+    Rejection, Request, Response, Server, StorageClient, StorageQuestion, VaultQuestion,
+};
 pub(crate) use args::Command;
-use args::{Ceilings, Setup, display_size, valid_path};
+use args::{Ceilings, Intent, Setup, display_size, valid_path};
 pub(crate) use failure::Failure;
 pub(super) use owner::Account;
 
@@ -63,20 +66,111 @@ struct Approval {
     settings: enrollment::Proposal,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+enum Change {
+    Rotate,
+    Retire,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Reviewed {
+    directory: (u64, u64),
+    retiring: bool,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 enum Action {
     Verify { non_interactive: bool },
     Prepare(Box<Approval>),
+    Change(Change, Reviewed),
+    Publisher(Box<publisher::Request>),
 }
 
-#[cfg(any(target_os = "linux", test))]
 impl Action {
+    #[cfg(any(target_os = "linux", test))]
     fn interactive(&self, owner_terminal: bool) -> bool {
         match self {
-            Self::Prepare(_) => true,
+            Self::Prepare(_) | Self::Change(..) | Self::Publisher(_) => true,
             Self::Verify { non_interactive } => owner_terminal && !non_interactive,
         }
+    }
+
+    fn questions(&self) -> Questions {
+        use VaultQuestion::*;
+        let plans: &'static [&'static [VaultQuestion]] = match self {
+            Self::Verify { .. } => &[],
+            Self::Prepare(_) => &[&[Created]],
+            Self::Change(Change::Rotate, _) => &[&[Created, Deleted], &[Deleted]],
+            Self::Change(Change::Retire, _) => &[&[Deleted, Deleted]],
+            Self::Publisher(request) => match request.destination {
+                publisher::Destination::New { .. } => &[&[Created, Created]],
+                publisher::Destination::PrepareReplacement { .. } => &[&[Created]],
+                _ => &[],
+            },
+        };
+        Questions {
+            plans,
+            asked: Vec::new(),
+            declined: false,
+            reviewed: None,
+        }
+    }
+
+    fn accepts(
+        &self,
+        report: Report,
+        answers: &[VaultQuestion],
+        reviewed: Option<publisher::Status>,
+    ) -> bool {
+        use VaultQuestion::*;
+        let saved = |expected: &[VaultQuestion]| {
+            answers == expected || (!cfg!(target_os = "linux") && answers.is_empty())
+        };
+        match (self, report) {
+            (
+                Self::Verify { .. },
+                Report::Verified | Report::Absent | Report::Pending(_) | Report::ReadOnly { .. },
+            ) => answers.is_empty(),
+            (Self::Prepare(_), Report::Prepared) => saved(&[Created]),
+            (Self::Change(Change::Rotate, _), Report::Rotated) => saved(&[Created, Deleted]),
+            (Self::Change(Change::Rotate, _), Report::Cleaned(_)) => saved(&[Deleted]),
+            // A retry after the last confirmed removal can have just an empty directory left.
+            (Self::Change(Change::Retire, review), Report::Retired) => {
+                saved(&[Deleted])
+                    || saved(&[Deleted, Deleted])
+                    || (review.retiring && answers.is_empty())
+            }
+            (Self::Publisher(request), Report::Publisher(status)) if reviewed == Some(status) => {
+                match request.destination {
+                    publisher::Destination::New { .. } => saved(&[Created, Created]),
+                    publisher::Destination::PrepareReplacement { .. } => saved(&[Created]),
+                    _ => answers.is_empty(),
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
+struct Questions {
+    plans: &'static [&'static [VaultQuestion]],
+    asked: Vec<VaultQuestion>,
+    declined: bool,
+    reviewed: Option<publisher::Status>,
+}
+
+impl Questions {
+    fn check(&mut self, change: VaultQuestion) -> io::Result<()> {
+        self.asked.push(change);
+        if self.declined
+            || !cfg!(any(target_os = "linux", test))
+            || !self.plans.iter().any(|plan| plan.starts_with(&self.asked))
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
     }
 }
 
@@ -85,6 +179,23 @@ impl Action {
 struct Job {
     target: Target,
     action: Action,
+}
+
+impl Job {
+    fn check_review(&self, backend: &dyn owner::AccountStoreBackend) -> Result<(), Failure> {
+        if let Action::Change(_, reviewed) = self.action
+            && review_target(backend, &self.target)? != reviewed
+        {
+            return Err(Failure::Changed);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+enum Selected {
+    Original,
+    Replacement,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -97,6 +208,11 @@ enum Report {
         revision: u64,
     },
     Prepared,
+    Pending(Selected),
+    Rotated,
+    Cleaned(Selected),
+    Retired,
+    Publisher(publisher::Status),
 }
 
 fn terminal() -> bool {
@@ -106,12 +222,16 @@ fn terminal() -> bool {
 trait Terminal {
     async fn ask(&mut self, message: &str) -> Result<String, Error>;
 
-    async fn saved(&mut self) -> io::Result<bool> {
+    async fn saved(&mut self, change: VaultQuestion) -> io::Result<bool> {
+        let action = match change {
+            VaultQuestion::Created => "New storage key added.",
+            VaultQuestion::Deleted => "Confirm storage key removal.",
+        };
         let text = self
-            .ask(
-                "Save the vault in KeePassXC. Close it and reopen it from disk.\n\
+            .ask(&format!(
+                "{action} Save the vault in KeePassXC. Close it and reopen it from disk.\n\
              Did you reopen the saved vault? [y/N] ",
-            )
+            ))
             .await
             .map_err(|_| io::ErrorKind::Interrupted)?;
         Ok(prompt::yes(&text))
@@ -193,6 +313,69 @@ async fn offer_setup(
     })))
 }
 
+fn review_target(
+    backend: &dyn owner::AccountStoreBackend,
+    target: &Target,
+) -> Result<Reviewed, Failure> {
+    let account = backend
+        .inspect(&target.account)
+        .and_then(|location| location.existing())
+        .map_err(|_| Failure::Location)?
+        .ok_or(Failure::Missing)?;
+    let (directory, retiring) = collective_storage_fs::FsLocalStore::review_target(&account)?;
+    Ok(Reviewed {
+        directory,
+        retiring,
+    })
+}
+
+async fn review_change(
+    backend: &dyn owner::AccountStoreBackend,
+    target: &Target,
+    kind: Change,
+    attached: bool,
+    tty: &mut impl Terminal,
+) -> Result<Action, Error> {
+    let reviewed = review_target(backend, target)?;
+    if reviewed.retiring && matches!(kind, Change::Rotate) {
+        return Err(Failure::Retiring.into());
+    }
+    let owner = if attached {
+        "Foreground host"
+    } else {
+        "Standalone"
+    };
+    let mut notice = format!(
+        "{owner} | Store: {}\n",
+        target.account.join("store").display()
+    );
+    #[cfg(target_os = "linux")]
+    notice.push_str(&format!(
+        "KeePassXC enrollment: {}\n",
+        target.enrollment.display()
+    ));
+    if reviewed.retiring {
+        notice.push_str("Retirement is incomplete. Finish removing the remaining parts.\n");
+    }
+    notice.push_str(match kind {
+        Change::Rotate => {
+            "A second protected copy must fit. No saved work will be evicted.\n\
+            If cleanup is pending, only finish cleanup. Otherwise change the local key.\n\
+            Rotate the storage key or finish cleanup? [y/N] "
+        }
+        Change::Retire => {
+            "Permanent loss: remove this store's local copies, history and storage keys.\n\
+            Work without an independent backup will be lost. This cannot be undone.\n\
+            Working files, enrollment, other stores and backups stay unchanged.\n\
+            Retire this account store permanently? [y/N] "
+        }
+    });
+    if !prompt::yes(&tty.ask(&notice).await?) {
+        return Err(Failure::ChangeDeclined.into());
+    }
+    Ok(Action::Change(kind, reviewed))
+}
+
 async fn review(
     root: &Path,
     command: Command,
@@ -201,28 +384,30 @@ async fn review(
 ) -> Result<(Job, Option<StorageClient>), Error> {
     let target = command.target()?;
     target.validate(root)?;
-    let mut client = match registry::storage_host(root).await? {
+    let client = match registry::storage_host(root).await? {
         Some(attachment) => Some(attachment.storage().await?),
         None => None,
     };
-    let action = match command.setup {
-        None => Action::Verify {
-            non_interactive: command.non_interactive,
-        },
-        Some(setup) => {
-            let work = offer_setup(backend, &target, setup, client.is_some(), tty);
-            if let Some(mut host) = client.take() {
-                let result = host.review(work).await?;
-                if result.is_err() {
-                    host.decline().await?;
-                } else {
-                    client = Some(host);
-                }
-                result?
-            } else {
-                work.await?
-            }
+    let attached = client.is_some();
+    let work = async {
+        match command.intent {
+            Intent::Status => Ok(Action::Verify {
+                non_interactive: command.non_interactive,
+            }),
+            Intent::Init(setup) => offer_setup(backend, &target, setup, attached, tty).await,
+            Intent::Change(kind) => review_change(backend, &target, kind, attached, tty).await,
+            Intent::Offline(_) => Err(Error::Unknown),
         }
+    };
+    let (action, client) = match client {
+        Some(mut host) => match host.review(work).await? {
+            Ok(action) => (action, Some(host)),
+            Err(error) => {
+                host.decline().await?;
+                return Err(error);
+            }
+        },
+        None => (work.await?, None),
     };
     Ok((Job { target, action }, client))
 }
@@ -233,21 +418,39 @@ async fn attached(
     tty: &mut impl Terminal,
 ) -> Result<Report, Error> {
     let body = serde_json::to_vec(job).map_err(|_| Error::Unknown)?;
-    let preparing = matches!(job.action, Action::Prepare(_));
-    let mut saved = false;
+    let mut questions = job.action.questions();
     let reply = client
-        .submit(&body, async || {
-            if !preparing || !cfg!(any(target_os = "linux", test)) {
-                return Err(io::ErrorKind::InvalidData.into());
+        .submit(&body, async |question| match question {
+            StorageQuestion::Publisher(bytes) => {
+                let Action::Publisher(request) = &job.action else {
+                    return Err(io::ErrorKind::InvalidData.into());
+                };
+                if questions.declined || questions.reviewed.is_some() || !questions.asked.is_empty()
+                {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let review: publisher::Review =
+                    serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+                questions.reviewed = Some(review.validate(&job.target, request)?);
+                questions.declined = !review.ask(tty).await?;
+                Ok(!questions.declined)
             }
-            saved = tty.saved().await?;
-            Ok(saved)
+            StorageQuestion::Vault(change) => {
+                if matches!(job.action, Action::Publisher(_)) && questions.reviewed.is_none() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                questions.check(change)?;
+                questions.declined = !tty.saved(change).await?;
+                Ok(!questions.declined)
+            }
         })
         .await?
         .map_err(|_| Error::Unknown)?;
     let report = serde_json::from_slice::<Outcome>(&reply).map_err(|_| Error::Unknown)??;
-    if preparing != (report == Report::Prepared)
-        || (preparing && cfg!(target_os = "linux") && !saved)
+    if questions.declined
+        || !job
+            .action
+            .accepts(report, &questions.asked, questions.reviewed)
     {
         return Err(Error::Unknown);
     }
@@ -294,18 +497,45 @@ async fn perform(
     account: Account,
     interrupt: &mut Interrupt,
 ) -> Result<(Report, bool), Error> {
-    let init = command.setup.is_some();
+    let init = matches!(command.intent, Intent::Init(_));
     let (job, client) = tokio::select! {
         biased;
         () = interrupt.received() => return Err(Error::Interrupted),
         result = review(root, command, account.backend.as_ref(), tty) => result?,
     };
+    let result = dispatch(root, job, client, tty, account, interrupt).await?;
+    match (init, result.0) {
+        (true, Report::Verified | Report::Pending(_) | Report::ReadOnly { .. }) => {
+            Err(Failure::Already.into())
+        }
+        (true, Report::Absent) => Err(Failure::Missing.into()),
+        _ => Ok(result),
+    }
+}
+
+async fn dispatch(
+    root: &Path,
+    job: Job,
+    client: Option<StorageClient>,
+    tty: &mut impl Terminal,
+    account: Account,
+    interrupt: &mut Interrupt,
+) -> Result<(Report, bool), Error> {
     let hosted = client.is_some();
-    let report = if let Some(client) = client {
+    let guidance = match job.action {
+        Action::Change(Change::Rotate, _) => Some(
+            "Rotation or cleanup not confirmed. Check collective storage status. If cleanup is pending, run collective storage rotate again for cleanup only.",
+        ),
+        Action::Change(Change::Retire, _) => Some(
+            "Retirement not confirmed. Check collective storage status. Run collective storage retire with the same paths to finish an incomplete removal.",
+        ),
+        _ => None,
+    };
+    let result = if let Some(client) = client {
         tokio::select! {
             biased;
             () = interrupt.received() => return Err(Error::Interrupted),
-            result = attached(client, &job, tty) => result?,
+            result = attached(client, &job, tty) => result,
         }
     } else {
         let server = registry::reserve_storage(root).await?;
@@ -315,13 +545,68 @@ async fn perform(
             account.execute(job, tty),
             interrupt.received(),
         )
-        .await?
+        .await
     };
-    match (init, report) {
-        (true, Report::Verified | Report::ReadOnly { .. }) => Err(Failure::Already.into()),
-        (true, Report::Absent) => Err(Failure::Missing.into()),
-        _ => Ok((report, hosted)),
+    let report = result.map_err(|error| match (error, guidance) {
+        (Error::Storage(failure), Some(note)) => Error::StorageChange(failure, note),
+        (error, _) => error,
+    })?;
+    Ok((report, hosted))
+}
+
+/// Internal entrypoint for the first-publication workflow, not a preview
+/// command. Never initialize a missing store or replay a lost host request.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "publication command wiring belongs to #533")
+)]
+pub(super) async fn publisher_identity(
+    root: &Path,
+    command: &Command,
+    request: publisher::Request,
+    interrupt: &mut Interrupt,
+) -> Result<publisher::Status, Error> {
+    if !matches!(command.intent, Intent::Status) || command.non_interactive || !terminal() {
+        return Err(Failure::PublisherTerminal.into());
     }
+    publisher_request(
+        root,
+        command.target()?,
+        request,
+        &mut Console,
+        Account::default(),
+        interrupt,
+    )
+    .await
+}
+
+async fn publisher_request(
+    root: &Path,
+    target: Target,
+    request: publisher::Request,
+    tty: &mut impl Terminal,
+    account: Account,
+    interrupt: &mut Interrupt,
+) -> Result<publisher::Status, Error> {
+    target.validate(root)?;
+    let client = tokio::select! {
+        biased;
+        () = interrupt.received() => return Err(Error::Interrupted),
+        result = registry::storage_host(root) => match result? {
+            Some(attachment) => Some(attachment.storage().await?),
+            None => None,
+        },
+    };
+    let job = Job {
+        target,
+        action: Action::Publisher(Box::new(request)),
+    };
+    let (Report::Publisher(status), _) =
+        dispatch(root, job, client, tty, account, interrupt).await?
+    else {
+        return Err(Error::Unknown);
+    };
+    Ok(status)
 }
 
 pub(super) async fn run(
@@ -329,7 +614,7 @@ pub(super) async fn run(
     mut command: Command,
     interrupt: &mut Interrupt,
 ) -> Result<(), Error> {
-    if let Some(operation) = command.offline.take() {
+    if let Some(operation) = command.take_offline() {
         return offline::run(root, command, operation, &mut Console, interrupt).await;
     }
     let (report, hosted) =
@@ -350,7 +635,42 @@ fn write_report(
     err: &mut impl Write,
 ) -> io::Result<()> {
     match report {
+        Report::Publisher(_) => return Err(io::ErrorKind::InvalidData.into()),
         Report::Prepared => return writeln!(err, "Account store ready. No folder registered yet."),
+        Report::Rotated => {
+            return writeln!(
+                err,
+                "Storage key rotated. Replacement verified and obsolete copies and key removed."
+            );
+        }
+        Report::Cleaned(Selected::Original) => {
+            return writeln!(
+                err,
+                "Cleanup finished. Original key still in use. Run collective storage rotate again to change it."
+            );
+        }
+        Report::Cleaned(Selected::Replacement) => {
+            return writeln!(
+                err,
+                "Cleanup finished. Replacement key still in use. No new rotation."
+            );
+        }
+        Report::Retired => {
+            return writeln!(
+                err,
+                "Account store retired. Local copies and storage keys removed. Physical erasure is not guaranteed."
+            );
+        }
+        Report::Pending(selected) => {
+            let key = match selected {
+                Selected::Original => "Original",
+                Selected::Replacement => "Replacement",
+            };
+            writeln!(
+                out,
+                "Account store: verified. {key} key in use. Cleanup pending. Run collective storage rotate to finish cleanup only."
+            )
+        }
         Report::Absent => writeln!(out, "Account store: not initialized."),
         Report::ReadOnly {
             source,

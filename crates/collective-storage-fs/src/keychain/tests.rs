@@ -5,6 +5,8 @@ use collective_storage::{CheckpointId, LookupToken, RecordKey, SealedInventory, 
 use zeroize::Zeroizing;
 
 use super::*;
+use crate::GenerationKey;
+use crate::signing::Role;
 
 #[derive(Default)]
 struct Items {
@@ -14,6 +16,7 @@ struct Items {
     reads: VecDeque<i32>,
     read_count: usize,
     entries: BTreeMap<String, Zeroizing<Vec<u8>>>,
+    daily: BTreeMap<String, Zeroizing<Vec<u8>>>,
     substitute: bool,
     keep_deleted: bool,
 }
@@ -122,27 +125,35 @@ impl SecItem for Mutex<Items> {
         }
     }
 
-    fn add(&self, account: &str, key: &GenerationKey<'_>) -> i32 {
+    fn add(&self, item: Item<'_>, key: &[u8]) -> i32 {
         let mut state = self.lock().unwrap();
         if state.add != 0 {
             return state.add;
         }
-        let Entry::Vacant(slot) = state.entries.entry(account.to_owned()) else {
+        let (entries, account) = match item {
+            Item::Storage(name) => (&mut state.entries, name),
+            Item::Daily(name) => (&mut state.daily, name),
+        };
+        let Entry::Vacant(slot) = entries.entry(account.to_owned()) else {
             return -25299;
         };
-        slot.insert(Zeroizing::new(key.as_bytes().to_vec()));
+        slot.insert(Zeroizing::new(key.to_vec()));
         0
     }
 
-    fn read(&self, account: &str, key: &mut GenerationKey<'_>) -> i32 {
+    fn read(&self, item: Item<'_>, key: &mut [u8]) -> i32 {
         let mut state = self.lock().unwrap();
         state.read_count += 1;
-        let Some(value) = state.entries.get(account) else {
+        let value = match item {
+            Item::Storage(name) => state.entries.get(name),
+            Item::Daily(name) => state.daily.get(name),
+        };
+        let Some(value) = value else {
             return NOT_FOUND;
         };
-        key.as_bytes_mut().copy_from_slice(value);
+        key.copy_from_slice(value);
         if state.substitute {
-            key.as_bytes_mut()[0] ^= 1;
+            key[0] ^= 1;
         }
         state.reads.pop_front().unwrap_or(0)
     }
@@ -154,6 +165,44 @@ impl SecItem for Mutex<Items> {
         }
         0
     }
+}
+
+#[test]
+fn storage_setup_and_retirement_cannot_open_or_remove_a_daily_key() {
+    let items = Arc::new(Mutex::new(Items::default()));
+    let provider = MacKeychain::connect(items.clone()).unwrap();
+    let signer = DailyKey::generate(Role::Publisher).unwrap();
+    let (id, public) = (signer.lookup(), signer.public());
+    provider.insert(signer).unwrap();
+    provider.verify_uninitialized().unwrap();
+    let store = provider.provision(None).unwrap().identity();
+    assert_eq!(
+        provider.verify_uninitialized(),
+        Err(ProtectionError::IncompleteCreation.into())
+    );
+    provider.retire(store).unwrap();
+    provider.verify_uninitialized().unwrap();
+    assert_eq!(
+        provider.with_key(&id, |key| key.check(Role::Governance, &public)),
+        Err(ProtectionError::Denied.into())
+    );
+    provider
+        .with_key(&id, |key| key.check(Role::Publisher, &public))
+        .unwrap();
+    items.lock().unwrap().reads.extend([0, -25308]);
+    assert_eq!(
+        provider.with_key(&id, |_| Ok(())),
+        Err(ProtectionError::Locked.into())
+    );
+    items
+        .lock()
+        .unwrap()
+        .entries
+        .insert("orphan".into(), Zeroizing::default());
+    assert_eq!(
+        provider.verify_uninitialized(),
+        Err(ProtectionError::IncompleteCreation.into())
+    );
 }
 
 #[test]
@@ -266,6 +315,52 @@ fn reopens_the_checkpoint_and_retires_only_the_named_generation() {
 }
 
 #[test]
+fn failed_removal_survives_normal_saves_and_explicit_retirement_is_scoped() {
+    use crate::objects::{FsLocalStore, ObjectStore, PendingRotation, Rotation, tests};
+    use collective_storage::MetadataNamespace;
+
+    tests::with_account(|dir, path| {
+        let items = Arc::new(Mutex::new(Items::default()));
+        let keys = MacKeychain::connect(items.clone()).unwrap();
+        let store =
+            FsLocalStore::new(ObjectStore::create_confirmed(dir, &keys, tests::LIMITS).unwrap());
+        let first = store.checkpoint().unwrap().identity;
+        items.lock().unwrap().keep_deleted = true;
+        assert_eq!(store.rotate(&keys), Err(LocalStoreError::OutcomeUnknown));
+        let mut recovered = ObjectStore::open(dir, &keys).unwrap();
+        let ns = MetadataNamespace::from_static("draft");
+        recovered
+            .put_metadata(&ns, b"note", b"keep".as_slice().into())
+            .unwrap();
+        recovered.flush().unwrap();
+        drop(recovered);
+        let open = || FsLocalStore::new(ObjectStore::open(dir, &keys).unwrap());
+        let store = open();
+        let selected = store.checkpoint().unwrap();
+        assert_ne!(selected.identity, first);
+        let pending = PendingRotation::ReplacementSelected;
+        assert_eq!(store.pending_rotation().unwrap(), Some(pending));
+        assert_eq!(items.lock().unwrap().entries.len(), 2);
+        items.lock().unwrap().keep_deleted = false;
+        assert_eq!(store.rotate(&keys).unwrap(), Rotation::Cleaned(pending));
+        assert_eq!(store.checkpoint().unwrap(), selected);
+        assert_eq!(
+            keys.unlock(first).err(),
+            Some(ProtectionError::MissingKey.into())
+        );
+
+        let unrelated = keys.provision(Some(selected.identity)).unwrap();
+        let untouched = path.with_file_name("other");
+        std::fs::write(&untouched, b"unrelated file").unwrap();
+        store.retire(&keys).unwrap();
+        assert!(!path.exists());
+        unrelated.recheck().unwrap();
+        assert_eq!(items.lock().unwrap().entries.len(), 1);
+        assert_eq!(std::fs::read(untouched).unwrap(), b"unrelated file");
+    });
+}
+
+#[test]
 fn inventory_scans_batch_keychain_reads_and_stop_on_revocation() {
     // Entry and exit, plus eight 256-row batches or two cumulative MiB.
     for (count, size, expected_reads) in [(2049_u32, 32, 10), (5, 512 * 1024, 4)] {
@@ -278,7 +373,9 @@ fn inventory_scans_batch_keychain_reads_and_stop_on_revocation() {
         };
         let load = {
             let items = items.clone();
-            move |id, key: &mut GenerationKey<'_>| access(items.read(&account(id), key))
+            move |id, key: &mut GenerationKey<'_>| {
+                access(items.read(Item::Storage(&account(id)), key.as_bytes_mut()))
+            }
         };
         let protection = SodiumProtection::unlock(id.identity, &load, provider.session()).unwrap();
         let mut rows = SealedInventory::new();

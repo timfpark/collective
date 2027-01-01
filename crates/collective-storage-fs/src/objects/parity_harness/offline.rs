@@ -58,7 +58,7 @@ impl DisposableProvider {
         let owner = lock(account)?;
         let dir = account.open_dir(STORE).map_err(io_error)?;
         let (head, lease) = Head::open(&dir, self)?;
-        let files = Files::existing(dir)?;
+        let files = Files::existing(dir, head.layout.active.name())?;
         if head.decision.pending() || files.lengths()?.1 != 0 {
             return Err(corrupt());
         }

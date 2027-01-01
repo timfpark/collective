@@ -28,16 +28,21 @@ Private local control coordinates sessions per
 
 [Protected storage](./docs/external/storage.md) is separate. `storage init`
 asks before preparing an empty account store. `storage status` checks
-access. With the foreground host stopped, `storage backup` exports an
-encrypted snapshot and `storage restore` verifies it in a new store.
-`storage reconcile` checks the original history and folder identities
-before allowing writes. None uses the peer network. The foreground host
-opens storage only on demand ([ADR 0041](../../docs/adrs/0041-protected-storage-setup.md)).
+access. `storage rotate` changes its local key or finishes cleanup.
+`storage retire` separately confirms permanent loss. With the foreground
+host stopped, `storage backup` exports an encrypted snapshot, `storage
+restore` verifies it in a new store, and `storage reconcile` checks the
+original history and folder identities before allowing writes. These
+commands never use the peer network. The foreground host opens storage
+only on demand ([ADR 0041](../../docs/adrs/0041-protected-storage-setup.md)).
 
 The [working-folder review](./docs/internal/README.md#working-folders)
 uses the shared directory checks, compares a whole folder with a verified
 local edition and rechecks the reviewed snapshot. It stays read-only and
 in memory. No preview command opens the durable catalog or saves editions.
+The internal [publisher review](./docs/internal/README.md#publisher-identity)
+uses the protected account owner to verify signing authority and recover
+a lost publisher. It adds no `publish` command or permission to share.
 
 - [Local installation, removal and commands](./docs/external/README.md)
 - [Entrypoint and implementation invariants](./docs/internal/README.md)

@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "linux")]
 use super::enrollment::Fields;
-use super::{Failure, Target, terminal};
+use super::{Change, Failure, Target, terminal};
 
-const USAGE: &str = "Expected 'collective storage init', 'storage status', 'storage backup <archive> --key-fd <fd>', 'storage restore <archive> --key-fd <fd> --store-dir <new-directory>' or 'storage reconcile' with valid storage options. Never supply a password, key or vault filename.";
+const USAGE: &str = "Expected 'collective storage init', 'storage status', 'storage rotate', 'storage retire', 'storage backup <archive> --key-fd <fd>', 'storage restore <archive> --key-fd <fd> --store-dir <new-directory>' or 'storage reconcile' with valid storage options. Never supply a password, key or vault filename.";
 const SIZE: &str = "Use positive whole bytes, MiB or GiB. The disk limit must cover the logical limit and be at least 4 MiB. Check for overflow.";
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -115,13 +115,19 @@ pub(super) enum Offline {
     Reconcile { known: Option<PathBuf> },
 }
 
+pub(super) enum Intent {
+    Status,
+    Init(Setup),
+    Change(Change),
+    Offline(Offline),
+}
+
 pub(crate) struct Command {
     account: Option<PathBuf>,
     #[cfg(target_os = "linux")]
     enrollment: Option<PathBuf>,
-    pub(super) setup: Option<Setup>,
+    pub(super) intent: Intent,
     pub(super) non_interactive: bool,
-    pub(super) offline: Option<Offline>,
     key_fd: Option<i32>,
     pub(super) pipe: Option<BackupPipe>,
 }
@@ -131,7 +137,7 @@ impl Command {
         let verb = args.next().ok_or(USAGE)?;
         let verb = verb.to_str().ok_or(USAGE)?;
         let archive = match verb {
-            "init" | "status" | "reconcile" => None,
+            "init" | "status" | "rotate" | "retire" | "reconcile" => None,
             "backup" | "restore" => {
                 let path = args
                     .next()
@@ -198,42 +204,49 @@ impl Command {
         if logical == Some(0) || disk.is_some_and(|n| n < FLOOR.max(logical.unwrap_or(0))) {
             return Err(SIZE);
         }
-        let (setup, offline) = match (verb, archive) {
-            ("init", _) => (
-                Some(Setup {
-                    limits: Ceilings::new(logical, disk).ok_or(SIZE)?,
+        let intent = match (verb, archive) {
+            ("init", _) => Intent::Init(Setup {
+                limits: Ceilings::new(logical, disk).ok_or(SIZE)?,
+                #[cfg(target_os = "linux")]
+                fields,
+            }),
+            ("status", _) => Intent::Status,
+            ("rotate", _) => Intent::Change(Change::Rotate),
+            ("retire", _) => Intent::Change(Change::Retire),
+            ("backup", Some(path)) => Intent::Offline(Offline::Backup(path)),
+            ("restore", Some(path)) => Intent::Offline(Offline::Restore(
+                path,
+                RestoreOptions {
+                    logical,
+                    disk,
                     #[cfg(target_os = "linux")]
                     fields,
-                }),
-                None,
-            ),
-            ("status", _) => (None, None),
-            ("backup", Some(path)) => (None, Some(Offline::Backup(path))),
-            ("restore", Some(path)) => (
-                None,
-                Some(Offline::Restore(
-                    path,
-                    RestoreOptions {
-                        logical,
-                        disk,
-                        #[cfg(target_os = "linux")]
-                        fields,
-                    },
-                )),
-            ),
-            ("reconcile", _) => (None, Some(Offline::Reconcile { known })),
+                },
+            )),
+            ("reconcile", _) => Intent::Offline(Offline::Reconcile { known }),
             _ => return Err(USAGE),
         };
         Ok(Self {
             account,
             #[cfg(target_os = "linux")]
             enrollment,
-            setup,
+            intent,
             non_interactive,
-            offline,
             key_fd,
             pipe: None,
         })
+    }
+
+    pub(super) fn take_offline(&mut self) -> Option<Offline> {
+        if matches!(self.intent, Intent::Offline(_)) {
+            let Intent::Offline(operation) = std::mem::replace(&mut self.intent, Intent::Status)
+            else {
+                unreachable!()
+            };
+            Some(operation)
+        } else {
+            None
+        }
     }
 
     /// At process entry, before the runtime or the macOS getconf child can
@@ -248,15 +261,18 @@ impl Command {
     }
 
     pub(crate) fn require_terminal(&self) -> Result<(), Failure> {
-        if matches!(
-            self.offline,
-            Some(Offline::Restore(..) | Offline::Reconcile { .. })
-        ) && !terminal()
-        {
-            return Err(Failure::RecoveryTerminal);
-        }
-        if self.setup.is_some() && (self.non_interactive || !terminal()) {
-            return Err(Failure::Terminal);
+        match &self.intent {
+            Intent::Status | Intent::Offline(Offline::Backup(_)) => {}
+            Intent::Init(_) if self.non_interactive || !terminal() => {
+                return Err(Failure::Terminal);
+            }
+            Intent::Change(_) if self.non_interactive || !terminal() => {
+                return Err(Failure::ChangeTerminal);
+            }
+            Intent::Offline(Offline::Restore(..) | Offline::Reconcile { .. }) if !terminal() => {
+                return Err(Failure::RecoveryTerminal);
+            }
+            _ => {}
         }
         Ok(())
     }

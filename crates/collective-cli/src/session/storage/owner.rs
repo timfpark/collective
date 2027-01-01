@@ -4,31 +4,66 @@
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::mpsc::{SyncSender, sync_channel};
 
 use collective_runtime::CancellationToken;
 use collective_storage_fs::PrivateLocation;
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc};
 
-use super::{Action, Failure, Job, Outcome, Report, Target, Terminal, disk::Disk};
-use crate::control::{Confirmation, Rejection, Reply};
+use super::{
+    Action, Change, Failure, Job, Outcome, Report, Target, Terminal, disk::Disk, publisher,
+};
+use crate::control::{Confirmation, Rejection, Reply, VaultQuestion};
+
+pub(super) enum Opened {
+    Absent,
+    Ready(Box<dyn Handle>),
+    RetirementFinished,
+}
 
 pub(super) trait AccountStoreBackend: Send + Sync {
     fn inspect(&self, path: &Path) -> io::Result<PrivateLocation>;
 
-    /// `None` requires verified absence, never a failed open.
-    fn open(&self, job: &Job, work: &Work) -> Result<Option<Box<dyn Handle>>, Failure>;
+    /// `Absent` requires verified absence, never a failed open.
+    fn open(&self, job: &Job, work: &Work) -> Result<Opened, Failure>;
 }
 
 pub(super) trait Handle: Send {
-    fn verify(&self, target: &Target) -> Result<Report, Failure>;
+    fn verify(&self, target: &Target) -> Outcome;
+    fn rotate(&self, job: &Job, work: &Work) -> Outcome;
+    fn retire(self: Box<Self>, job: &Job, work: &Work) -> Result<(), Failure>;
+    fn publisher(
+        &self,
+        job: &Job,
+        request: &publisher::Request,
+        work: &Work,
+    ) -> Result<publisher::Status, Failure>;
 }
 
-// Only a vault confirmation (no caller-supplied prompt) can cross IPC.
-type Question = (Option<String>, oneshot::Sender<bool>);
+pub(super) enum Question {
+    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+    Vault(VaultQuestion),
+    Publisher(Box<publisher::Review>),
+    // Local-only recovery prompts never cross IPC.
+    Recovery(String),
+}
 
 pub(super) struct Work {
     pub cancel: CancellationToken,
-    question: mpsc::Sender<Question>,
+    question: mpsc::Sender<(Question, SyncSender<bool>)>,
+}
+
+// Only the dedicated blocking owner asks, one question at a time. A
+// provider can call back while polling a store future: don't nest block_on.
+fn ask(
+    channel: &mpsc::Sender<(Question, SyncSender<bool>)>,
+    question: Question,
+) -> Result<bool, Failure> {
+    let (reply, answer) = sync_channel(1);
+    channel
+        .try_send((question, reply))
+        .map_err(|_| Failure::Cancelled)?;
+    answer.recv().map_err(|_| Failure::Cancelled)
 }
 
 impl Work {
@@ -39,31 +74,32 @@ impl Work {
         Ok(())
     }
 
-    pub fn review(&self, text: String) -> Result<(), Failure> {
+    pub fn review_recovery(&self, text: String) -> Result<(), Failure> {
         self.check()?;
-        let (reply, answer) = oneshot::channel();
-        self.question
-            .blocking_send((Some(text), reply))
-            .map_err(|_| Failure::Cancelled)?;
-        let approved = answer.blocking_recv().map_err(|_| Failure::Cancelled)?;
-        self.check()?;
-        approved.then_some(()).ok_or(Failure::RecoveryDeclined)
+        if !ask(&self.question, Question::Recovery(text))? {
+            return Err(Failure::RecoveryDeclined);
+        }
+        self.check()
     }
 
     #[cfg(any(target_os = "linux", test))]
-    pub fn confirmation(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+    pub fn confirmation(&self) -> impl Fn(VaultQuestion) -> bool + Send + Sync + 'static {
         let question = self.question.clone();
-        move || {
-            let (reply, answer) = oneshot::channel();
-            question.blocking_send((None, reply)).is_ok()
-                && matches!(answer.blocking_recv(), Ok(true))
+        move |change| matches!(ask(&question, Question::Vault(change)), Ok(true))
+    }
+
+    pub fn review(&self, review: publisher::Review) -> Result<(), Failure> {
+        self.check()?;
+        if !ask(&self.question, Question::Publisher(Box::new(review)))? {
+            return Err(Failure::BindingDeclined);
         }
+        self.check()
     }
 }
 
 pub(super) trait Dialog {
     async fn wait<T>(&mut self, work: impl Future<Output = T>) -> io::Result<T>;
-    async fn confirm(&mut self) -> io::Result<bool>;
+    async fn confirm(&mut self, question: Question) -> io::Result<bool>;
 }
 
 impl<T: Terminal> Dialog for T {
@@ -71,8 +107,12 @@ impl<T: Terminal> Dialog for T {
         Ok(work.await)
     }
 
-    async fn confirm(&mut self) -> io::Result<bool> {
-        self.saved().await
+    async fn confirm(&mut self, question: Question) -> io::Result<bool> {
+        match question {
+            Question::Vault(change) => self.saved(change).await,
+            Question::Publisher(review) => review.ask(self).await,
+            Question::Recovery(_) => Err(io::ErrorKind::InvalidData.into()),
+        }
     }
 }
 
@@ -81,8 +121,15 @@ impl Dialog for Confirmation<'_> {
         self.while_connected(work).await
     }
 
-    async fn confirm(&mut self) -> io::Result<bool> {
-        self.vault_reopened().await
+    async fn confirm(&mut self, question: Question) -> io::Result<bool> {
+        match question {
+            Question::Vault(change) => self.vault_reopened(change).await,
+            Question::Publisher(review) => {
+                let body = serde_json::to_vec(&review).map_err(|_| io::ErrorKind::InvalidData)?;
+                self.publisher_review(&body).await
+            }
+            Question::Recovery(_) => Err(io::ErrorKind::InvalidData.into()),
+        }
     }
 }
 
@@ -147,6 +194,8 @@ impl Account {
             return Ok(Err(Failure::Busy));
         }
         let preparing = matches!(job.action, Action::Prepare(_));
+        let publishing = matches!(job.action, Action::Publisher(_));
+        let mut review = job.action.questions();
         if let Action::Prepare(approval) = &job.action
             && !approval.limits.valid()
         {
@@ -167,13 +216,22 @@ impl Account {
             // Drop the handle before releasing the gate on a cancelled task.
             (result, slot)
         });
-        if let Some((question, reply)) = caller.wait(questions.recv()).await? {
-            if !preparing || already || question.is_some() {
-                return Err(io::ErrorKind::InvalidData.into());
+        let mut reviewed = false;
+        while let Some((question, reply)) = caller.wait(questions.recv()).await? {
+            match &question {
+                Question::Publisher(_)
+                    if publishing && !reviewed && review.asked.is_empty() && !review.declined =>
+                {
+                    reviewed = true;
+                }
+                Question::Vault(change) if !(preparing && already) && (!publishing || reviewed) => {
+                    review.check(*change)?;
+                }
+                _ => return Err(io::ErrorKind::InvalidData.into()),
             }
-            let answer = caller.confirm().await?;
+            review.declined = !caller.confirm(question).await?;
             reply
-                .send(answer)
+                .send(!review.declined)
                 .map_err(|_| io::ErrorKind::ConnectionAborted)?;
         }
         let (result, mut slot) = caller
@@ -182,16 +240,15 @@ impl Account {
             .map_err(|_| io::ErrorKind::Other)?;
         let _ = guard.disarm();
         Ok(match result {
-            Ok(Some((active, report))) => {
-                *slot = Some(active);
-                match (preparing, already) {
-                    (true, true) => Err(Failure::Already),
-                    (true, false) => Ok(Report::Prepared),
-                    (false, _) => Ok(report),
+            Ok((report, active)) if !review.declined => {
+                *slot = active;
+                if preparing && already {
+                    Err(Failure::Already)
+                } else {
+                    Ok(report)
                 }
             }
-            Ok(None) if preparing => Err(Failure::Missing),
-            Ok(None) => Ok(Report::Absent),
+            Ok(_) => Err(Failure::Cancelled),
             Err(error) => Err(error),
         })
     }
@@ -213,14 +270,15 @@ impl Account {
         });
         while let Some((question, reply)) = questions.recv().await {
             let approved = match question {
-                None => tty.saved().await?,
-                Some(text) => {
+                Question::Vault(change) => tty.saved(change).await?,
+                Question::Recovery(text) => {
                     let answer = tty
                         .ask(&text)
                         .await
                         .map_err(|_| io::ErrorKind::Interrupted)?;
                     super::prompt::yes(&answer)
                 }
+                Question::Publisher(_) => return Err(io::ErrorKind::InvalidData.into()),
             };
             reply
                 .send(approved)
@@ -243,23 +301,50 @@ fn access(
     backend: &dyn AccountStoreBackend,
     job: Job,
     work: &Work,
-) -> Result<Option<(Active, Report)>, Failure> {
+) -> Result<(Report, Option<Active>), Failure> {
     work.check()?;
     let active = match current {
         Some(active) => active,
         None => {
-            let Some(handle) = backend.open(&job, work)? else {
-                return Ok(None);
+            let handle = match backend.open(&job, work)? {
+                Opened::Ready(handle) => handle,
+                Opened::Absent if matches!(job.action, Action::Verify { .. }) => {
+                    return Ok((Report::Absent, None));
+                }
+                Opened::Absent => return Err(Failure::Missing),
+                Opened::RetirementFinished
+                    if matches!(job.action, Action::Change(Change::Retire, _)) =>
+                {
+                    return Ok((Report::Retired, None));
+                }
+                Opened::RetirementFinished => return Err(Failure::Retiring),
             };
             Active {
-                target: job.target,
+                target: job.target.clone(),
                 handle,
                 cancel: work.cancel.clone(),
             }
         }
     };
     work.check()?;
-    let report = active.handle.verify(&active.target)?;
+    let verified = active.handle.verify(&active.target)?;
+    job.check_review(backend)?;
     work.check()?;
-    Ok(Some((active, report)))
+    let report = match &job.action {
+        Action::Prepare(_) => Report::Prepared,
+        Action::Verify { .. } => verified,
+        Action::Change(Change::Rotate, _) => active.handle.rotate(&job, work)?,
+        Action::Change(Change::Retire, _) => {
+            active.handle.retire(&job, work)?;
+            return Ok((Report::Retired, None));
+        }
+        Action::Publisher(request) => {
+            let status = active.handle.publisher(&job, request, work)?;
+            work.check()?;
+            active.handle.verify(&active.target)?;
+            Report::Publisher(status)
+        }
+    };
+    work.check()?;
+    Ok((report, Some(active)))
 }

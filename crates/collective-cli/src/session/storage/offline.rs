@@ -210,7 +210,7 @@ fn restore(
         display_size(limits.logical),
         display_size(limits.disk)
     ));
-    work.review(review.notice)?;
+    work.review_recovery(review.notice)?;
     let approval = Approval {
         location: location.identity().map_err(|_| Failure::Changed)?,
         limits,
@@ -269,7 +269,7 @@ fn reconcile(target: &Target, known: &Target, work: &Work) -> Result<String, Fai
         .store
         .verify_restore_source(&source.store)
         .map_err(evidence)?;
-    work.review(format!(
+    work.review_recovery(format!(
         "Current original and recovered inventory match. No folder will be rebound or shared.\n\
          Enable writes to {}? [y/N] ",
         target.account.display()

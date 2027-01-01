@@ -113,6 +113,7 @@ pub(super) enum Error {
     ReaderPrompt,
     ShareConflict,
     Storage(storage::Failure),
+    StorageChange(storage::Failure, &'static str),
     Rejected(Rejection),
     Read {
         reason: Rejection,
@@ -172,7 +173,7 @@ impl Error {
                 1,
                 "Sharing conflict. Only one share per account. Check 'collective status' and withdraw it with 'collective unshare' first.",
             ),
-            Self::Storage(failure) => (1, failure.message()),
+            Self::Storage(failure) | Self::StorageChange(failure, _) => (1, failure.message()),
             Self::Rejected(reason) | Self::Read { reason, .. } => reader::diagnostic(*reason),
         }
     }
@@ -193,6 +194,10 @@ impl Error {
         }
         match self {
             Self::Storage(failure) => failure.details(&mut err)?,
+            Self::StorageChange(failure, guidance) => {
+                failure.details(&mut err)?;
+                writeln!(err, "{guidance}")?;
+            }
             Self::Read { root, network, .. } => {
                 writeln!(err, "Edition: {root}\n{}", status::source(*network))?;
                 if verbose {

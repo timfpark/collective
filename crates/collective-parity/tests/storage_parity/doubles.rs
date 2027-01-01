@@ -173,8 +173,8 @@ pub async fn simulation(trace: &Trace) -> Result {
     )
 }
 
-/// The model has a generation switch and retirement; FsLocalStore does
-/// not. Exercise those cuts separately without counting them as disk cuts.
+/// These are model cuts. The adapter tests interrupted rotations with a
+/// multi-item provider separately from this harness's single-item fixture.
 pub async fn generations(trace: &Trace) -> Result<usize> {
     use ProtectionCut::*;
     let mut cases = 0;

@@ -130,10 +130,12 @@ disk limit. The [working-folder catalog](./crates/collective-working-folder/READ
 uses protected account records to recognize a folder after restart and
 keep each local edition number tied to its original commit. The separate
 [storage commands](./crates/collective-cli/docs/external/storage.md)
-can prepare, verify and back up a protected account store. An offline
-restore uses a new location and key and stays read-only until the
-original history and folder identities can be checked. The CLI does not
-yet register folders or save editions. The preview needs no storage setup.
+can prepare, verify and back up a protected account store, rotate its
+local key or permanently retire that store after confirmation. An
+offline restore uses a new location and key and stays read-only until
+the original history and folder identities can be checked. The CLI does
+not yet register folders or save editions. The preview needs no storage
+setup.
 The [storage parity check](./crates/collective-parity/docs/external/storage-parity.md)
 compares the same public test objects in memory, in simulation and on
 disk. It interrupts real SQLite writes using disposable keys, not a

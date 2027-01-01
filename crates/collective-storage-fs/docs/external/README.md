@@ -55,6 +55,24 @@ with the original. Missing folders do not prevent verified reads.
 owners, matching independent evidence and the caller's fresh application
 checks. Ordinary metadata, flush and garbage collection cannot clear it.
 
+## Rotate or retire
+
+- See the [terminal review](../../../collective-cli/docs/external/storage.md#change-the-storage-key).
+  Bind consent to `FsLocalStore::review_target`, rechecked under the
+  account lock. Use an interactive provider. Keep the host write gate
+  through the whole operation, including each vault confirmation.
+- `rotate_confirmed` flushes the batch, reserves peak space and builds
+  a separately protected generation. Existing v1 stores need no conversion
+  to open. Only explicit rotation introduces the v2 generation selector.
+- Reopen on failure. `pending_rotation` reports whether the original or
+  replacement is active. Normal use never deletes the spare. With fresh
+  consent `rotate_confirmed` finishes that cleanup **instead of** starting
+  another rotation. Check the returned `Rotation` before reporting success.
+- `retire_confirmed` consumes the handle after separate loss confirmation.
+  Check `LockedAccount::retirement_pending` before `has_store`. A partial
+  retirement blocks normal use. Only `finish_retirement_confirmed` with
+  renewed consent can finish it. Neither drop nor shutdown retires a store.
+
 ## Open one generation
 
 - On Linux, [LinuxSecretService](../../src/secret_service/mod.rs) requires
@@ -73,6 +91,17 @@ checks. Ordinary metadata, flush and garbage collection cannot clear it.
   No fork-only workers or child callbacks before exec. Require disabled
   or encrypted swap and sleep images. On access loss or cancellation,
   stop work and `close` the capability. A failed check requires a new unlock.
+
+## Use daily signing keys
+
+Only the [publisher workflow](../../../collective-cli/docs/internal/README.md#publisher-identity)
+uses [daily keys](../../src/signing.rs). Use `FsLocalStore::signing` under
+the account lock on a clean batch. Generate separate publisher and
+governance proposals. After confirmation, protect their random lookup
+names in account metadata before inserting the items. Never replace an
+item on an uncertain result. Reopen for each use and check both role and
+verification key. Only the external governor's **public** key belongs
+online. Storage access does not confer policy or release authority.
 
 ## Check a snapshot
 

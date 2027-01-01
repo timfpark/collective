@@ -1,8 +1,9 @@
-# Prepare protected storage
+# Manage protected storage
 
-Storage is optional for the [public preview](./README.md). The commands
-work locally. Neither `status` nor `init` registers a folder, saves files,
-imports drafts, makes a backup, donates space or grants permission to share.
+Storage is optional for the [public preview](./README.md). These commands
+work locally. Neither `status`, `init`, `rotate` nor `retire` registers a
+folder, saves files, imports drafts, makes a backup, donates space or
+grants permission to share.
 **Losing the key loses work without an independent backup.**
 
 For a [controlled installation](../../../../docs/prototype-packages.md),
@@ -76,6 +77,45 @@ logical limit and a `4MiB` minimum. With only a logical limit, disk is
 six times that limit or `4MiB`, whichever is larger. These are ceilings,
 not preallocation.
 
+## Change the storage key
+
+Run `collective storage rotate` on a trusted machine. Check the displayed
+store and owner before answering `[y/N]`. Use the same path options as
+for `status`. A terminal is required. Return, end of input and `no`
+decline. Neither `--yes` nor `--non-interactive` can approve a change.
+
+Rotation pauses writes and makes another protected copy under a fresh
+key. Logical use stays the same. Both copies, indexes, logs and recovery
+space must fit on disk at once. Insufficient space stops the change
+without evicting anything. Switching requires a verified replacement.
+Rotation cannot recall exposed keys or bytes.
+
+After interruption, keep all parts and run `collective storage status`.
+It checks only the selected copy. **Cleanup pending** means the verified
+copy remains usable. Run `collective storage rotate` and confirm again
+to finish cleanup **only**. If the original key is still selected, a
+separate rotation is needed to change it. Never delete files or vault
+items by hand.
+
+On Linux, save, close and reopen the vault from disk **after each key
+change**. Answer separately for addition and removal, even when using
+a foreground host. A retried removal can need confirmation again.
+
+## Retire one account store
+
+**Permanent loss:** `collective storage retire` removes this store's
+local copies, history and storage keys, including any generation awaiting
+cleanup. Work without an independent backup will be lost. Check the
+target and confirm separately in a terminal. The default is **no**.
+The same path options and Linux vault confirmations apply.
+
+An incomplete retirement blocks use. Check `storage status` and repeat
+`storage retire` with fresh confirmation to finish. Retirement releases
+the store, not the foreground host, its readers or shares. It leaves
+working files, enrollment, other stores, signing keys and backups alone.
+Stopping and uninstalling never retire storage. Snapshots, vault history
+and flash media prevent a guarantee of physical erasure.
+
 ## Back up and restore offline
 
 Stop `collective host` first. These commands need exclusive ownership,
@@ -148,9 +188,10 @@ writes. Both restore and reconciliation default to **no**.
 
 ## Owners and recovery
 
-`collective status` shows owners without using the key service. Setup
-and status use the running foreground host or open and close the store
-themselves. The host keeps one verified store until access fails or it stops.
+`collective status` shows owners without using the key service. Setup,
+status, rotation and retirement use the running foreground host or open
+and close the store themselves. The host keeps one verified store until
+retirement, loss of access or shutdown.
 `collective stop` releases access, not saved work. On Linux an owner
 without a terminal, or a check with `--non-interactive`, needs an already
 unlocked and authorized service.

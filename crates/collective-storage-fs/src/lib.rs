@@ -15,6 +15,7 @@ mod protection;
 mod record;
 #[cfg(any(target_os = "linux", test))]
 mod secret_service;
+pub mod signing;
 
 #[cfg(target_os = "macos")]
 pub use keychain::{MacKeychain, MacKeychainError};
@@ -23,7 +24,7 @@ pub use keys::{GenerationKey, SodiumProtection};
 pub use objects::parity_harness;
 pub use objects::{
     ArchiveLocation, BackupPipe, BackupSnapshot, FsLocalStore, Limits, LockedAccount,
-    RetentionSource, VerifiedBackup,
+    PendingRotation, RetentionSource, Rotation, VerifiedBackup,
 };
 pub use private::{PrivateDirectory, PrivateLocation, account_home};
 pub use protection::VerifiedInventory;

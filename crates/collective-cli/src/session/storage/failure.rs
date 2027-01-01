@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub(crate) enum Failure {
     Terminal,
+    ChangeTerminal,
     RecoveryTerminal,
     RecoveryDeclined,
     HostRunning,
@@ -23,6 +24,8 @@ pub(crate) enum Failure {
     NotRestored,
     Output,
     Declined,
+    ChangeDeclined,
+    Retiring,
     Already,
     Location,
     Enrollment,
@@ -37,6 +40,16 @@ pub(crate) enum Failure {
     Mismatch,
     Corrupt,
     UnknownOutcome,
+    PublisherTerminal,
+    SavedSelection,
+    PublisherConflict,
+    Authority,
+    Policy,
+    Disputed,
+    Rollback,
+    ReviewChanged,
+    BindingDeclined,
+    Recovery,
     Space {
         needed: u64,
         available: u64,
@@ -88,6 +101,9 @@ impl Failure {
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Terminal => "Run collective storage init in a terminal first.",
+            Self::ChangeTerminal => {
+                "Changing or retiring storage requires confirmation in a terminal."
+            }
             Self::RecoveryTerminal => {
                 "Run storage restore or storage reconcile in a terminal. No piped approval."
             }
@@ -121,6 +137,10 @@ impl Failure {
                 "Cannot write the recovery report. Check storage status before retrying."
             }
             Self::Declined => "Storage not prepared. Nothing written.",
+            Self::ChangeDeclined => "Storage change declined. Nothing changed.",
+            Self::Retiring => {
+                "Store retirement incomplete. Normal use is blocked. Run collective storage retire with the same paths to review and finish removal."
+            }
             Self::Already => "Already initialized. Run collective storage status.",
             Self::Location => {
                 "Cannot safely access account storage. Check the account, machine, volume and private permissions. Preserve both sides. Recover the original store and key or restore a verified backup."
@@ -165,6 +185,34 @@ impl Failure {
             }
             Self::UnknownOutcome => {
                 "Outcome unknown. Preserve the store and key. Reopen with collective storage status and verify the recorded outcome before retrying. Keep writes blocked if uncertain."
+            }
+            Self::SavedSelection => {
+                "Cannot verify the registered folder and saved selection. Check the original location, edition and directory."
+            }
+            Self::PublisherTerminal => {
+                "Review publisher authority at a terminal with the existing protected account."
+            }
+            Self::PublisherConflict => {
+                "This selection or collection is already bound differently. Check the original publisher binding."
+            }
+            Self::Authority => {
+                "Cannot verify the authorized publisher and recovery keys. Check the account and current policy with the stewards. Do not create a replacement collection."
+            }
+            Self::Policy => {
+                "Incomplete or invalid public collection policy evidence. Obtain the complete verified chain."
+            }
+            Self::Disputed => {
+                "Conflicting collection evidence. Updates are frozen. Resolve the dispute with the stewards."
+            }
+            Self::Rollback => {
+                "The supplied policy is older than the verified collection history. Obtain current evidence."
+            }
+            Self::ReviewChanged => {
+                "Publisher, saved selection or account state changed. Review again."
+            }
+            Self::BindingDeclined => "Publisher review declined. No release signed or shared.",
+            Self::Recovery => {
+                "Cannot verify publisher recovery. Preserve the original collection and check the proposed policy and endorsement."
             }
             Self::Space { budget: 0, .. } => {
                 "Insufficient disk space or quota for recovery. Free space outside the store."

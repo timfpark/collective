@@ -142,7 +142,7 @@ fn restore(
     limits
         .logical
         .check_addition(charges.objects, charges.metadata)?;
-    capacity::reserve(account, limits.disk, backup.inventory.pages, true)?;
+    capacity::reserve(account, limits.disk, backup.inventory.pages, None)?;
     owner.check()?;
     let lease = provider.provision_restore()?;
     let id = lease.identity();
@@ -161,7 +161,7 @@ fn restore(
 
     owner.check()?;
     let lease = provider.unlock(id)?;
-    let db = Database::open(Files::existing(dir)?)?;
+    let db = Database::open(Files::existing(dir, super::database::DATA.into())?)?;
     if lease.identity() != id
         || page_count(&db.conn)? != pages
         || read(&db.conn, &[])?.as_ref() != Some(&root)
@@ -174,7 +174,7 @@ fn restore(
         return Err(corrupt());
     }
     db.check()?;
-    let decision = Decision::initial(limits.disk, index.revision, &root, pages);
+    let decision = Decision::stable(limits.disk, index.revision, &root, pages);
     owner.check()?;
     Head::install(&db.files.dir, lease.as_ref(), &owner, None, decision)?;
     db.close()?;
@@ -202,7 +202,9 @@ fn stage(
     limits: Limits,
 ) -> Result<(Arc<[u8]>, u64)> {
     let mut index = Index::empty(limits);
-    let mut db = Database::create(dir.clone(), &index.seal(lease)?)?;
+    let (mut db, _) = Database::create(dir.clone(), super::database::DATA.into(), 3, |_| {
+        index.seal(lease)
+    })?;
     let reserved = backup.inventory.pages;
     index.revision = 1;
     index.pending_restore = Some(backup.snapshot());
@@ -240,7 +242,7 @@ fn stage(
     }
     let pages = page_count(&tx)?;
     if pages > reserved {
-        capacity::reserve(dir, limits.disk, pages, false)?;
+        capacity::reserve(dir, limits.disk, pages, Some(super::database::DATA))?;
     }
     db.files.check()?;
     lease.recheck()?;

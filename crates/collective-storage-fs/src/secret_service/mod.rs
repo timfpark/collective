@@ -16,9 +16,11 @@ use collective_storage::{
     LocalStoreError, ProtectionError, StoreIdentity, StoreKeyProvider, StoreProtection,
 };
 
+use crate::objects::GenerationProvider;
+use crate::signing::{DailyKey, Lookup, SigningProvider};
 use crate::{Result, SodiumProtection, keys};
 use bus::Client;
-use items::Lease;
+use items::{Item, Lease};
 pub use login::LinuxEnrollment;
 
 type Access<T> = Result<T, ProtectionError>;
@@ -139,21 +141,33 @@ impl LinuxSecretService {
         if id.format_version != keys::VERSION {
             return Err(ProtectionError::CannotVerifyStore);
         }
-        Lease::open(self.client.fresh()?, id, self.confirm.is_some())
+        Lease::open(
+            self.client.fresh()?,
+            Item::Storage(id),
+            self.confirm.is_some(),
+        )
+    }
+}
+
+impl SigningProvider for LinuxSecretService {
+    fn insert(&self, key: DailyKey) -> Result<()> {
+        let confirm = self.confirm.as_ref().ok_or(ProtectionError::Denied)?;
+        let id = key.lookup();
+        key.persist(
+            |bytes| Ok(self.client.create(Item::Daily(id), bytes)?),
+            || {
+                confirm(VaultChange::Created)?;
+                Lease::open(self.client.fresh()?, Item::Daily(id), true)?.signer(id)
+            },
+        )
     }
 
-    fn add(&self, previous: Option<StoreIdentity>) -> Result<Box<dyn StoreProtection>> {
-        let confirm = self.confirm.as_ref().ok_or(ProtectionError::Denied)?;
-        let protection = SodiumProtection::provision(
-            previous,
-            |id, key| self.client.create(id, key),
-            self.client.access(),
-        )?;
-        // Never roll back a successful add. Only a new connection after
-        // the disk round trip can prove the item matches the resident keys.
-        confirm(VaultChange::Created)?;
-        self.lease(protection.identity())?
-            .verify_and_bind(protection)
+    fn with_key<T>(&self, id: &Lookup, use_key: impl FnOnce(&DailyKey) -> Result<T>) -> Result<T> {
+        let item = Item::Daily(*id);
+        let lease = Lease::open(self.client.fresh()?, item, self.confirm.is_some())?;
+        let result = use_key(&lease.signer(*id)?)?;
+        lease.recheck(item)?;
+        Ok(result)
     }
 }
 
@@ -163,19 +177,18 @@ impl StoreKeyProvider for LinuxSecretService {
     }
 
     fn provision(&self, previous: Option<StoreIdentity>) -> Result<Box<dyn StoreProtection>> {
-        if self.confirm.is_none() {
-            return Err(ProtectionError::Denied.into());
-        }
+        self.confirm.as_ref().ok_or(ProtectionError::Denied)?;
         if let Some(old) = previous {
             drop(self.unlock(old)?);
         } else {
             self.verify_uninitialized()?;
         }
-        self.add(previous)
+        self.create_item(SodiumProtection::fresh_identity(previous)?)
     }
 
     fn provision_restore(&self) -> Result<Box<dyn StoreProtection>> {
-        self.add(None)
+        self.confirm.as_ref().ok_or(ProtectionError::Denied)?;
+        self.create_item(SodiumProtection::fresh_identity(None)?)
     }
 
     fn unlock(&self, identity: StoreIdentity) -> Result<Box<dyn StoreProtection>> {
@@ -183,17 +196,51 @@ impl StoreKeyProvider for LinuxSecretService {
     }
 
     fn retire(&self, obsolete: StoreIdentity) -> Result<()> {
-        let confirm = self.confirm.as_ref().ok_or(ProtectionError::Denied)?;
+        self.confirm.as_ref().ok_or(ProtectionError::Denied)?;
         match self.lease(obsolete) {
             Ok(lease) => lease.delete(obsolete)?,
             Err(ProtectionError::MissingKey) => {}
             Err(error) => return Err(error.into()),
         }
+        self.confirm_absent(obsolete)
+    }
+}
+
+impl GenerationProvider for LinuxSecretService {
+    fn authorize_change(&self) -> Result<()> {
+        self.confirm.as_ref().ok_or(ProtectionError::Denied)?;
+        Ok(self.client.verify()?)
+    }
+
+    fn bind_receipt(&self, digest: &mut sha2::Sha256) {
+        self.client.bind_receipt(digest);
+    }
+
+    fn require_absent(&self, id: StoreIdentity) -> Result<()> {
+        self.confirm.as_ref().ok_or(ProtectionError::Denied)?;
+        Ok(self.client.verify_absent(Some(Item::Storage(id)))?)
+    }
+
+    fn create_item(&self, id: StoreIdentity) -> Result<Box<dyn StoreProtection>> {
+        let confirm = self.confirm.as_ref().ok_or(ProtectionError::Denied)?;
+        let protection = SodiumProtection::provision_at(
+            id,
+            |id, key| self.client.create(Item::Storage(id), key.as_bytes()),
+            self.client.access(),
+        )?;
+        // Never roll back a successful add. Only a new connection after
+        // the disk round trip can prove the item matches the resident keys.
+        confirm(VaultChange::Created)?;
+        self.lease(id)?.verify_and_bind(protection)
+    }
+
+    fn confirm_absent(&self, obsolete: StoreIdentity) -> Result<()> {
+        let confirm = self.confirm.as_ref().ok_or(ProtectionError::Denied)?;
         // A previous, interrupted deletion can be absent in memory only.
         confirm(VaultChange::Deleted)?;
         self.client
             .fresh()
-            .and_then(|client| client.verify_absent(Some(obsolete)))
+            .and_then(|client| client.verify_absent(Some(Item::Storage(obsolete))))
             .map_err(|_| LocalStoreError::OutcomeUnknown)
     }
 }

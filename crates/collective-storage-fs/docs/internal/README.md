@@ -21,6 +21,19 @@
   and inventory digests. After the barrier select only the committed one.
   Each same-directory rename follows a file sync and requires a directory
   sync. The former internal selector-only header is not recovery input.
+- [Rotation](../../src/objects/generation.rs): v1 selects `data`. Before
+  adding an item, durably seal the intended generation in a v2 header
+  still selecting the old image. Copy verified rows one at a time into
+  a new tree named by the random selector. Reopen the flushed replacement
+  before switching. Only the authenticated header selects a generation;
+  SQLite decides revisions within it. Preserve the spare across saves.
+  Reopen through the durable decision before cleanup, reauthorize after
+  each vault change and clear the spare only after verified removal.
+- [Retirement](../../src/objects/retirement.rs): Sync the exclusive
+  rename to `retiring` before deleting anything. Refuse unknown files.
+  Remove the spare first. Replace the header with a final key receipt
+  only after removing all images. With a missing key the receipt permits
+  checking absence, never deleting an item. Retry only on fresh consent.
 - [Recovery](../../src/objects/recovery.rs): Replay protected `replay` and
   `replay-wal` copies first. Check SQLite's result against `head` and the
   complete inventory. Only then reopen the original, compare it, repeat
@@ -48,7 +61,8 @@
   Before staging and again at flush, count existing blocks, including
   leftovers, and reserve for all pending rows, the tree, WAL and a
   recovery copy. Check free space and probe quotas with an unlinked
-  allocation. A later full disk can still abort the transaction.
+  allocation. Rotation charges logical bytes once and gives no credit
+  for the old image. A later full disk can still abort the transaction.
 - [Backup](../../src/objects/backup/mod.rs): Read the [pipe](../../src/objects/backup/pipe.rs)
   straight into locked memory. The [secretstream](../../src/objects/backup/stream.rs)
   binds the original checkpoint, limits, charges, canonical logical
@@ -64,7 +78,9 @@
 - [Disk](../../src/objects/tests.rs), [GC](../../src/objects/gc/tests.rs)
   and [fault tests](../../src/objects/fault.rs) use synthetic objects,
   disposable accounts and provider doubles. Child exits leave SQLite
-  open and exercise repeated recovery, not a loss of power. Kernel and
+  open and exercise repeated recovery, not a loss of power. Rotation
+  tests relay disposable item changes to the surviving parent over a
+  private socket and scan cold files before reopening. Kernel and
   device caches can still finish writes. [Physical power cuts and
   independent scanner review](../../../../docs/adrs/0031-select-sqlite-wal-for-local-storage.md)
   remain release gates.
@@ -87,6 +103,12 @@
 
 ## Protection primitives
 
+- [Daily keys](../../src/signing.rs): Keep the role with the Ed25519
+  seed inside each protected item. Never derive one role from another.
+  Use single-part libsodium signing on the [v1 transcripts](../../../../spec/formats/public-collection-v1.md#signatures-and-detached-bytes).
+  [Insertion](../../src/objects/mod.rs) holds the account lock but drops
+  the generation lease before the vault round trip. Reauthenticate the
+  same sealed inventory under a new lease. No provider search by public key.
 - [Linux provider](../../src/secret_service/mod.rs): [Check](../../src/secret_service/login.rs)
   the local socket and owner process (strict `/proc/<pid>/exe` inode check
   when readable, or installed enrolled binary plus readable `/proc/<pid>`
@@ -97,14 +119,17 @@
   collection, negotiate a fresh [encrypted transfer](../../src/secret_service/transfer.rs)
   for initial unlock and post-save persistence verification, and use
   lightweight signal + owner/collection/item lock-state checks during
-  active operations without repeating `GetSecret` or prompting. See
+  active storage operations without repeating `GetSecret` or prompting.
+  Only a distinct opaque `item` selector can be ignored for storage
+  setup. Mixed, partial or duplicate selectors block the operation. See
   [setup](../external/linux.md).
 - [macOS provider](../../src/keychain/mod.rs): [Build](../../build.rs)
   the [Swift bridge](../../../../platform/macos/Bridge.swift) into the
   caller, never a helper process. [SecItem](../../../../platform/macos/Keychain.swift)
   checks the signed group and login and forbids prompts. Each recheck
   reads the exact item and compares freshly derived keys in locked memory.
-  Only an explicit not-found status establishes absence.
+  Only an explicit not-found status establishes absence. Keep probes
+  and generation retirement on the original `Collective` service.
 - [Keys](../../src/keys.rs): Generate selectors, keys and nonces with the
   OS random source. Derive four role keys using libsodium via `alkali`.
   Provider and resident secrets use locked, non-inherited mappings. Check
