@@ -71,6 +71,7 @@ pub(super) enum Operation<'a> {
     Start(Owner, &'a [u8]),
     Join(PublicLink),
     OneShot(PublicLink, String),
+    Aliases,
     Reader(Action),
     Serve(PathBuf),
     Unserve,
@@ -277,6 +278,9 @@ fn run_in(
                 result = registry::select(root, &operation, verbose) => result?,
             };
             let (server, owner, input) = match selection {
+                Selection::Status(status) if matches!(operation, Operation::Aliases) => {
+                    return status.readers.list();
+                }
                 Selection::Status(status) => return status.output(verbose),
                 Selection::Output(bytes) => return operation.output(&bytes, verbose),
                 Selection::Share(pending) => {
@@ -544,9 +548,12 @@ impl<F: Handlers> Sessions<F> {
             let receipt = self.activate(role, input, None).await??;
             if let Operation::Join(link) = operation {
                 let status = Status::for_reader(root, self).await?;
-                let (alias, first_file) =
-                    reader::report(link, &receipt, Some(status.share), self.verbose)?;
-                return prompt::run(root, self, alias, first_file).await;
+                let prompt = reader::Prompt {
+                    share: status.share,
+                    at_root: true,
+                };
+                reader::report(link, &receipt, Some(prompt), self.verbose)?;
+                return prompt::run(root, self).await;
             }
         }
         std::future::pending().await

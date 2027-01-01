@@ -48,7 +48,7 @@ beginning with `collective://public/`, exactly as printed.
 3. Run `collective join '<link>'`, pasting the whole link between the
    quotes. Leave it running. Look for `Joined town`, `root verified`,
    `Standalone reader`, `Donated: 0 B` and `No listener. Sharing nothing.`
-4. At that same `reader>` prompt, enter the command after `Try:`. Here
+4. At that same `[/] reader>` prompt, enter the command after `Try:`. Here
    it's `open town/page-07.txt`. The verified directory supplies the name.
 
 You should see `1890`. Only those four digits and the newline go to
@@ -88,13 +88,14 @@ remains inactive.
 
 ## Optional: try an outage after the first page
 
-Keep `reader>` open. Type `ls`, then `ls archive`. Leave
-`other.txt` unopened. Type `status --verbose`: the temporary cache uses
+At `[/] reader>`, type `cd town`. At `[/town] reader>`, type `ls`,
+then `ls archive`. Leave `other.txt` unopened. Type `status --verbose`:
+the temporary cache uses
 some of its 16 MiB limit, but you donated 0 B. There is no peer listener,
 announcement or share. Listing a file did not download its contents.
 
 Ask the publisher to press Ctrl-C in the `share` terminal. At the same
-`reader>` prompt, compare these results:
+`[/town] reader>` prompt, compare these results:
 
 | Command | What to expect |
 | --- | --- |
@@ -147,6 +148,7 @@ mkdir "$HOME/collective-preview" &&
   without initializing storage.
 - `join <public-link>` (Linux and macOS): verify the root directory and
   keep a temporary reader.
+- `ls` (Linux and macOS): list joined names without contacting peers.
 - `ls <alias[/path]>` (Linux and macOS): list a directory in a joined snapshot.
 - `open <public-link> <path>` (Linux and macOS): read once without joining.
 - `open <alias>/<path>` (Linux and macOS): read from a joined snapshot.
@@ -166,7 +168,7 @@ Use `--verbose` once per command. At `reader>`, omit `collective`.
 Starting `join --verbose` keeps the detail on at that prompt. A verbose
 host doesn't change what other terminals print. The option never
 confirms a share. To open a file named `--verbose`, use its joined path,
-for example `open town/--verbose` at the prompt.
+for example `open town/--verbose` at `[/] reader>`.
 
 Shell help, version, listings, status, leave, unshare and stop write
 results to standard output. `share` writes only the public link there,
@@ -210,9 +212,12 @@ Joining cannot approve it. For an active share, compare the root on the
 confirmed snapshot is available to others, even if you joined a different
 one under the same name.
 
-`status` lists active readers by name and verified root. `status --verbose`
-adds occupied slots and cache use. Each reader's count includes the objects
-it used that are still in memory. These counts can overlap: if
+`status` separates readers, sharing and resources. It lists active readers
+in name order with their verified roots, not their peer addresses. It counts
+joins and leaves in progress separately. `status --verbose` keeps the same
+report and adds occupied slots and cache use on standard error.
+Each reader's count includes the objects it used that are still in
+memory. These counts can overlap: if
 two readers use the same object, the **shared 16 MiB cache** counts it
 only once. A read can evict another reader's data, even its root. The
 name still works, but the reader may need its peer again. The cache
@@ -315,7 +320,7 @@ that the directory agrees with its list of children. That does not prove
 the publisher's identity or that the files are available. Joining fetches
 only the root. No files, subdirectories or peer addresses are saved to disk.
 
-- **Without a host**, `join` stays at `reader>`. Type `help` to see the
+- **Without a host**, `join` starts at `[/] reader>`. Type `help` to see the
   [reader commands](#reader-commands) or go straight to the suggested file.
   To add another snapshot, type `join <link>` at that same prompt without
   shell quotes. A second shell can list, read, check status and leave, but
@@ -326,7 +331,7 @@ only the root. No files, subdirectories or peer addresses are saved to disk.
   additional snapshot.
 
 For a root that lists `page-07.txt`, look for `Try: open town/page-07.txt`
-at the prompt or `Try: collective open town/page-07.txt` in the shell.
+at `[/] reader>` or `Try: collective open town/page-07.txt` in the shell.
 If the root lists no files, `List:` suggests listing it instead. No file
 contents have been read yet. Joining never opens a peer listener,
 serves cached bytes, donates space, announces holdings or changes a separate
@@ -361,23 +366,32 @@ None of these failures establishes a reader.
 
 ## Reader commands
 
-At `reader>`, type one command per line without `collective`. These
-examples use `town` as the snapshot's local name (alias).
+The brackets show where paths start. You begin at `[/] reader>` even
+with just one snapshot. `/` is the list of joined names, not a directory
+on your computer. Type one command per line without `collective`.
+These examples use `town` as a snapshot's local name (alias).
 
 | Command | Examples and results |
 | --- | --- |
-| `help` | Show commands and examples for the current reader. |
-| `join <link>` | Paste another public link here. Use the name printed by `join`. |
-| `ls [path]` | `ls` or `ls town` lists the root. `ls archive` or `ls town/archive` lists a directory. |
-| `open <path>` | `open page-07.txt` or `open town/page-07.txt` reads the same file. |
+| `help` | Show commands and examples for this location. |
+| `join <link>` | Paste another public link without quotes. Joining doesn't move you. |
+| `ls [path]` | At `/`, `ls` lists joined names. `ls town` lists the snapshot's root directory. |
+| `cd <directory>` | `cd town` moves to `[/town] reader>` only after verifying the directory. Now try `ls` or `cd archive`. |
+| `cd /` | Return to the joined names without contacting peers. |
+| `open <path>` | At `/`, use `open town/page-07.txt`. After `cd town`, use `open page-07.txt`. |
 | `status` | See readers and what this account is sharing. `status --verbose` adds cache use and slot counts. |
-| `leave <alias>` | `leave town` closes that reader. Ctrl-D closes all readers at this prompt, not a separate share. |
+| `leave [alias]` | `leave town` closes that reader from anywhere. Inside a snapshot, `leave` closes the current reader. At `/` the name is required. |
 
-**After adding another snapshot**, `ls` lists the joined names. Include
-the name for every path, for example `ls town` or `open town/page-07.txt`.
-Keep using names even after leaving one reader. The prompt never picks
-a replacement for a reader you left. For output redirection or other
-commands, use `collective` in a shell.
+**Inside a snapshot, every path is relative to the displayed directory.**
+At `[/town] reader>`, `open music/page-07.txt` looks only inside `town`,
+even if you also joined `music`. For the other snapshot, use `cd /` first.
+Neither `ls` nor `open` moves you. A failed `cd` leaves you where you were.
+
+Leaving another reader keeps your location. Leaving the current reader
+discards pending input and returns you to `/`, never to a remaining reader.
+This works even if another shell closes the reader while the prompt is
+idle. The last leave ends this prompt. Ctrl-D closes all its readers,
+not a separate share.
 
 A missing or extra argument shows how to use that command. An unknown
 command points to `help`. Both show exit `2` and leave the prompt open.
@@ -386,18 +400,15 @@ changing the reader, cache or share.
 
 ## List a joined directory
 
-Listing a directory doesn't change where the next path starts.
-Only at the initial `reader>` prompt, before adding a second snapshot,
-can you omit the alias for `ls` and `open`. With `town` joined, a path
-starting with `town/` already includes the alias.
-`ls township` looks for a child named `township`. Use `ls town/town`
-for a child named `town`. A failed lookup never tries a different path.
-Leaving still takes the alias: `leave town`.
-
-From a shell on the same account, include the alias for joined reads
-whether a standalone reader or a foreground host owns the session:
+In a shell, `collective ls` lists the joined names locally, one per line
+in byte order. With no joins it succeeds with empty standard output and
+a hint on standard error. For a directory or file, always include the
+alias in the shell, regardless of the prompt location or session owner:
 
 ```text
+$ collective ls
+music
+town
 $ collective ls town
 DRAFT PUBLIC | Local cache; 0 peer requests
 archive/
@@ -407,11 +418,14 @@ page-07.txt
 Standard output contains one name per line in byte order, including names
 starting with a dot. A final `/` marks a directory; omit it when typing
 the path. Match case exactly. Use single `/` separators, never `.` or `..`
-components. The [draft name rules](../../../../docs/adrs/0018-read-only-filesystem.md#names-and-confinement)
+components. Only `cd /` accepts a leading slash. Inside the snapshot,
+the whole path including the current directory, but not the alias, must
+fit 64 components and 4,096 bytes including separators. The
+[draft name rules](../../../../docs/adrs/0018-read-only-filesystem.md#names-and-confinement)
 also exclude spaces, escapes and control characters.
 
-`ls` checks the directories along the path, asking the peer only for
-metadata missing from memory. It never opens the listed children. A name
+For a directory, `ls` checks the path, asking the peer only for metadata
+missing from memory. It never opens the listed children. A name
 does not guarantee the file is available. The source notice and confirmation
 of an empty directory go to standard error. A verified empty directory
 prints no names and succeeds.
@@ -439,8 +453,8 @@ connection are discarded even on failure or interruption. Any joined
 reader stays separate.
 
 If you already joined `town`, type `open town/history/page-07.txt`
-at `reader>`. From another shell under
-the same account, use the full name:
+at `[/] reader>`. From another shell under the same account, use the
+full name:
 
 ```sh
 collective open town/history/page-07.txt > copy.txt

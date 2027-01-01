@@ -43,6 +43,18 @@ impl Binding {
     }
 }
 
+/// Follow this binding, not its alias or slot. A cancelled drain can reopen
+/// the same binding with a fresh read token; a replacement never inherits it.
+pub(super) struct Watch(Weak<Binding>);
+
+impl Watch {
+    pub(super) async fn active(&self) -> Option<CancellationToken> {
+        let binding = self.0.upgrade()?;
+        let cancel = binding.cancel.lock().await;
+        (!binding.host.tasks().is_closed()).then(|| cancel.clone())
+    }
+}
+
 struct Proposal<'a> {
     receipt: Vec<u8>,
     change: Change<'a>,
@@ -89,6 +101,18 @@ impl Readers {
             .filter(|binding| !binding.closing())
             .count()
             == 1
+    }
+
+    pub(super) fn watch(&self, alias: &str) -> Reply<Watch> {
+        let (_, binding, _) = self.find(alias).ok_or(Rejection::NotJoined)?;
+        Ok(Watch(Rc::downgrade(&binding)))
+    }
+
+    pub(super) fn single_reader(&self) -> Option<Joined> {
+        let slots = self.slots.borrow();
+        let mut active = slots.iter().flatten().filter(|b| !b.closing());
+        let first = active.next()?;
+        active.next().is_none().then(|| first.reader.clone())
     }
 
     pub(super) async fn status(&self) -> ReaderStatus {
@@ -256,14 +280,18 @@ impl<F: Handlers> Sessions<F> {
         &self,
         root: &Path,
         input: &str,
+        at_root: bool,
         verbose: bool,
-    ) -> Result<String, Error> {
+    ) -> Result<(), Error> {
         let link = reader::parse_link(input.as_bytes())?;
         let proposal = self.readers.prepare(&link, None, &self.handlers).await?;
         let status = Status::for_reader(root, self).await?;
         let receipt = self.accept_join(proposal).await??;
-        let (alias, _) = reader::report(&link, &receipt, Some(status.share), verbose)?;
-        Ok(alias.to_owned())
+        let prompt = reader::Prompt {
+            share: status.share,
+            at_root,
+        };
+        reader::report(&link, &receipt, Some(prompt), verbose)
     }
 
     async fn accept_join(&self, proposal: Proposal<'_>) -> io::Result<Reply> {

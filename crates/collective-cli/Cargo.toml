@@ -30,7 +30,7 @@ collective-tokio = { path = "../collective-tokio" }
 collective-transport = { path = "../collective-transport" }
 collective-working-folder = { path = "../collective-working-folder" }
 futures-util = { workspace = true, features = ["alloc"] }
-rustix = { workspace = true, features = ["fs", "std"] }
+rustix = { workspace = true, features = ["event", "fs", "std", "termios"] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }

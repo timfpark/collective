@@ -74,6 +74,22 @@ impl ReaderStatus {
         !self.joined.is_empty() || self.joining || self.leaving != 0
     }
 
+    pub(super) fn list(&self) -> Result<(), Error> {
+        if self.joined.is_empty() {
+            writeln!(
+                io::stderr(),
+                "No collections joined. Try collective join '<link>'."
+            )?;
+            return Ok(());
+        }
+        let mut names = String::new();
+        for reader in &self.joined {
+            names.push_str(&reader.alias);
+            names.push('\n');
+        }
+        crate::write_stdout(names.as_bytes()).map_err(|_| Error::Output)
+    }
+
     fn summary(&self) -> String {
         let mut counts = format!("Readers: {} joined", self.joined.len());
         if self.joining || self.leaving != 0 {
@@ -233,6 +249,7 @@ impl Status {
                 joined.alias, joined.root
             ));
         }
+        status.push('\n');
         if let Some(link) = &self.link {
             let owner = if self.host { "host" } else { "share terminal" };
             status.push_str(&format!(
@@ -252,7 +269,7 @@ impl Status {
             "DRAFT PUBLIC | Network: inactive"
         };
         status.push_str(&format!(
-            "{network} | Donated: 0 B\n\
+            "\n{network} | Donated: 0 B\n\
              Evictable RAM cache, never served | Offline copies: none | Announcing: no\n"
         ));
         if !readers.joined.is_empty() {

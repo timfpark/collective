@@ -102,9 +102,12 @@ async fn prompt_opens_relative_and_qualified_paths_against_the_same_edition() {
             assert!(out.is_empty() && error.contains("Not joined"));
             for (path, len) in [("page-07.txt", 5), ("archive/other.txt", 9)] {
                 let target = format!("{alias}/{path}");
+                let cd = reader.at_prompt(&format!("cd {alias}"));
+                assert!(cd.ends_with(&format!("[/{alias}] reader> ")));
                 let first = reader.at_prompt(&format!("open {path}"));
                 verified(&first, &root, &target, len, false);
                 assert!(!first.contains("Checked raw bytes"));
+                assert_eq!(reader.at_prompt("cd /"), "[/] reader> ");
                 let cached = reader.at_prompt(&format!("open --verbose {target}"));
                 verified(&cached, &root, &target, len, true);
                 assert!(cached.contains("Checked raw bytes") && cached.contains("required links"));
@@ -415,6 +418,7 @@ async fn failed_reads_emit_no_prefix_and_do_not_cache_a_corrupt_final_part() {
         let link = PublicLink::new(root.clone(), "town", peer).unwrap();
         let (out, log) = dir.spawn(&format!("open {link} book/scan")).finish_bytes(6);
         assert!(out.is_empty() && log.contains("Integrity failure"));
+        assert!(reader.at_prompt("cd town").ends_with("[/town] reader> "));
         for (path, code, message) in [
             ("book", 2, "directory"),
             ("missing", 3, "No such name"),
@@ -443,7 +447,7 @@ async fn failed_reads_emit_no_prefix_and_do_not_cache_a_corrupt_final_part() {
             .stdin
             .as_mut()
             .unwrap()
-            .write_all(b"open town/bad/scan\nleave town\n")
+            .write_all(b"open bad/scan\nleave town\n")
             .unwrap();
         let (out, log) = reader.finish(0);
         assert!(out.is_empty() && log.contains("exit 7"));
