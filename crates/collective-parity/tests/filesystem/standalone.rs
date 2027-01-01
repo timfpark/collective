@@ -3,6 +3,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Stdio};
+use std::sync::OnceLock;
 
 use collective_object::Cid;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -14,9 +15,15 @@ use crate::{ABSENT, DIRECTORY, Failure, Fixture, Observation, PAGE, SIBLING, Ste
 #[path = "../../../collective-cli/tests/support/profile.rs"]
 mod profile;
 
+/// Both visits use the same artifact and produce one nested build timing.
+pub fn binary() -> &'static Path {
+    static BINARY: OnceLock<PathBuf> = OnceLock::new();
+    BINARY.get_or_init(resolve_binary)
+}
+
 /// Cargo only provides CARGO_BIN_EXE_* for the package under test. Ask for
 /// the actual artifact (including custom target directories), never search PATH.
-pub fn binary() -> PathBuf {
+fn resolve_binary() -> PathBuf {
     if let Some(path) = std::env::var_os("COLLECTIVE_BIN") {
         return fs::canonicalize(path).expect("cannot locate COLLECTIVE_BIN");
     }
@@ -256,6 +263,27 @@ async fn finish(child: Child) -> Vec<u8> {
         String::from_utf8_lossy(&out.stderr)
     );
     out.stdout
+}
+
+#[tokio::test]
+async fn membership_trial_matches_simulation_and_leaves_the_publisher_running() {
+    let binary = binary();
+    let fixture = Fixture::new();
+    let owner = Account::new(binary, 'm');
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let (publisher, address) = owner.publish(&fixture).await;
+        super::membership::check(&fixture, address).await;
+        let shares = finish(owner.spawn(&["shares"])).await;
+        assert!(
+            str::from_utf8(&shares)
+                .unwrap()
+                .contains(&fixture.path[0].to_text())
+        );
+        finish(owner.spawn(&["unserve"])).await;
+        assert!(finish(publisher).await.is_empty());
+    })
+    .await
+    .expect("membership parity timed out");
 }
 
 pub async fn check(binary: &Path, fixture: &Fixture, expected: &[(Step, Observation)]) {

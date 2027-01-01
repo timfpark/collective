@@ -17,6 +17,9 @@ pub mod catalog;
 pub mod directory;
 pub mod file;
 pub mod file_index;
+pub mod link;
+#[cfg(feature = "membership-trial")]
+pub mod membership;
 pub mod reader;
 pub mod snapshot;
 

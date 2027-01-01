@@ -24,10 +24,10 @@ required-features = ["mount-trial"]
 mount-trial = ["dep:collective-mount", "collective-mount/linux-fuse"]
 
 [dependencies]
+collective-fs = { path = "../collective-fs" }
 collective-object = { path = "../collective-object" }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-collective-fs = { path = "../collective-fs" }
 collective-host = { path = "../collective-host" }
 collective-http = { path = "../collective-http" }
 collective-mount = { path = "../collective-mount", optional = true }

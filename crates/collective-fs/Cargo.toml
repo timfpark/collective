@@ -11,8 +11,12 @@ description = "Deterministic filesystem application contract over Collective sto
 kind = "contract"
 runtime = "deterministic"
 
+[features]
+membership-trial = ["dep:collective-runtime"]
+
 [dependencies]
 collective-object = { path = "../collective-object" }
+collective-runtime = { path = "../collective-runtime", optional = true }
 zeroize.workspace = true
 
 [dev-dependencies]

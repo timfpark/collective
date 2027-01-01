@@ -28,7 +28,7 @@ impl NetworkFaultHook for Requests {
     }
 }
 
-fn host(ctx: &HostContext) -> Host {
+pub(super) fn host(ctx: &HostContext) -> Host {
     let capabilities = HostCapabilities::new(
         ctx.clock_arc(),
         ctx.rng_source_arc(),

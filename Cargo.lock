@@ -507,6 +507,7 @@ name = "collective-fs"
 version = "0.1.0"
 dependencies = [
  "collective-object",
+ "collective-runtime",
  "serde_json",
  "zeroize",
 ]

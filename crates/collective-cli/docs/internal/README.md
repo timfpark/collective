@@ -40,8 +40,9 @@ setting. Send extra details to stderr, never into the requested result.
 Keep consent, privacy limits, verification and recovery instructions in
 the [short view](../../../../docs/adrs/0035-collection-cli.md#short-output-safe-decisions).
 
-The [public link codec](../../src/link.rs) shares one checked constructor
-between publishers and readers. Use `PublicLink` for both; never let a
+The [public link codec](../../../collective-fs/src/draft/link.rs) is
+[re-exported here](../../src/link.rs) for publishers and readers.
+Use `PublicLink` for both; never let a
 URL library normalize the input or resolve a hostname. The parser checks
 the draft CID format, not the object's contents. Verify the root bytes
 before binding a local alias. The [codec tests](../../src/link/tests.rs)
@@ -299,7 +300,9 @@ release.
   even at capacity. Allow two reads total through delivery to the
   client, with a task group and peer route per binding. Never hold
   the slot table across an await. Keep this eight-join control intact
-  when testing [ADR 0045's proposed catalog](../../../../docs/adrs/0045-joined-snapshot-membership.md#how-to-decide).
+  when testing [ADR 0045's catalog](../../../../docs/adrs/0045-joined-snapshot-membership.md#how-to-decide).
+  Only [measurement drivers](../../../collective-fs/docs/external/README.md#temporary-snapshot-membership)
+  enable `membership-trial`. Never share reader bytes with the serving store.
 - Keep `Join::requested` separate from the public link. Check explicit
   collisions against other active and closing readers before duplicate
   detection or dialing. Reserve the proposed name through verification
