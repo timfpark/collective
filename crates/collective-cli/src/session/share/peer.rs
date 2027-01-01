@@ -167,8 +167,8 @@ pub(super) struct Grant {
 }
 
 impl Grant {
-    pub fn encoded_bytes(&self) -> usize {
-        self.tree.claims().iter().map(|o| o.1.len()).sum()
+    pub fn encoded_bytes(&self) -> u64 {
+        self.tree.encoded_bytes()
     }
 }
 

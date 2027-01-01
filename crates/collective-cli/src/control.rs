@@ -118,7 +118,7 @@ pub(super) enum Response {
     Reply(Reply),
     Listing(Reply<Listing>),
     File(FileRead),
-    Stop,
+    Stop(Reply),
 }
 
 async fn write_body(stream: &mut UnixStream, version: u8, tag: u8, body: &[u8]) -> io::Result<()> {
@@ -364,11 +364,15 @@ impl Confirmation<'_> {
 
 /// The final reply stays pending until the owner has shut down and
 /// successfully removed its listening socket.
-pub(super) struct StopReply(UnixStream);
+pub(super) struct StopReply(UnixStream, Reply);
 
 impl StopReply {
     pub(super) async fn acknowledge(mut self) -> io::Result<()> {
-        timeout(DEADLINE, write_frame(&mut self.0, 0, &[])).await?
+        let (tag, body) = match &self.1 {
+            Ok(body) => (0, body.as_slice()),
+            Err(reason) => (*reason as u8, &[][..]),
+        };
+        timeout(DEADLINE, write_frame(&mut self.0, tag, body)).await?
     }
 }
 
@@ -453,7 +457,7 @@ async fn ordinary_exchange(
         }
     };
     let rejection = match response {
-        Response::Stop => return Ok(Some(StopReply(stream))),
+        Response::Stop(reply) => return Ok(Some(StopReply(stream, reply))),
         Response::File(_) => return Err(ErrorKind::InvalidData.into()),
         Response::Reply(Ok(data)) if data.len() <= MAX_BODY => {
             write_frame(&mut stream, 0, &data).await?;

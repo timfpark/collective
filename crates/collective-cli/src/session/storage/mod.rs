@@ -460,7 +460,7 @@ async fn standalone(
     let handle = async |request: Request<'_>| {
         Ok(match request {
             Request::Command(STATUS, []) => Response::Reply(Ok(vec![tag])),
-            Request::Command(STOP, [owner]) if *owner == tag => Response::Stop,
+            Request::Command(STOP, [owner]) if *owner == tag => Response::Stop(Ok(Vec::new())),
             _ => Response::Reply(Err(Rejection::Unsupported)),
         })
     };

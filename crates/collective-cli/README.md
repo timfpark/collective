@@ -17,11 +17,13 @@
 It handles help, version and draft public snapshot links. On Linux and
 macOS it lists verified directories without fetching file contents,
 verifies files over loopback HTTP — once from a link or using a joined
-reader at a prompt or in an explicit foreground host — and can `share` one
-confirmed directory snapshot. Up to eight outbound-only readers share a
-16 MiB cache, separate from the share's in-memory store. `status` reports
-both roles. `leave` closes only the named reader and `unshare` withdraws
-only the share. `serve` and `unserve` are [compatible spellings](../../docs/adrs/0035-collection-cli.md#stop-just-one-thing).
+reader at a prompt or in an explicit foreground host — and can `share`
+up to four [independently confirmed snapshots](../../docs/adrs/0039-independent-snapshot-shares.md).
+`shares` lists the offers, `link --share` repeats one link and `unshare`
+withdraws one offer. Up to eight outbound-only readers share a 16 MiB
+cache, separate from the 16 MiB serving store. `status` reports both
+roles. `leave` closes only a reader. `serve` and `unserve` are
+[compatible spellings](../../docs/adrs/0035-collection-cli.md#stop-just-one-thing).
 Private local control coordinates sessions per
 [ADR 0019](../../docs/adrs/0019-cli-sessions-and-hosting-consent.md) and
 [ADR 0028](../../docs/adrs/0028-browsing-joined-collections.md).

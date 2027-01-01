@@ -67,6 +67,10 @@ impl PublicLink {
         self.peer
     }
 
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Suggest the first free local name without changing the link or binding
     /// anything. Compare without ASCII case distinctions, shortening the
     /// ASCII stem as needed for `-2`, `-3`, ... within the same byte limit.
