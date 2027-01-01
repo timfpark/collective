@@ -39,8 +39,9 @@ mod fetch;
 mod partial_holdings;
 mod types;
 
+use collective_object::Cid;
 #[cfg(doc)]
-use collective_object::{Cid, ObjectEnvelope, ObjectError};
+use collective_object::{ObjectEnvelope, ObjectError};
 #[cfg(doc)]
 use collective_storage::LocalStore;
 
@@ -49,9 +50,29 @@ pub(crate) use self::completeness::{
 };
 pub(crate) use self::control_state::{HostControlState, PassWork, TrackedRootReservation};
 pub(crate) use self::engine::{ReplicationCancel, ReplicationEngine};
+pub use self::fetch::FetchStoreIntent;
 pub use self::types::{
     AnnounceRootOutcome, DEFAULT_MAX_RETIRED_ROOTS, DEFAULT_MAX_TRACKED_ROOTS,
     DEFAULT_RECONCILE_INTERVAL, DEFAULT_REPLICATION_K_TARGET, DEFAULT_REPLICATION_WAKE_JITTER_MAX,
     HostProtocolStateDiagnostics, MAX_TRACKED_ROOTS_LIMIT, ReconciliationReport, ReplicationConfig,
     ReplicationError, ReplicationStats, RootReconciliationReport,
 };
+
+/// Local facts from the serialized whole-DAG reconciler. Probe counts are
+/// claims, not verified holdings. A pull can have several wire attempts;
+/// a verified object may never be staged, and staging does not imply flush.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplicationEvent {
+    Probing,
+    Probed { present: usize, complete: usize },
+    Pull(FetchStoreIntent),
+    Unavailable,
+    Verified,
+    Staged,
+    AlreadyDurable,
+    BudgetExhausted,
+}
+
+/// Synchronous, output-only diagnostics: tracked root, object and local event.
+/// Do not block or reenter the host. No callback result can direct replication.
+pub type ReplicationObserver = dyn Fn(&Cid, &Cid, ReplicationEvent) + Send + Sync;

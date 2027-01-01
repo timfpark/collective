@@ -195,6 +195,30 @@ pub(crate) struct Report {
     measurement: Window,
 }
 
+impl Report {
+    /// Return (active object, all durable) byte-ns for each checked window.
+    pub(crate) fn checked_windows(
+        &self,
+        result: &crate::scorecard::SeedRunResult,
+    ) -> Result<[(u128, u128); 2], RunError> {
+        let score = result
+            .hosting_cost
+            .as_ref()
+            .ok_or_else(|| RunError::new("missing hosting cost"))?;
+        score
+            .reconcile_storage_windows(
+                &result.stage2.storage_timeline,
+                self.warmup.integrals(),
+                self.measurement.integrals(),
+            )
+            .map_err(|err| RunError::new(err.to_string()))?;
+        Ok([&self.warmup, &self.measurement].map(|w| {
+            let c = &w.aggregate;
+            (c.current + c.history + c.framing, c.durable())
+        }))
+    }
+}
+
 /// Keep one row per honest host, not a history of inventories or payloads.
 #[derive(Default)]
 pub(super) struct Meter {

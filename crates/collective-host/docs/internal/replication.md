@@ -15,6 +15,10 @@ In the [replication module](../../src/replication/mod.rs):
 - `reconcile_single_root` checks the tracking generation and cancellation
   token so stale work cannot resume after retirement and re-admission.
   Follow verified visible links, not application payloads.
+- Keep `ReplicationEvent` output-only. Bracket the existing probe loop,
+  emit `Pull` once before failover and `Staged` only after a successful
+  store. Never consult the sink for holder state, deadlines or scheduling.
+  A dropped pass may have no terminal event.
 - [Persist detached subtree roots](../../src/replication/partial_holdings.rs) in
   [`replication.partial_holdings`](../../src/retire/retention.rs) when an
   ancestor is not stored. The [host-wide mark phase](../../src/retire/mark.rs)

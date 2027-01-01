@@ -102,6 +102,24 @@ checks per-host operations, eligible readers, edit windows, individual
 waves and their union before writing. See the [overlap and failure cases](../../src/traffic/tests.rs)
 and [attempt join test](../../tests/sim_cli_e2e/stage2_dag.rs).
 
+## Join repair decisions to costs
+
+[`repair-experiment`](../external/repair-experiment.md) enables the
+traffic, replica and storage observers together. The [local log](../../src/traffic/repair/mod.rs)
+joins unscoped calls to the [host's decisions](../../../collective-host/docs/internal/replication.md)
+within each serialized reconciliation pass. Order inventory boundaries
+against events on the same tick without adding timers. Capture at most
+65,536 events, 512 boundaries and 4,096 sparse replica records. Fail on
+overflow rather than sampling or changing a host result.
+
+Only the [scorer](../../src/traffic/repair/score.rs) joins actual holdings,
+adjacent-slot failure domains and later wakes. Open clocks from losses,
+not requests. Bill a residence from its first verified durable appearance,
+not receipt, and reassign surplus when a copy disappears. The
+[report](../../src/traffic/repair/report.rs) keeps overlapping labels out
+of the totals. See the [fault and missing-charge tests](../../src/traffic/repair/tests.rs)
+and [independent report join](../../tests/sim_cli_e2e/stage2_dag.rs).
+
 ## Measure capacity and upload time
 
 For [`fairness-experiment`](../external/fairness-experiment.md), register

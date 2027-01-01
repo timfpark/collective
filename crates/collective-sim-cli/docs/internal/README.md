@@ -51,7 +51,8 @@ comparison nor official milestones.
    replay mismatch as a safety failure.
 
 The optional [traffic](../external/traffic-experiment.md),
-[per-host load](../external/fairness-experiment.md) and
+[per-host load](../external/fairness-experiment.md),
+[repair attribution](./stage2.md#join-repair-decisions-to-costs) and
 [storage](../external/storage-experiment.md) experiments use the same
 path and check the result against an unmetered replay.
 The [90-day calendar](./stage2.md#replay-a-synthetic-calendar) uses the
