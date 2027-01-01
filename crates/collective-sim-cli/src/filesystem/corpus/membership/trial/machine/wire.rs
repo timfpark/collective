@@ -140,7 +140,22 @@ impl Sources {
     }
 }
 
+fn is_peer_closed(kind: ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::NotConnected
+    )
+}
+
 impl Reply {
+    #[cfg(test)]
+    pub(super) fn from_stream(stream: TcpStream) -> Self {
+        Self {
+            stream,
+            start: Instant::now(),
+        }
+    }
+
     fn closed(&mut self) -> Result<(), Error> {
         check(
             self.stream.read(&mut [0])? == 0,
@@ -173,14 +188,15 @@ impl Reply {
         reply.extend_from_slice(bytes);
         match self.stream.write(&reply) {
             Ok(n) => traffic.received += n as u64,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::NotConnected
-                ) => {}
+            Err(e) if is_peer_closed(e.kind()) => {}
             Err(e) => return Err(e.into()),
         }
-        self.closed()
+        match self.stream.read(&mut [0]) {
+            Ok(0) => Ok(()),
+            Ok(_) => Err("connection still active or extra peer request".into()),
+            Err(e) if is_peer_closed(e.kind()) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
 }
 

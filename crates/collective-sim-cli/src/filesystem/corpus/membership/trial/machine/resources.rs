@@ -187,6 +187,20 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    #[cfg(test)]
+    pub(super) fn for_test(peak_rss: u64, cpu_us: u64) -> Self {
+        Self {
+            stats: object([
+                ("peak_rss_bytes", Json::uint(peak_rss)),
+                ("cpu_us", Json::uint(cpu_us)),
+            ]),
+            rss: Some(peak_rss),
+            heap: None,
+            descriptors: None,
+            missing: Vec::new(),
+        }
+    }
+
     pub fn capture(owner: &Process, probe: Option<&Path>) -> Result<Self, Error> {
         let stats = Json::parse(&owner.request("sample")?)?;
         let pid = owner.pid();

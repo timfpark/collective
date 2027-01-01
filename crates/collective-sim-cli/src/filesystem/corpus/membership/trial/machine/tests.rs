@@ -89,6 +89,121 @@ fn incomplete_or_mixed_control_frames_never_deliver_a_result() {
 }
 
 #[test]
+fn late_reply_accepts_closed_or_reset_peer_and_rejects_extra_bytes_or_timeout() {
+    use std::io::Write;
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::os::fd::AsFd;
+
+    use nix::poll::{PollFd, PollFlags, poll};
+
+    let pair = |timeout: Duration| -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = TcpStream::connect(addr).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        server.set_read_timeout(Some(timeout)).unwrap();
+        server.set_write_timeout(Some(timeout)).unwrap();
+        (client, server)
+    };
+
+    // 1. Standard cancelled() -> late() sequence on a peer-closed loopback socket.
+    let (client, server) = pair(Duration::from_secs(2));
+    drop(client);
+    let mut reply = wire::Reply::from_stream(server);
+    let mut read_traffic = wire::Traffic::default();
+    let mut late_traffic = wire::Traffic::default();
+    reply.cancelled(&mut read_traffic).unwrap();
+    reply.late(b"late-body", &mut late_traffic).unwrap();
+
+    // 2. cancelled() -> late() after loopback TCP RST has definitely arrived.
+    let (client, server) = pair(Duration::from_secs(2));
+    drop(client);
+    let mut probe = server.try_clone().unwrap();
+    let mut reply = wire::Reply::from_stream(server);
+    reply.cancelled(&mut wire::Traffic::default()).unwrap();
+    let _ = probe.write_all(b"x");
+    let mut fds = [PollFd::new(
+        probe.as_fd(),
+        PollFlags::POLLERR | PollFlags::POLLHUP,
+    )];
+    let _ = poll(&mut fds, 200_u16);
+    reply
+        .late(b"after-rst", &mut wire::Traffic::default())
+        .unwrap();
+
+    // 3. Large late write on a peer-closed loopback socket (provokes RST on macOS too).
+    let (client, server) = pair(Duration::from_secs(2));
+    drop(client);
+    let mut reply = wire::Reply::from_stream(server);
+    reply.cancelled(&mut wire::Traffic::default()).unwrap();
+    reply
+        .late(&vec![b'x'; 256 * 1024], &mut wire::Traffic::default())
+        .unwrap();
+
+    // 4. Peer still open and sends extra bytes: late() must still fail.
+    let (mut client, server) = pair(Duration::from_secs(2));
+    client.write_all(b"!").unwrap();
+    let reply = wire::Reply::from_stream(server);
+    assert!(reply.late(b"extra", &mut wire::Traffic::default()).is_err());
+    drop(client);
+
+    // 5. Peer still open and silent: read timeout is not a peer-close error and must fail.
+    let (_client, server) = pair(Duration::from_millis(20));
+    let reply = wire::Reply::from_stream(server);
+    assert!(reply.late(b"open", &mut wire::Traffic::default()).is_err());
+}
+
+#[test]
+fn markdown_cpu_p50_is_censored_consistently_with_json_on_partial_failures() {
+    let seeds = [1, 2, 3];
+    let make_trial = |seed: u64, failed: bool| {
+        let mut s = run::Sample::new(Arm::Catalog, seed, Limits::default());
+        if failed {
+            s.failure = Some("boom".into());
+        } else {
+            s.snapshots
+                .insert("after_leave", resources::Snapshot::for_test(4096, 1234));
+        }
+        s
+    };
+
+    // 1 of 3 completed (< 50%): CPU p50 must be censored in both JSON and Markdown.
+    let trials_censored = vec![
+        make_trial(1, false),
+        make_trial(2, true),
+        make_trial(3, true),
+    ];
+    let mut md_censored = String::new();
+    let json_censored =
+        report::summarize(Mode::Host, 9, &seeds, &trials_censored, &mut md_censored).unwrap();
+    let cpu_json = field(
+        field(field(&json_censored, "resources").unwrap(), "catalog").unwrap(),
+        "owner_cpu_us",
+    )
+    .unwrap();
+    assert_eq!(field(cpu_json, "p50").unwrap(), &Json::Null);
+    let cols: Vec<_> = md_censored.trim().split('|').map(str::trim).collect();
+    assert_eq!(cols[10], "-");
+
+    // 2 of 3 completed (>= 50%): CPU p50 must be reported in both JSON and Markdown.
+    let trials_ok = vec![
+        make_trial(1, false),
+        make_trial(2, false),
+        make_trial(3, true),
+    ];
+    let mut md_ok = String::new();
+    let json_ok = report::summarize(Mode::Host, 9, &seeds, &trials_ok, &mut md_ok).unwrap();
+    let cpu_json = field(
+        field(field(&json_ok, "resources").unwrap(), "catalog").unwrap(),
+        "owner_cpu_us",
+    )
+    .unwrap();
+    assert_eq!(field(cpu_json, "p50").unwrap(), &Json::uint(1234));
+    let cols: Vec<_> = md_ok.trim().split('|').map(str::trim).collect();
+    assert_eq!(cols[10], "1234");
+}
+
+#[test]
 #[ignore = "set SCM_TRIAL_OWNER to the release membership-trial binary; no timing assertion"]
 fn ten_thousand_real_joins_and_drains() {
     let owner = PathBuf::from(std::env::var_os("SCM_TRIAL_OWNER").expect("set SCM_TRIAL_OWNER"))

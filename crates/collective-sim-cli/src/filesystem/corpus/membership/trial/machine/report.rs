@@ -537,6 +537,11 @@ pub(super) fn summarize(
             format!("{}/{}", rank(50), rank(95))
         };
         let worst = |v: &[u64]| v.iter().max().map_or_else(|| "-".into(), u64::to_string);
+        let cpu_p50 = if is_percentile_censored(cpu.len() as u64, seeds.len() as u64, 50) {
+            "-".into()
+        } else {
+            nearest_rank_u64(&cpu, 50).map_or_else(|| "-".into(), |v| v.to_string())
+        };
         let failed = rows.iter().filter(|t| t.failure.is_some()).count();
         writeln!(
             md,
@@ -552,7 +557,7 @@ pub(super) fn summarize(
             worst(&peak),
             worst(&live),
             worst(&resident),
-            nearest_rank_u64(&cpu, 50).map_or_else(|| "-".into(), |v| v.to_string()),
+            cpu_p50,
             issues.into_iter().collect::<Vec<_>>().join(", ")
         )?;
         memory.insert(
