@@ -13,18 +13,19 @@ use collective_fs::draft::{MAX_PATH_BYTES, MAX_PATH_COMPONENTS, path_components}
 use collective_object::Cid;
 use futures_lite::future::block_on;
 
+use crate::benchmark::Trace;
 use crate::source::{Attempt, Cache, Counters, Limits, Snapshot, Window};
 use crate::{DRAFT, Error, MAX_READ, ROOT, Result};
 
 pub(crate) const JOINS: usize = 8;
-const HANDLES: usize = 64;
-const NODES: usize = 4096;
-const BOOKKEEPING: usize = 8 << 20;
+pub const HANDLES: usize = 64;
+pub const NODES: usize = 4096;
+pub const BOOKKEEPING: usize = 8 << 20;
 // Reserve the raw-cache index, recent misses, bindings, top lists, handles
 // and active table up front. Charge checked metadata per live inode.
 pub(crate) const FIXED: usize = 2 << 20;
 pub(crate) const MISS_TTL: Duration = Duration::from_millis(250);
-const DEADLINE: Duration = Duration::from_secs(5);
+pub const DEADLINE: Duration = Duration::from_secs(5);
 const COOKIE_STRIDE: u64 = 512;
 
 fn identity() -> Result<u64> {
@@ -216,6 +217,7 @@ pub(crate) struct Pending {
     pub(crate) handle: Option<u64>,
     pub(crate) error: Option<Error>,
     pub(crate) deadline: Instant,
+    pub(crate) background: bool,
 }
 
 pub(crate) struct State {
@@ -229,6 +231,7 @@ pub(crate) struct State {
     pub(crate) cache: Cache,
     pub(crate) window: Window,
     pub(crate) counters: Counters,
+    pub(crate) trace: Option<Trace>,
     pub(crate) bookkeeping: usize,
     pub(crate) connected: bool,
     pub(crate) paused: bool,
@@ -335,6 +338,7 @@ impl View {
                     peak_cache: cache.bytes,
                     ..Counters::default()
                 },
+                trace: None,
                 cache,
                 bookkeeping: FIXED,
                 connected: true,
@@ -359,8 +363,20 @@ impl View {
         op: Operation<'_>,
         deliver: impl FnOnce(Result<Reply>) -> T,
     ) -> T {
+        self.dispatch_from(uid, request, false, op, deliver)
+    }
+
+    pub(crate) fn dispatch_from<T>(
+        &self,
+        uid: u32,
+        request: u64,
+        background: bool,
+        op: Operation<'_>,
+        deliver: impl FnOnce(Result<Reply>) -> T,
+    ) -> T {
         let now = Instant::now();
         let mut state = self.lock();
+        state.counters.background_requests += u64::from(background);
         let plan = state.prepare(self, uid, request, now, op);
         let (binding, work) = match plan {
             Ok(Plan::Local(reply)) => return deliver(Ok(reply)),
@@ -381,6 +397,7 @@ impl View {
                 handle,
                 error: None,
                 deadline: now + DEADLINE,
+                background,
             },
         );
         state.counters.peak_active = state.counters.peak_active.max(state.active.len());
@@ -398,8 +415,7 @@ impl View {
         });
         match &result {
             Ok(reply) => {
-                state.counters.evictions += stage.commit(binding.slot, &mut state.cache);
-                state.counters.peak_cache = state.counters.peak_cache.max(state.cache.bytes);
+                state.admit(stage, binding.slot);
                 if let Reply::Bytes(bytes) = reply {
                     state.counters.delivered_bytes += bytes.len() as u64;
                 }
@@ -477,7 +493,12 @@ impl State {
             .ok_or(Error::TimedOut)
     }
 
-    fn failure(&mut self, error: Error, binding: Option<&Binding>) {
+    pub(crate) fn admit(&mut self, stage: Attempt, slot: u8) {
+        self.counters.evictions += stage.commit(slot, &mut self.cache);
+        self.counters.peak_cache = self.counters.peak_cache.max(self.cache.bytes);
+    }
+
+    pub(crate) fn failure(&mut self, error: Error, binding: Option<&Binding>) {
         self.counters.failures += 1;
         self.counters.busy += u64::from(error == Error::Busy);
         if let Some(binding) = binding
@@ -532,8 +553,7 @@ impl State {
         now: Instant,
         op: Operation<'_>,
     ) -> Result<Plan> {
-        self.counters.requests += 1;
-        let rate = self.window.request(now, view.limits);
+        let rate = self.charge_request(now, view.limits);
         if uid != view.uid {
             return Err(Error::Denied);
         }

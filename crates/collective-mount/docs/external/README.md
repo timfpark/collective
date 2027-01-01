@@ -148,13 +148,14 @@ a mount. If uncertain, stop for human help. Socket cleanup is unrelated.
 
 ## Evidence for PW E4
 
-This fixture exercises the adapter, **not** the
+This interactive fixture exercises the adapter, **not** the
 [#527 paired experiment](../../../../docs/adrs/0042-read-only-snapshot-mounts.md#paired-browsing-experiment).
-For that comparison use the same [personal web workload](../../../collective-sim-cli/docs/external/filesystem-experiment.md#personal-web)
-and reader in both arms: `personal-web-tiny` for checks, `personal-web`
-for decisions. Match fingerprints, roots, paths below aliases, reachable
-bytes, seeds, ordered requests, faults, cache state and budgets. Keep
-unsupported sizes unsupported. Alternate 20 fresh pairs per case.
+For that comparison follow the [benchmark runbook](../../../collective-sim-cli/docs/external/mount-benchmark.md).
+The same example accepts a fixed simulator-issued plan with `--check-reader`
+(no mount) or `--run-approved-benchmark` (separately authorized Linux
+only). Every fresh attachment requires its own review and confirmation.
+The following controls describe the interactive example; the paired
+runner pins its settings and accepts no overrides.
 
 - Capture `status` deltas per operation. `source_requests`, `request_bytes`
   and `reply_bytes` are **modeled wire cost**, including failed attempts,
@@ -167,8 +168,9 @@ unsupported sizes unsupported. Alternate 20 fresh pairs per case.
   and without `--no-read-ahead`. The kernel does not label speculation:
   all read misses count against the prefetch budget when enabled. Compare
   the additional requests and bytes, not just the charged upper bound.
-  Lower the per-second limits with `--requests=N` (1–1024),
-  `--wire-mib=N` (1–16) and `--prefetch-mib=N` (1–12).
+  Lower the per-second limits with `--requests=N` (1–8192; also caps source
+  fetches below the 1024/s default), `--wire-mib=N` (1–16) and
+  `--prefetch-mib=N` (1–12).
 - Record setup and teardown separately. Time lookup through caller
   delivery, first byte, windows, seeks, throughput, CPU, peak memory,
   cache evidence, background probes and failures. Report medians, p95,

@@ -80,7 +80,7 @@ pub fn time<T>(run: impl FnOnce() -> Result<T, Error>) -> Result<(T, Sample), Er
     ))
 }
 
-fn spread(values: &[u64]) -> Json {
+pub(in crate::filesystem::corpus) fn spread(values: &[u64]) -> Json {
     if values.is_empty() {
         return Json::Null;
     }

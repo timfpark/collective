@@ -9,14 +9,16 @@ use collective_fs::draft::directory::Directory;
 use collective_fs::draft::snapshot;
 use collective_object::{Cid, ObjectRef};
 
-use crate::view::{Binding, View};
+use crate::benchmark::Fault;
+use crate::view::{Binding, State, View};
 use crate::{DRAFT, Error, MAX_READAHEAD, Result};
 
-pub(crate) const CACHE_BYTES: usize = 16 << 20;
+pub const CACHE_BYTES: usize = 16 << 20;
 const CACHE_ENTRIES: usize = 4096;
 // Two workers, each with 8 MiB staged and 8 MiB for decoding and the reply.
 // The fixture writer emits uncompressed metadata and at most 1 MiB per part.
-const STAGING_BYTES: usize = 8 << 20;
+pub const TEMPORARY_BYTES: usize = 32 << 20;
+const STAGING_BYTES: usize = TEMPORARY_BYTES / 4;
 
 /// Construct only from a public in-memory draft. The root is checked at
 /// join; no file, child directory or data part is opened here.
@@ -66,6 +68,7 @@ pub struct Limits {
     pub read_ahead: bool,
     pub concurrency: usize,
     pub requests_per_second: u32,
+    pub source_requests_per_second: u32,
     pub wire_bytes_per_second: usize,
     pub prefetch_bytes_per_second: usize,
 }
@@ -77,7 +80,8 @@ impl Default for Limits {
             cold: false,
             read_ahead: true,
             concurrency: 2,
-            requests_per_second: 1024,
+            requests_per_second: 8192,
+            source_requests_per_second: 1024,
             wire_bytes_per_second: 16 << 20,
             prefetch_bytes_per_second: 12 << 20,
         }
@@ -89,6 +93,7 @@ impl Limits {
         let max = Self::default();
         if !(1..=max.concurrency).contains(&self.concurrency)
             || !(1..=max.requests_per_second).contains(&self.requests_per_second)
+            || !(1..=max.source_requests_per_second).contains(&self.source_requests_per_second)
             || !(1..=max.wire_bytes_per_second).contains(&self.wire_bytes_per_second)
             || !(1..=max.prefetch_bytes_per_second).contains(&self.prefetch_bytes_per_second)
         {
@@ -123,6 +128,8 @@ pub struct Counters {
     pub busy: u64,
     pub interrupts: u64,
     pub source_requests: u64,
+    pub source_failures: u64,
+    pub retries: u64,
     pub request_bytes: u64,
     pub reply_bytes: u64,
     pub prefetch_requests_charged: u64,
@@ -130,6 +137,13 @@ pub struct Counters {
     pub cache_hits: u64,
     pub evictions: u64,
     pub delivered_bytes: u64,
+    pub background_requests: u64,
+    pub background_source_requests: u64,
+    pub background_wire_bytes: u64,
+    pub peak_window_wire: usize,
+    pub peak_window_prefetch: usize,
+    pub peak_window_requests: u32,
+    pub peak_window_attempts: u32,
     pub peak_active: usize,
     pub peak_cache: usize,
     pub peak_bookkeeping: usize,
@@ -138,6 +152,7 @@ pub struct Counters {
 pub(crate) struct Window {
     start: Instant,
     requests: u32,
+    attempts: u32,
     wire: usize,
     prefetch: usize,
 }
@@ -147,6 +162,7 @@ impl Window {
         Self {
             start,
             requests: 0,
+            attempts: 0,
             wire: 0,
             prefetch: 0,
         }
@@ -158,7 +174,7 @@ impl Window {
         }
     }
 
-    pub(crate) fn request(&mut self, now: Instant, limits: Limits) -> Result<()> {
+    fn request(&mut self, now: Instant, limits: Limits) -> Result<()> {
         self.refresh(now);
         if self.requests >= limits.requests_per_second {
             return Err(Error::Busy);
@@ -169,13 +185,15 @@ impl Window {
 
     fn charge(&mut self, limits: Limits, wire: usize, prefetch: usize) -> Result<()> {
         self.refresh(Instant::now());
-        if wire > limits.wire_bytes_per_second - self.wire
+        if self.attempts >= limits.source_requests_per_second
+            || wire > limits.wire_bytes_per_second - self.wire
             || prefetch > limits.prefetch_bytes_per_second - self.prefetch
         {
             return Err(Error::Busy);
         }
         self.wire += wire;
         self.prefetch += prefetch;
+        self.attempts += 1;
         Ok(())
     }
 }
@@ -193,6 +211,10 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
+    pub(crate) fn resident(&self) -> Vec<Cid> {
+        self.lru.iter().map(|entry| entry.cid.clone()).collect()
+    }
+
     pub(crate) fn seed(&mut self, binding: &Binding) -> u64 {
         let source = &binding.source;
         let raw = Arc::from(source.objects[&source.root].as_ref());
@@ -235,6 +257,58 @@ impl Cache {
     }
 }
 
+impl State {
+    pub(crate) fn charge_request(&mut self, now: Instant, limits: Limits) -> Result<()> {
+        self.counters.requests += 1;
+        self.window.request(now, limits)?;
+        self.counters.peak_window_requests =
+            self.counters.peak_window_requests.max(self.window.requests);
+        Ok(())
+    }
+
+    fn charge_attempt(
+        &mut self,
+        limits: Limits,
+        cid: &Cid,
+        received: usize,
+        data: bool,
+        background: bool,
+    ) -> Result<()> {
+        // Draft GetObject: version byte + canonical CID, unframed raw reply.
+        let sent = 1 + cid.as_canonical_bytes().len();
+        let prefetch = if data && limits.read_ahead {
+            sent + received
+        } else {
+            0
+        };
+        if self
+            .trace
+            .as_ref()
+            .and_then(|t| t.requested.as_ref())
+            .is_some_and(|r| r.len() == 512)
+        {
+            return Err(Error::Busy);
+        }
+        self.window.charge(limits, sent + received, prefetch)?;
+        if let Some(requested) = self.trace.as_mut().and_then(|t| t.requested.as_mut()) {
+            requested.push(cid.clone());
+        }
+        let c = &mut self.counters;
+        c.peak_window_attempts = c.peak_window_attempts.max(self.window.attempts);
+        c.peak_window_wire = c.peak_window_wire.max(self.window.wire);
+        c.peak_window_prefetch = c.peak_window_prefetch.max(self.window.prefetch);
+        c.source_requests += 1;
+        c.request_bytes += sent as u64;
+        c.prefetch_requests_charged += u64::from(prefetch != 0);
+        c.prefetch_charged += prefetch as u64;
+        if background {
+            c.background_source_requests += 1;
+            c.background_wire_bytes += sent as u64;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Attempt {
     staged: Vec<(Cid, Arc<[u8]>)>,
@@ -260,25 +334,28 @@ impl Attempt {
             if view.limits.offline {
                 return Err(Error::Unavailable);
             }
-            let reply = binding.source.objects.get(cid).filter(|_| state.connected);
-            // Draft GetObject: version byte + canonical CID, unframed raw reply.
-            let sent = 1 + cid.as_canonical_bytes().len();
+            let background = state.active[&request].background;
+            let fault = state.trace.as_ref().and_then(|t| t.fault.as_ref());
+            let dropped = matches!(fault, Some(Fault::DropOnce(c)) if c == cid);
+            let missing = matches!(fault, Some(Fault::Missing(c)) if c == cid);
+            let corrupt = matches!(fault, Some(Fault::Corrupt(c)) if c == cid);
+            if dropped {
+                state.charge_attempt(view.limits, cid, 0, data, background)?;
+                state.trace.as_mut().expect("injected drop").fault = None;
+                state.counters.source_failures += 1;
+                state.check(request)?;
+            }
+            let reply = binding
+                .source
+                .objects
+                .get(cid)
+                .filter(|_| state.connected && !missing);
             let received = reply.map_or(0, |bytes| bytes.len());
-            let prefetch = if data && view.limits.read_ahead {
-                sent + received
-            } else {
-                0
-            };
             if received > STAGING_BYTES - self.bytes {
                 return Err(Error::Busy);
             }
-            state
-                .window
-                .charge(view.limits, sent + received, prefetch)?;
-            state.counters.source_requests += 1;
-            state.counters.request_bytes += sent as u64;
-            state.counters.prefetch_requests_charged += u64::from(prefetch != 0);
-            state.counters.prefetch_charged += prefetch as u64;
+            state.charge_attempt(view.limits, cid, received, data, background)?;
+            state.counters.retries += u64::from(dropped);
             #[cfg(test)]
             view.wake.notify_all();
             while state.paused {
@@ -290,12 +367,21 @@ impl Attempt {
                     .0;
             }
             state.check(request)?;
-            let bytes = reply
-                .filter(|_| state.connected)
-                .ok_or(Error::Unavailable)?;
+            let Some(bytes) = reply.filter(|_| state.connected) else {
+                state.counters.source_failures += 1;
+                return Err(Error::Unavailable);
+            };
             state.counters.reply_bytes += bytes.len() as u64;
+            state.counters.source_failures += u64::from(corrupt);
+            if background {
+                state.counters.background_wire_bytes += bytes.len() as u64;
+            }
             drop(state);
-            Arc::from(bytes.as_ref())
+            let mut raw = Arc::<[u8]>::from(bytes.as_ref());
+            if corrupt {
+                Arc::make_mut(&mut raw)[0] ^= 1;
+            }
+            raw
         };
         if raw.len() > STAGING_BYTES - self.bytes {
             return Err(Error::Busy);

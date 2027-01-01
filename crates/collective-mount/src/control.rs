@@ -35,6 +35,11 @@ pub struct Status {
     pub cache_bytes: usize,
     pub bookkeeping: usize,
     pub counters: Counters,
+    /// Paired trial only. Capture the source and cache traces under the
+    /// same lock as the counters, preserving retry order.
+    pub requested: Vec<Cid>,
+    pub resident: Vec<Cid>,
+    pub negotiated_read_ahead: Option<u32>,
     pub last_failure: Option<(String, Cid, Error)>,
 }
 
@@ -56,6 +61,17 @@ impl View {
             cache_bytes: state.cache.bytes,
             bookkeeping: state.bookkeeping,
             counters: state.counters,
+            requested: state
+                .trace
+                .as_ref()
+                .and_then(|t| t.requested.clone())
+                .unwrap_or_default(),
+            resident: state
+                .trace
+                .as_ref()
+                .map(|_| state.cache.resident())
+                .unwrap_or_default(),
+            negotiated_read_ahead: state.trace.as_ref().and_then(|t| t.negotiated_read_ahead),
             last_failure: state.last_failure.clone(),
         }
     }

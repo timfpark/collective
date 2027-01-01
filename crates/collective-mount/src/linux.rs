@@ -5,9 +5,11 @@ mod adapter;
 mod point;
 
 use std::io::{self, IsTerminal, Write};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use fuser::{Config, MountOption, Notifier, Session, SessionACL};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -15,7 +17,8 @@ use rustix::process::{getegid, geteuid, getpgrp};
 use rustix::termios::{QueueSelector, tcflush, tcgetpgrp};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
-use crate::{Change, Error, Invalidation, Limits, Snapshot, View};
+use crate::benchmark::Fault;
+use crate::{Change, Error, Invalidation, Limits, Snapshot, Status, View};
 use adapter::{Adapter, invalidate};
 use point::Point;
 
@@ -66,7 +69,7 @@ fn line(worker: Option<&JoinHandle<io::Result<()>>>) -> io::Result<String> {
     }
 }
 
-fn review(point: &Point, view: &View, replacement: &Snapshot) -> io::Result<bool> {
+fn review(point: &Point, view: &View, replacement: Option<&Snapshot>) -> io::Result<bool> {
     point.check_empty()?;
     let selected = view.status().joins;
     tcflush(io::stdin(), QueueSelector::IFlush)?;
@@ -81,11 +84,13 @@ fn review(point: &Point, view: &View, replacement: &Snapshot) -> io::Result<bool
     for (name, root) in &selected {
         writeln!(out, "{name} at {root}")?;
     }
-    writeln!(
-        out,
-        "Only permitted test switch: web to {}",
-        replacement.root()
-    )?;
+    if let Some(replacement) = replacement {
+        writeln!(
+            out,
+            "Only permitted test switch: web to {}",
+            replacement.root()
+        )?;
+    }
     let mode = if view.limits.offline {
         "Offline: cached objects only"
     } else {
@@ -109,6 +114,7 @@ fn review(point: &Point, view: &View, replacement: &Snapshot) -> io::Result<bool
         return Ok(false);
     }
     terminal()?;
+    point.check_empty()?;
     if geteuid().as_raw() != view.uid
         || view.status().joins != selected
         || STOP.load(Ordering::Relaxed)
@@ -150,18 +156,26 @@ fn status(point: &Point, id: u64, view: &View) -> io::Result<()> {
     Ok(())
 }
 
-fn change(view: &View, notifier: &Notifier, change: Change<'_>) -> io::Result<()> {
+fn notify_change(
+    view: &View,
+    notifier: &Notifier,
+    change: Change<'_>,
+) -> crate::Result<(u64, u64)> {
     let mut entries = 0;
     let mut inodes = 0;
-    let result = view.change(change, |event| {
+    view.change(change, |event| {
         match &event {
             Invalidation::Entry(..) => entries += 1,
             Invalidation::Inode(_) => inodes += 1,
         }
         invalidate(notifier, event)
-    });
-    match result {
-        Ok(()) => writeln!(
+    })?;
+    Ok((entries, inodes))
+}
+
+fn change(view: &View, notifier: &Notifier, change: Change<'_>) -> io::Result<()> {
+    match notify_change(view, notifier, change) {
+        Ok((entries, inodes)) => writeln!(
             io::stderr(),
             "Invalidations: entries={entries} inodes={inodes}"
         ),
@@ -232,7 +246,97 @@ fn detach(point: &Point, id: u64, view: &View) -> io::Result<()> {
     }
 }
 
-fn mount(point: &Point, view: &Arc<View>, replacement: Snapshot) -> io::Result<()> {
+/// Valid only inside one reviewed, foreground attachment. Control cannot
+/// supply a new root, add a reader, change mode or choose a destination.
+pub struct TrialSession<'a> {
+    point: &'a Point,
+    id: u64,
+    view: &'a View,
+    next: Option<Snapshot>,
+    notifier: &'a Notifier,
+    worker: &'a JoinHandle<io::Result<()>>,
+}
+
+impl TrialSession<'_> {
+    pub fn path(&self) -> &Path {
+        Path::new(&self.point.path)
+    }
+
+    pub fn check(&self) -> io::Result<()> {
+        check_foreground()?;
+        if self.worker.is_finished()
+            || geteuid().as_raw() != self.view.uid
+            || !self
+                .point
+                .receipt(Some(self.id))?
+                .is_some_and(|r| r.restricted)
+        {
+            return Err(io::Error::other(
+                "UNKNOWN: trial stopped or mount identity changed",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn status(&self) -> Status {
+        self.view.status()
+    }
+
+    pub fn ask(&self, prompt: &str) -> io::Result<String> {
+        self.check()?;
+        tcflush(io::stdin(), QueueSelector::IFlush)?;
+        writeln!(io::stderr(), "{prompt}")?;
+        let response = line(Some(self.worker))?;
+        if response == "stop" {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "operator stopped trial",
+            ));
+        }
+        Ok(response)
+    }
+
+    pub fn pause(&self, paused: bool) {
+        self.view.source(true, paused);
+    }
+
+    pub fn rename_photos(&self) -> io::Result<(u64, u64)> {
+        notify_change(self.view, self.notifier, Change::Rename("photos", "album"))
+            .map_err(io::Error::other)
+    }
+
+    pub fn switch_web(&mut self) -> io::Result<(u64, u64)> {
+        let next = self
+            .next
+            .take()
+            .ok_or_else(|| io::Error::other("no reviewed replacement"))?;
+        notify_change(self.view, self.notifier, Change::Switch("web", next))
+            .map_err(io::Error::other)
+    }
+
+    pub fn leave_web(&self) -> io::Result<(u64, u64)> {
+        notify_change(self.view, self.notifier, Change::Leave("web")).map_err(io::Error::other)
+    }
+}
+
+/// Returned only after the exact mount and original directory are gone.
+pub struct Mounted<T> {
+    pub output: T,
+    pub id: u64,
+    pub uid: u32,
+    pub destination: String,
+    pub attach: Duration,
+    pub teardown: Duration,
+    pub final_status: Status,
+}
+
+fn mount<T>(
+    point: &Point,
+    view: &Arc<View>,
+    next: Option<Snapshot>,
+    work: impl FnOnce(&mut TrialSession<'_>) -> io::Result<T>,
+) -> io::Result<Mounted<T>> {
+    let start = Instant::now();
     let fd = point.attach();
     // Even a failed descriptor handoff can leave a mounted filesystem.
     let Some(receipt) = point.receipt(None)? else {
@@ -266,9 +370,27 @@ fn mount(point: &Point, view: &Arc<View>, replacement: Snapshot) -> io::Result<(
         let session = Session::from_fd(adapter, fd, SessionACL::Owner, config)?;
         let notifier = session.notifier();
         let running = worker.insert(thread::Builder::new().spawn(move || session.run())?);
-        let result = supervise(view, point, id, Some(replacement), &notifier, running);
+        let mut session = TrialSession {
+            point,
+            view,
+            id,
+            next,
+            notifier: &notifier,
+            worker: running,
+        };
+        let result = (|| {
+            session.check()?;
+            // Synchronize with FUSE_INIT without looking up a single alias.
+            let paired = view.lock().trace.is_some();
+            if paired && !std::fs::metadata(session.path())?.is_dir() {
+                return Err(io::Error::other("UNKNOWN: trial root is not a directory"));
+            }
+            let attach = start.elapsed();
+            let output = work(&mut session)?;
+            Ok((output, attach, Instant::now()))
+        })();
         if view.status().attached {
-            change(view, &notifier, Change::Stop)?;
+            notify_change(view, &notifier, Change::Stop).map_err(io::Error::other)?;
         }
         result
     })();
@@ -278,7 +400,103 @@ fn mount(point: &Point, view: &Arc<View>, replacement: Snapshot) -> io::Result<(
             .join()
             .map_err(|_| io::Error::other("FUSE worker failed"))??;
     }
+    let (output, attach, teardown) = result?;
+    Ok(Mounted {
+        output,
+        id,
+        uid: view.uid,
+        destination: point.path.clone(),
+        attach,
+        teardown: teardown.elapsed(),
+        final_status: view.status(),
+    })
+}
+
+fn owner() -> io::Result<u32> {
+    terminal()?;
+    let uid = point::environment()?;
+    for signal in [SIGINT, SIGHUP, SIGTERM, SIGQUIT] {
+        signal_hook::flag::register(signal, &STOP)?;
+    }
+    Ok(uid)
+}
+
+/// The coordinator also stays in the foreground and must not start another
+/// child after terminal loss or interruption. This grants no attach consent.
+pub fn prepare_trial() -> io::Result<()> {
+    owner().map(|_| ())
+}
+
+pub fn check_foreground() -> io::Result<()> {
+    terminal()?;
+    if STOP.load(Ordering::Relaxed) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "trial interrupted",
+        ));
+    }
+    Ok(())
+}
+
+/// A final observation, not an approval to attach.
+pub fn network_observation() -> io::Result<String> {
+    check_foreground()?;
+    tcflush(io::stdin(), QueueSelector::IFlush)?;
+    writeln!(
+        io::stderr(),
+        "Observed all arms with no live traffic or listeners? Type pass, fail or pending [pending]."
+    )?;
+    line(None)
+}
+
+fn approved<T>(
+    view: &Arc<View>,
+    next: Option<Snapshot>,
+    work: impl FnOnce(&mut TrialSession<'_>) -> io::Result<T>,
+) -> io::Result<Option<Mounted<T>>> {
+    let point = Point::create(view.uid)?;
+    let path = point.path.clone();
+    let mut result = review(&point, view, next.as_ref()).and_then(|yes| {
+        if !yes {
+            return Ok(None);
+        }
+        mount(&point, view, next, work).map(Some)
+    });
+    let cleanup_start = Instant::now();
+    if let Err(cleanup) = point.remove() {
+        let cause = match result {
+            Err(error) => format!("{error}; "),
+            Ok(_) => String::new(),
+        };
+        return Err(io::Error::other(format!(
+            "UNKNOWN: inspect {path}; {cause}{cleanup}"
+        )));
+    }
+    if let Ok(Some(mounted)) = &mut result {
+        mounted.teardown += cleanup_start.elapsed();
+    }
     result
+}
+
+/// One fresh benchmark arm per process. Never infer consent from a prior
+/// arm. Declining returns `None` and does not invoke the callback.
+pub fn run_trial<T>(
+    web: Snapshot,
+    photos: Option<Snapshot>,
+    replacement: Option<Snapshot>,
+    limits: Limits,
+    fault: Option<Fault>,
+    trace_requests: bool,
+    work: impl FnOnce(&mut TrialSession<'_>) -> io::Result<T>,
+) -> io::Result<Option<Mounted<T>>> {
+    let uid = owner()?;
+    let mut joins = vec![("web", web)];
+    if let Some(photos) = photos {
+        joins.push(("photos", photos));
+    }
+    let view =
+        Arc::new(View::trial(uid, joins, limits, fault, trace_requests).map_err(io::Error::other)?);
+    approved(&view, replacement, work)
 }
 
 /// Run only from the separately gated example, with its fixed fixtures.
@@ -289,11 +507,7 @@ pub fn run(
     replacement: Snapshot,
     limits: Limits,
 ) -> io::Result<()> {
-    terminal()?;
-    let uid = point::environment()?;
-    for signal in [SIGINT, SIGHUP, SIGTERM, SIGQUIT] {
-        signal_hook::flag::register(signal, &STOP)?;
-    }
+    let uid = owner()?;
     writeln!(
         io::stderr(),
         "Synthetic source bytes: {} (including switch)",
@@ -302,25 +516,10 @@ pub fn run(
     let view = Arc::new(
         View::new(uid, vec![("web", web), ("photos", photos)], limits).map_err(io::Error::other)?,
     );
-    let point = Point::create(uid)?;
-    let path = point.path.clone();
-    let result = review(&point, &view, &replacement).and_then(|approved| {
-        if !approved {
-            return Ok(false);
-        }
-        mount(&point, &view, replacement)?;
-        Ok(true)
-    });
-    if let Err(cleanup) = point.remove() {
-        let cause = match result {
-            Err(error) => format!("{error}; "),
-            Ok(_) => String::new(),
-        };
-        return Err(io::Error::other(format!(
-            "UNKNOWN: inspect {path}; {cause}{cleanup}"
-        )));
-    }
-    if !result? {
+    let result = approved(&view, Some(replacement), |s| {
+        supervise(s.view, s.point, s.id, s.next.take(), s.notifier, s.worker)
+    })?;
+    if result.is_none() {
         return writeln!(io::stderr(), "Declined. No mount.");
     }
     writeln!(io::stderr(), "Detached. Original empty directory removed.")?;

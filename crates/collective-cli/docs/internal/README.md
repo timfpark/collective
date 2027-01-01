@@ -23,6 +23,12 @@ dispatch table. The non-default `mount-trial` feature wires
 [the isolated adapter](../../../collective-mount/docs/internal/README.md)
 to fixed in-memory fixtures, not to `Readers`, account control, storage or
 the peer listener. Never run a native mount as part of automation.
+The [benchmark coordinator](../../examples/browsing/mod.rs) accepts
+only reviewed [plan digests](../../examples/browsing/plan.rs). Use
+[the reader check](../../../collective-sim-cli/docs/external/mount-benchmark.md#check-without-a-driver)
+for the JSON handoff. Each [native arm](../../examples/browsing/native.rs)
+has a fresh process for peak RSS. Keep [operator tasks](../../examples/browsing/native/operator.rs)
+and consent outside the [caller clock](../../examples/browsing/measure.rs).
 
 The non-default `membership-trial` feature adds a [private release worker](../../src/session/readers/trial.rs)
 for the [SCM-4 driver](../../../collective-sim-cli/docs/external/membership-benchmark.md).

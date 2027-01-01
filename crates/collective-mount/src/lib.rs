@@ -3,6 +3,7 @@
 //! The foreground trial owns the bindings, source and cache. Both the driver
 //! and the kernel double submit the same requests; neither can fetch a CID.
 
+pub mod benchmark;
 mod control;
 mod source;
 mod view;
@@ -15,10 +16,12 @@ mod linux;
 ))]
 mod receipt;
 #[cfg(all(feature = "linux-fuse", target_os = "linux", target_arch = "x86_64"))]
-pub use linux::run;
+pub use linux::{
+    Mounted, TrialSession, check_foreground, network_observation, prepare_trial, run, run_trial,
+};
 
 pub use control::{Change, Invalidation, Status};
-pub use source::{Counters, Limits, Snapshot};
+pub use source::{CACHE_BYTES, Counters, Limits, Snapshot};
 pub use view::{Attributes, Listing, Operation, Reply, View};
 
 use collective_fs::EntityError;
