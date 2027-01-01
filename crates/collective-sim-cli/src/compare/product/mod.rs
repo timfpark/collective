@@ -4,6 +4,7 @@
 
 mod access;
 mod analysis;
+mod fairness;
 mod membership;
 mod plan;
 mod preview;
@@ -30,6 +31,15 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 fn digest(value: &Json) -> Result<String, Error> {
     Ok(sha256_hex(value.to_canonical_compact()?.as_bytes()))
+}
+
+fn profile(name: &str) -> Result<&'static str, Error> {
+    Ok(match name {
+        "direct" => include_str!("../../../../../scenarios/profiles/direct.json"),
+        "tor" => include_str!("../../../../../scenarios/profiles/tor.json"),
+        "dual" => include_str!("../../../../../scenarios/profiles/dual.json"),
+        _ => return Err("unregistered evidence profile".into()),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

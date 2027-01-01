@@ -1,20 +1,21 @@
-//! Bounded scorer inputs for one locked Smoke scenario. Do not add these
+//! Bounded scorer inputs on the ordinary host path. Do not add these
 //! fields to the ordinary Stage 2 scorecard or infer service from receipts.
 
 use std::fs;
 use std::path::Path;
 
 use super::{Load, MAX_SPANS_PER_HOST, Report};
+use crate::config::{LinkProfileConfig, ScenarioManifest};
 use crate::experiment::{locked_dag_inputs, object};
 use crate::json::JsonValue as Json;
 use crate::runner::{Experiment, RunError, run_single_seed, run_single_seed_inner};
-use crate::scorecard::SIMULATOR_VERSION;
+use crate::scorecard::{SIMULATOR_VERSION, SeedRunResult};
 use crate::suite::SuiteTier;
 
 const SCENARIO: &str = "stage2-edits-and-departures";
 
 impl Load {
-    fn json(&self, host: u64) -> Json {
+    pub(crate) fn json(&self, host: u64) -> Json {
         let pair = |a, b| Json::Array(vec![Json::uint(a), Json::uint(b)]);
         let online = self
             .activity
@@ -64,7 +65,7 @@ impl Load {
 }
 
 impl Report {
-    fn json(&self) -> Json {
+    pub(crate) fn json(&self) -> Json {
         let hosts = self
             .hosts
             .iter()
@@ -82,6 +83,33 @@ impl Report {
     }
 }
 
+pub(crate) fn observed_seed(
+    manifest: &ScenarioManifest,
+    profile: &LinkProfileConfig,
+    seed: u64,
+) -> Result<(SeedRunResult, Report), RunError> {
+    let mut report = None;
+    let result = run_single_seed_inner(
+        manifest,
+        profile,
+        seed,
+        None,
+        Some(Experiment::Fairness(&mut report)),
+        #[cfg(test)]
+        false,
+    )?;
+    if !result.safety.all_passed() || result != run_single_seed(manifest, profile, seed)? {
+        return Err(RunError::new(format!(
+            "[INVARIANT_FAIL] {} seed {seed}: unsafe run or fairness observation changed replay",
+            profile.name
+        )));
+    }
+    Ok((
+        result,
+        report.ok_or_else(|| RunError::new("missing fairness report"))?,
+    ))
+}
+
 pub(crate) fn execute(
     seeds: &[u64],
     output: Option<&Path>,
@@ -95,25 +123,7 @@ pub(crate) fn execute(
     for profile in &inputs.profiles {
         let name = &profile.config.name;
         for &seed in &inputs.seeds {
-            let mut report = None;
-            let result = run_single_seed_inner(
-                &scenario.manifest,
-                &profile.config,
-                seed,
-                None,
-                Some(Experiment::Fairness(&mut report)),
-                #[cfg(test)]
-                false,
-            )?;
-            if !result.safety.all_passed()
-                || result != run_single_seed(&scenario.manifest, &profile.config, seed)?
-            {
-                return Err(format!(
-                    "{name} seed {seed}: unsafe run or fairness observation changed replay"
-                )
-                .into());
-            }
-            let report = report.ok_or_else(|| RunError::new("missing fairness report"))?;
+            let (result, report) = observed_seed(&scenario.manifest, &profile.config, seed)?;
             for (id, h) in &report.hosts {
                 println!(
                     "{name} {seed} {} {} {} {} {} {} {} {} {} {} {} {} {}",

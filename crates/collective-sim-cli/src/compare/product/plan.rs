@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Error, Json, access, digest, membership, object, preview, synthetic};
+use super::{Error, Json, access, digest, fairness, membership, object, preview, synthetic};
 use crate::cli::CliError;
 use crate::compare::json_helpers::is_sha256_hex;
 use crate::compare::{ALL_DIMENSIONS, MetricDirection, MetricUnit, RawMetricKind};
@@ -49,6 +49,7 @@ pub(super) enum Case {
     PublicPreviewV1,
     AccessRevocationV1,
     MembershipV1,
+    FairnessV1,
 }
 
 impl Case {
@@ -59,6 +60,7 @@ impl Case {
             preview::ID => Ok(Self::PublicPreviewV1),
             access::ID => Ok(Self::AccessRevocationV1),
             membership::ID => Ok(Self::MembershipV1),
+            fairness::ID => Ok(Self::FairnessV1),
             _ => Err(CliError::new("unregistered product evidence case")),
         }
     }
@@ -70,6 +72,7 @@ impl Case {
             Self::PublicPreviewV1 => preview::plan(suite)?,
             Self::AccessRevocationV1 => access::plan(suite)?,
             Self::MembershipV1 => membership::plan(suite)?,
+            Self::FairnessV1 => fairness::plan(suite)?,
         };
         plan.validate()?;
         Ok(plan)
@@ -228,6 +231,7 @@ impl Metric {
 
     pub fn raw_kind(&self) -> Result<RawMetricKind, Error> {
         Ok(match self.unit {
+            MetricUnit::Rate if fairness::is_utilization(self) => RawMetricKind::RatioBytes,
             MetricUnit::Rate => RawMetricKind::RatioCounts,
             MetricUnit::Ratio => RawMetricKind::RatioBytes,
             MetricUnit::Count => RawMetricKind::ScalarCounts,
@@ -283,6 +287,7 @@ impl Metric {
                 "raw_unit",
                 Json::string(match self.unit {
                     MetricUnit::Milliseconds | MetricUnit::Seconds => "ns",
+                    MetricUnit::Rate if fairness::is_utilization(self) => "used/available",
                     MetricUnit::Rate => "completed/eligible",
                     MetricUnit::Ratio => "numerator/denominator",
                     unit => unit.as_str(),
@@ -326,8 +331,8 @@ pub(super) struct Plan {
     pub inputs: BTreeMap<&'static str, String>,
     pub metrics: Vec<Metric>,
     /// One independent attempt (metric, seed or trial ID, control). Return
-    /// the bounded inputs to `report::inspect` or a case-specific observation,
-    /// never precomputed aggregates. Use `Err` for invalid evidence.
+    /// bounded inputs, never precomputed aggregates. Derived fairness rows
+    /// reuse the same profile's sender bill. Use `Err` for invalid evidence.
     pub observe: fn(&Metric, u64, bool) -> Result<Json, Error>,
 }
 

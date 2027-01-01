@@ -37,6 +37,160 @@ fn change(report: &Json, i: usize) -> &std::collections::BTreeMap<String, Json> 
 }
 
 #[test]
+fn fairness_pairs_the_same_demand_and_reconciles_actual_host_egress_in_all_profiles() {
+    let mut plan = Case::FairnessV1.plan(Suite::Nightly).unwrap();
+    plan.seeds = &[10000];
+    let text = run(&plan, false).canonical().unwrap();
+    let report = Report::parse(&plan, &text).unwrap();
+    report.check().unwrap();
+    let mut doc = Json::parse(&text).unwrap();
+    for (profile, eligible, nat, mobile, tor_only) in [
+        ("direct", 6, 0, 0, 0),
+        ("tor", 15, 3, 3, 3),
+        ("dual", 12, 0, 3, 3),
+    ] {
+        let index = |name: &str, cohort: Option<&str>| {
+            report
+                .rows
+                .iter()
+                .position(|r| {
+                    r.metric.source == Source::Simulated(profile)
+                        && r.metric.name == name
+                        && r.metric.cohort == cohort
+                })
+                .unwrap()
+        };
+        let bill = index("honest_egress_bytes", None);
+        let observation = edit(&mut doc, &format!("rows.{bill}.observations.0.fairness"));
+        assert_eq!(
+            edit(observation, "run.manifest_sha256").as_str(),
+            Some(plan.workload_sha256.as_str())
+        );
+        assert_eq!(edit(observation, "run.reads.eligible").as_u64(), Some(48));
+        assert!(edit(observation, "read_results.failed").as_u64().unwrap() > 0);
+        let hosts = edit(observation, "run.measurement.per_host")
+            .as_array()
+            .unwrap()
+            .to_vec();
+        let wire = edit(observation, "run.stage2_wire").as_array().unwrap();
+        assert_eq!((hosts.len(), wire.len()), (20, 20));
+        let (mut total, mut control) = (0, 0);
+        for (host, counters) in hosts.iter().zip(wire) {
+            let (host, counters) = (host.as_object().unwrap(), counters.as_object().unwrap());
+            assert_eq!(host["host"], counters["host"]);
+            let sent = counters["control_tx_bytes"].as_u64().unwrap();
+            let tx = sent + counters["payload_tx_bytes"].as_u64().unwrap();
+            assert_eq!(host["egress_bytes"].as_u64(), Some(tx));
+            control += sent;
+            total += tx;
+        }
+        assert!(control > 0 && total > control);
+        assert_eq!(
+            report.rows[bill].summary.as_ref().unwrap().values,
+            [RatioPair::new(total, 1)]
+        );
+        assert_eq!(
+            edit(observation, "diagnostics.community.eligible").as_u64(),
+            Some(eligible)
+        );
+        for (cohort, count) in [
+            ("nat_broadband", nat),
+            ("mobile", mobile),
+            ("tor_only", tor_only),
+        ] {
+            let group = edit(observation, &format!("diagnostics.cohorts.{cohort}"));
+            assert_eq!(edit(group, "eligible").as_u64(), Some(count));
+            let row = &report.rows[index("capacity_share_p10", Some(cohort))];
+            assert_eq!(row.summary.is_none(), count == 0);
+            if count == 0 {
+                assert_eq!(row.outcome, Outcome::Unmeasurable);
+            }
+        }
+        if profile == "direct" {
+            assert_eq!(
+                edit(observation, "diagnostics.cohorts.tor_only.egress_bytes").as_u64(),
+                Some(0)
+            );
+            assert_eq!(
+                edit(observation, "read_results.ttfp_p95_censored").as_bool(),
+                Some(true)
+            );
+            assert!(edit(observation, "read_results.ttfp_p95_ns").is_null());
+        }
+    }
+    assert!(
+        report
+            .rows
+            .iter()
+            .all(|r| r.metric.qualification() == "advisory" && r.verdict().is_none())
+    );
+}
+
+#[test]
+fn fairness_rechecks_the_sender_bill_before_accepting_any_projected_row() {
+    let mut plan = Case::FairnessV1.plan(Suite::PrSmoke).unwrap();
+    plan.seeds = &[1000];
+    let text = run(&plan, false).canonical().unwrap();
+    let mut doc = Json::parse(&text).unwrap();
+    let observation = edit(&mut doc, "rows.0.observations.0.fairness");
+    assert_eq!(
+        edit(observation, "diagnostics.community.eligible_idle").as_u64(),
+        Some(1)
+    );
+    assert_eq!(
+        edit(observation, "diagnostics.per_host.0.peak_minute.online_ns").as_u64(),
+        Some(30_000_000_000)
+    );
+    let nat = plan
+        .metrics
+        .iter()
+        .position(|m| {
+            m.name == "capacity_share_p10"
+                && m.cohort == Some("nat_broadband")
+                && m.source == Source::Simulated("direct")
+        })
+        .unwrap();
+    let unavailable = edit(&mut doc, &format!("rows.{nat}.observations.0"));
+    assert!(edit(unavailable, "value").is_null());
+    assert_eq!(
+        edit(unavailable, "fairness.unavailable_reason").as_str(),
+        Some("no_eligible_contributors")
+    );
+    let reject = |path: &str, replacement| {
+        let mut bad = doc.clone();
+        *edit(&mut bad, path) = replacement;
+        Report::parse(&plan, &bad.to_canonical_pretty().unwrap())
+            .err()
+            .unwrap()
+            .to_string()
+    };
+    for (path, value) in [
+        ("safety.corrupt_accepted_count", 1),
+        ("measurement.per_host.0.peak_live_bytes", 2_097_153),
+        ("measurement.per_host.0.peak_durable_bytes", 2_097_153),
+        ("measurement.per_host.0.pinned_evictions", 1),
+        ("measurement.per_host.0.pinned_count", 0),
+        ("measurement.per_host.0.upload_spans.0.1", 1),
+        ("measurement.per_host.0.eligible_online_ns", 0),
+        ("stage2_wire.0.payload_tx_bytes", 0),
+        ("reads.eligible", 15),
+    ] {
+        let error = reject(
+            &format!("rows.0.observations.0.fairness.run.{path}"),
+            Json::uint(value),
+        );
+        assert!(error.contains("INVARIANT_FAIL"), "{path}: {error}");
+    }
+    for path in [
+        "rows.0.observations.0.fairness.run.trace_fingerprint",
+        "rows.1.observations.0.fairness.run_sha256",
+        "rows.1.observations.0.replay_sha256",
+    ] {
+        assert!(reject(path, Json::string("0".repeat(64))).contains("inconsistent"));
+    }
+}
+
+#[test]
 fn retained_access_reconciles_both_copies_and_counts_denials_separately() {
     let mut plan = Case::AccessRevocationV1.plan(Suite::PrSmoke).unwrap();
     plan.seeds = &[1000];

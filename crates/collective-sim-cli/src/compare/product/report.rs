@@ -3,12 +3,12 @@
 //! result, qualification, safety verdict or total.
 
 use super::plan::{Metric, Plan, Schedule};
-use super::{Error, Json, access, digest, membership, object, preview};
+use super::{Error, Json, access, digest, fairness, membership, object, preview};
 use crate::compare::json_helpers::{
     reject_unknown_keys, require_array, require_bool, require_field, require_object,
     require_sha256_hex, require_str, require_u64,
 };
-use crate::compare::{MetricDirection, MetricStatus, MetricUnit, RawPerSeedValues};
+use crate::compare::{MetricDirection, MetricStatus, MetricUnit, RawMetricKind, RawPerSeedValues};
 use crate::evidence::MAX_RECORD_BYTES;
 use crate::scorecard::{
     RatioPair, is_percentile_censored, nanos_to_ms, nanos_to_secs, nearest_rank_index,
@@ -179,8 +179,8 @@ impl Totals {
 
 /// Each due ID has either a fixed `failure` code or one observation. `checked`
 /// covers all scheduled events, not just the successful subset. `eligible`
-/// includes failed attempts. A rate must reconcile with those counters; a
-/// general ratio need not be bounded by one. A scalar time is always in ns.
+/// includes failed attempts. Completion rates must reconcile with those
+/// counters; utilization divides used by available capacity, not host counts.
 fn inspect(
     metric: &Metric,
     sample: &Json,
@@ -243,9 +243,12 @@ fn inspect(
     totals.eligible += u128::from(eligible);
     totals.completed += u128::from(completed);
     let raw = require_field(data, "raw", ctx)?;
-    let censored = metric
-        .percentile
-        .is_some_and(|p| is_percentile_censored(completed, eligible, p));
+    let kind = metric.raw_kind()?;
+    // An empty class has no denominator, not a censored completion time.
+    let censored = !(eligible == 0 && kind == RawMetricKind::RatioBytes)
+        && metric
+            .percentile
+            .is_some_and(|p| is_percentile_censored(completed, eligible, p));
     if censored && completed == 0 {
         if !raw.is_null() {
             return Err("a percentile without completions must be null".into());
@@ -260,7 +263,7 @@ fn inspect(
             num.as_u64().ok_or("invalid numerator")?,
             den.as_u64().ok_or("invalid denominator")?,
         );
-        if metric.unit == MetricUnit::Rate && p != RatioPair::new(completed, eligible) {
+        if kind == RawMetricKind::RatioCounts && p != RatioPair::new(completed, eligible) {
             return Err(format!("{ctx}: rate disagrees with completed/eligible").into());
         }
         p
@@ -292,6 +295,7 @@ fn observation_input(plan: &Plan) -> &'static str {
         preview::ID => "walkthrough",
         access::ID => "access",
         membership::ID => "membership",
+        fairness::ID => "fairness",
         _ => "sample",
     }
 }
@@ -301,16 +305,17 @@ impl<'a> Row<'a> {
         plan: &Plan,
         metric: &'a Metric,
         build: &Build,
-        samples: Vec<Json>,
+        runs: &mut fairness::Runs,
+        input: impl Fn(usize, u64) -> Result<Json, Error>,
     ) -> Result<Self, Error> {
         let ids = metric.ids(plan);
-        if samples.len() != ids.len() {
-            return Err(format!(
-                "{}: expected exactly {} observations",
-                metric.name,
-                ids.len()
+        if build.control
+            && matches!(
+                plan.id,
+                preview::ID | access::ID | membership::ID | fairness::ID
             )
-            .into());
+        {
+            return Err("this case has no synthetic control".into());
         }
         let mut outcome = match metric.schedule {
             Schedule::Unsupported(why) => Outcome::Unsupported(why),
@@ -320,16 +325,19 @@ impl<'a> Row<'a> {
         let mut totals = Totals::default();
         let mut observations = Vec::new();
         let mut values = Vec::new();
-        for (&id, sample) in ids.iter().zip(samples) {
+        for (index, &id) in ids.iter().enumerate() {
             // Recount case-specific observations on both collection and validation.
-            let (sample, evidence) = match plan.id {
-                preview::ID | access::ID | membership::ID if build.control => {
-                    return Err("this case has no synthetic control".into());
+            let (sample, evidence) = if plan.id == fairness::ID {
+                let (sample, evidence) = runs.project(metric, id, || input(index, id))?;
+                (sample, Some(evidence))
+            } else {
+                let sample = input(index, id)?;
+                match plan.id {
+                    preview::ID => (preview::measure(metric, &sample)?, Some(sample)),
+                    access::ID => (access::measure(metric, &sample)?, Some(sample)),
+                    membership::ID => (membership::measure(metric, &sample)?, Some(sample)),
+                    _ => (sample, None),
                 }
-                preview::ID => (preview::measure(metric, &sample)?, Some(sample)),
-                access::ID => (access::measure(metric, &sample)?, Some(sample)),
-                membership::ID => (membership::measure(metric, &sample)?, Some(sample)),
-                _ => (sample, None),
             };
             let (state, pair) = inspect(metric, &sample, &mut totals)
                 .map_err(|err| format!("{:?} observation {id}: {err}", metric.key()))?;
@@ -476,9 +484,9 @@ pub(super) struct Report<'a> {
 impl<'a> Report<'a> {
     pub fn collect(plan: &'a Plan, build: Build) -> Result<Self, Error> {
         let mut rows = Vec::new();
+        let mut runs = fairness::Runs::default();
         for metric in &plan.metrics {
-            let mut samples = Vec::new();
-            for &id in metric.ids(plan) {
+            let row = Row::reduce(plan, metric, &build, &mut runs, |_, id| {
                 let observe = || (plan.observe)(metric, id, build.control);
                 let first = observe()?;
                 if metric.source.simulated() && first != observe()? {
@@ -488,9 +496,9 @@ impl<'a> Report<'a> {
                     )
                     .into());
                 }
-                samples.push(first);
-            }
-            rows.push(Row::reduce(plan, metric, &build, samples)?);
+                Ok(first)
+            })?;
+            rows.push(row);
         }
         Ok(Self { plan, build, rows })
     }
@@ -531,6 +539,7 @@ impl<'a> Report<'a> {
             return Err("missing or unexpected product evidence rows".into());
         }
         let mut rows = Vec::new();
+        let mut runs = fairness::Runs::default();
         for (record, metric) in records.iter().zip(&plan.metrics) {
             let row = require_object(record, metric.name)?;
             if require_field(row, "measure", ctx)? != &metric.json() {
@@ -542,12 +551,17 @@ impl<'a> Report<'a> {
             }
             let observations =
                 require_array(require_field(row, "observations", ctx)?, "observations")?;
+            if observations.len() != metric.ids(plan).len() {
+                return Err(format!("{}: unexpected observation count", metric.name).into());
+            }
             let input = observation_input(plan);
-            let samples = observations
-                .iter()
-                .map(|obs| require_field(require_object(obs, ctx)?, input, ctx).cloned())
-                .collect::<Result<_, _>>()?;
-            let checked = Row::reduce(plan, metric, &build, samples)?;
+            let checked = Row::reduce(plan, metric, &build, &mut runs, |i, _| {
+                let saved = require_field(require_object(&observations[i], ctx)?, input, ctx)?;
+                if plan.id == fairness::ID {
+                    return Ok(require_field(require_object(saved, input)?, "run", input)?.clone());
+                }
+                Ok(saved.clone())
+            })?;
             if checked.json() != *record {
                 return Err(format!(
                     "{:?}: inconsistent sample order, replay, totals or summary",
