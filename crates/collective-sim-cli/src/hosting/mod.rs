@@ -3,6 +3,7 @@
 
 mod analysis;
 mod plan;
+pub(crate) mod scale;
 #[cfg(test)]
 mod tests;
 
@@ -15,7 +16,7 @@ use crate::filesystem::corpus::benchmark::measure::time;
 use crate::json::JsonValue as Json;
 use crate::read_sim::Links;
 use crate::runner::{Experiment, run_single_seed, run_single_seed_inner};
-use crate::scorecard::{NANOS_PER_SEC, SIMULATOR_VERSION};
+use crate::scorecard::{NANOS_PER_SEC, SIMULATOR_VERSION, SeedRunResult};
 use crate::stage2::storage;
 use crate::traffic::Probe;
 
@@ -37,12 +38,18 @@ struct Sample {
     reads: u64,
 }
 
+struct Measurement {
+    sample: Sample,
+    row: Json,
+    result: SeedRunResult,
+}
+
 fn measure(
     manifest: &ScenarioManifest,
     profile: &LinkProfileConfig,
     seed: u64,
     role: Role,
-) -> Result<(Sample, Json), Error> {
+) -> Result<Measurement, Error> {
     let probe = Probe::default();
     let mut disk = storage::Report::default();
     let result = run_single_seed_inner(
@@ -57,8 +64,11 @@ fn measure(
         #[cfg(test)]
         false,
     )?;
-    if !result.safety.all_passed() || result != run_single_seed(manifest, profile, seed)? {
-        return Err("unsafe hosting run or observation changed replay".into());
+    if !result.safety.all_passed() {
+        return Err("unsafe hosting run".into());
+    }
+    if result != run_single_seed(manifest, profile, seed)? {
+        return Err("hosting replay divergence with observation disabled".into());
     }
     let [warmup, measured] = disk.checked_aggregates(&result)?;
     let traffic = probe.hosting_traffic(&result)?;
@@ -143,7 +153,7 @@ fn measure(
         ])
     });
     let row = object([
-        ("trace_fingerprint", Json::string(result.trace_fingerprint)),
+        ("trace_fingerprint", Json::string(&result.trace_fingerprint)),
         ("trace_events", Json::uint(result.trace_events)),
         (
             "initial",
@@ -219,7 +229,11 @@ fn measure(
             ]),
         ),
     ]);
-    Ok((sample, row))
+    Ok(Measurement {
+        sample,
+        row,
+        result,
+    })
 }
 
 pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), Error> {
@@ -254,10 +268,10 @@ fn run(seeds: &[u64], output: Option<&Path>) -> Result<(), Error> {
             for &(id, role, ref scenario) in &trials {
                 let row = if let Some(manifest) = scenario {
                     manifest.validate_against_profile(profile)?;
-                    let (sample, row) = measure(manifest, profile, seed, role)
+                    let measurement = measure(manifest, profile, seed, role)
                         .map_err(|e| format!("{name}/{seed}/{id}: {e}"))?;
-                    rows.insert(id, sample);
-                    row
+                    rows.insert(id, measurement.sample);
+                    measurement.row
                 } else {
                     Json::Null
                 };
