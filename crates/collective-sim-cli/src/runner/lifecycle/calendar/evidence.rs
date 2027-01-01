@@ -2,13 +2,13 @@
 //! host state or partially completed pass are inputs to a subsequent run.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::cli::{CliCommand, CliError, parse_bounded_seeds, take_flag_value};
 use crate::config::sha256_hex;
+use crate::evidence::{bounded_read, publish};
 use crate::experiment::object;
 use crate::json::JsonValue as Json;
 use crate::read_sim::{COHORT, Links, PROFILES};
@@ -186,7 +186,7 @@ impl Args {
                 return Err(format!("calendar replay mismatch: {profile} seed {seed}").into());
             }
             pairs[index] = record(key, first)?;
-            publish(&path, &pairs[index].to_canonical_pretty()?)?;
+            publish(&path, &pairs[index].to_canonical_pretty()?, PENDING)?;
             println!("Completed {SCENARIO} {profile} seed {seed}");
         }
         let completed = pairs.iter().filter(|p| !p.is_null()).count();
@@ -221,7 +221,7 @@ impl Args {
         } else if self.check {
             return Err("incomplete calendar run: no manifest".into());
         } else {
-            publish(&manifest, &report)?;
+            publish(&manifest, &report, PENDING)?;
         }
         println!("Calendar complete: {completed} replayed pairs");
         Ok(())
@@ -298,26 +298,4 @@ fn record(key: Json, result: Json) -> Result<Json, Error> {
         ("result", result),
         ("pair_sha256", Json::string(hash)),
     ]))
-}
-
-fn bounded_read(path: &Path, limit: u64) -> Result<String, Error> {
-    let mut text = String::new();
-    File::open(path)?
-        .take(limit + 1)
-        .read_to_string(&mut text)?;
-    if text.len() as u64 > limit {
-        return Err("oversized calendar evidence".into());
-    }
-    Ok(text)
-}
-
-fn publish(path: &Path, contents: &str) -> Result<(), Error> {
-    let mut file = tempfile::Builder::new()
-        .prefix(PENDING)
-        .suffix(".partial")
-        .tempfile_in(path.parent().ok_or("missing evidence directory")?)?;
-    file.write_all(contents.as_bytes())?;
-    file.as_file().sync_all()?;
-    file.persist_noclobber(path)?;
-    Ok(())
 }

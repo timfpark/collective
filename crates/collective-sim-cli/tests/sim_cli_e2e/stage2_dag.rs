@@ -20,6 +20,119 @@ fn hosting_experiment_rejects_protected_seeds_and_scale_overrides() {
 }
 
 #[test]
+fn scale_experiment_refuses_unbounded_combinations_and_protected_seeds() {
+    let temp = TempTestDir::new("scale-args");
+    let dir = temp.path("unused");
+    for flag in [
+        "--seeds=90000",
+        "--seeds=1000..=1005",
+        "--peers=10001",
+        "--days=91",
+    ] {
+        let out = run_cli(&["scale-experiment", "--run-dir", dir.to_str().unwrap(), flag]);
+        assert_eq!(out.status.code(), Some(2));
+    }
+    assert!(!dir.exists());
+}
+
+#[test]
+#[ignore = "explicit HE-10 calibration, large cells and HE-09 control outside PR Smoke"]
+fn scale_experiment_matches_he09_and_resumes_only_complete_independent_cells() {
+    let temp = TempTestDir::new("scale");
+    let dir = temp.path("trial");
+    let run = |args: &[&str]| {
+        Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args(["scale-experiment", "--run-dir"])
+            .arg(&dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert_compare_succeeded("scale", &run(&["--seeds=1000"]));
+    let path = dir.join("report.json");
+    let raw = fs::read_to_string(&path).unwrap();
+    let report = TestJson::parse_and_assert_canonical_key_order(&raw);
+    let control = temp.path("he09.json");
+    let out = Command::new(BIN_PATH)
+        .current_dir(repo_root())
+        .args(["hosting-experiment", "--seeds=1000", "--output"])
+        .arg(&control)
+        .output()
+        .unwrap();
+    assert_compare_succeeded("HE-09", &out);
+    let he09 =
+        TestJson::parse_and_assert_canonical_key_order(&fs::read_to_string(control).unwrap());
+    for profile in ["direct", "tor"] {
+        let p = report.obj()["profiles"].obj()[profile].obj();
+        let exact = p["exact_runs"].arr()[0].obj();
+        let rows =
+            he09.obj()["profiles"].obj()[profile].obj()["runs"].arr()[0].obj()["cells"].obj();
+        for (name, value) in exact["he09"].obj() {
+            let row = rows[name].obj();
+            let costs = value.obj()["measurements"].obj();
+            assert_eq!(value.obj()["trace_sha256"], row["trace_fingerprint"]);
+            assert_eq!(costs["placement_ns"], row["initial"].obj()["converged_ns"]);
+            assert_eq!(
+                costs["requests"],
+                row["traffic"].obj()["attempt_counts"].obj()["total"]
+            );
+            assert_eq!(
+                costs["mean_durable_bytes"].as_f64(),
+                row["costs"].obj()["mean_durable_bytes"].as_f64()
+            );
+            let total = ["warmup", "measurement"].map(|period| {
+                let window = row["traffic"].obj()[period].obj();
+                window["tx_bytes"].as_u64() + window["rx_bytes"].as_u64()
+            });
+            assert_eq!(costs["interface_bytes"].as_u64(), total.iter().sum::<u64>());
+        }
+        let cal = p["calibration"].obj();
+        assert!(cal["promoted_candidate"].is_null());
+        let flags = cal["runs"].arr()[0].obj()["divergences"].obj()["retry"].obj();
+        assert!(flags["decisions"].as_bool() && flags["failures"].as_bool());
+        let reads = exact["sparse_reads"].obj();
+        assert_eq!(
+            reads["tib_reads"].obj()["verified_payload_bytes"].as_u64(),
+            4 << 20
+        );
+        assert_eq!(
+            reads["population_reads"].obj()["verified_requests"].as_u64(),
+            9999
+        );
+        assert_eq!(
+            reads["quarter_reads"].obj()["elapsed_ns"].as_u64(),
+            90 * 86_400_000_000_000
+        );
+        for cell in reads.values() {
+            assert!(cell.obj()["whole_graph_projection"].is_null());
+            assert_eq!(cell.obj()["tx_bytes"], cell.obj()["rx_bytes"]);
+        }
+    }
+    assert_compare_succeeded("check saved scale report", &run(&["--check"]));
+    assert!(!run(&["--seeds=1001"]).status.success());
+    let cell = dir.join("direct-1000-tib_reads.json");
+    fs::remove_file(&cell).unwrap();
+    assert!(!run(&[]).status.success());
+    fs::remove_file(&path).unwrap();
+    fs::write(dir.join(".scale-pending-interrupted.partial"), "{").unwrap();
+    let resumed = run(&[]);
+    assert_compare_succeeded("resume", &resumed);
+    assert_eq!(
+        String::from_utf8_lossy(&resumed.stdout)
+            .matches("Completed ")
+            .count(),
+        1
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+    fs::write(&path, &raw[..raw.len() / 2]).unwrap();
+    assert!(!run(&["--check"]).status.success());
+    fs::write(&path, raw).unwrap();
+    fs::copy(dir.join("tor-1000-tib_reads.json"), &cell).unwrap();
+    assert!(!run(&[]).status.success());
+}
+
+#[test]
 #[ignore = "explicit HE-09 scale sweep outside PR Smoke"]
 fn hosting_experiment_reconciles_charges_and_validates_unseen_sizes_on_each_network() {
     let dir = TempTestDir::new("hosting-experiment");

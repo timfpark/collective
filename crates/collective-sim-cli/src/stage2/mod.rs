@@ -551,6 +551,8 @@ pub struct SeedStage2Telemetry {
     /// `[t_warm, t_end]` (`community_window_wire - repair_window_wire`).
     pub steady_state_window_wire: WireByteSplit,
     pub community_total_wire: WireByteSplit,
+    /// Honest sender FIFO wait through t_end, for replay and supplemental trials only.
+    pub total_uplink_queue_wait_ns: u128,
     pub replication: ReplicationConvergenceTelemetry,
     pub editions: Vec<EditionTelemetry>,
     pub departures: Vec<DepartureRepairTelemetry>,

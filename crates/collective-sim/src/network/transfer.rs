@@ -86,8 +86,9 @@ pub(super) struct HostNetEntry {
 impl HostNetEntry {
     pub(super) fn telemetry_at(&self, now: InstantNs) -> HostNetworkTelemetry {
         let mut tel = self.telemetry.clone();
-        let (tx_bytes, tx_by_op) = self.queues.uplink.serialized_bytes_now_by_op();
+        let (tx_bytes, tx_by_op, wait_ns) = self.queues.uplink.snapshot(now);
         tel.tx_bytes = tx_bytes;
+        tel.uplink_queue_wait_ns = wait_ns;
         for (op, bytes) in tx_by_op {
             if bytes > 0 {
                 tel.per_operation.entry(op).or_default().add_tx(bytes);

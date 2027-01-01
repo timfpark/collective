@@ -12,7 +12,7 @@ const MIB: u64 = 1024 * KIB;
 const HOUR_MS: u64 = 3_600_000;
 const WARM_MS: u64 = 4_200_000;
 const INTERVAL_MS: u64 = 600_000;
-const MAX_STEPS: u64 = 1_000_000;
+pub(super) const MAX_STEPS: u64 = 1_000_000;
 const READER: u64 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

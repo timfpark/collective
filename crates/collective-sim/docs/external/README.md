@@ -55,7 +55,11 @@ defaults.
   Use `Simulator::partition_hosts` or `partition_one_way` to cut links.
 - [Telemetry](../../src/network/telemetry.rs): `SimPeerTransport::telemetry`
   reports sent and received bytes by `OperationId` for one host.
-  `Simulator::network_telemetry` snapshots all hosts.
+  `uplink_queue_wait_ns` sums the time frames spend waiting to start on
+  that host's uplink, including current and cancelled waits. Two frames
+  waiting one second each cost two seconds, not one. Exclude time on the
+  wire and in Tor circuit or receiver queues. `Simulator::network_telemetry`
+  snapshots all hosts.
 - To measure one slot across boots, call `Simulator::begin_host_activity`
   and `take_host_activity` at the same two cuts as the counters. The
   [result](../../src/activity.rs) retains online periods, upload spans

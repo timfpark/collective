@@ -59,6 +59,10 @@ predictions to the byte across all seeds on both networks. This supports
 interpolation for these trees, not extrapolation to larger networks,
 months of churn or different demand.
 
+**Follow-up:** [HE-10](./scale-experiment.md#where-the-model-fails)
+extends the reserved comparison to requests, placement time and uplink
+queues. Matching byte counts did not predict how long frames waited.
+
 ## Reproduce
 
 From the repository root, use a release build. The first command runs
