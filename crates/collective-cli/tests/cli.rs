@@ -72,6 +72,8 @@ fn clean_install_runs_without_setup_and_removes_completely() {
         "Only your account controls",
         "foreground host",
         "At [/] reader>, type 'help'",
+        "join --as <alias> <public-link>",
+        "rename <old> <new>",
         "List joined names without contacting peers",
         "--verbose",
         "ls <alias[/path]>",
@@ -130,8 +132,8 @@ fn clean_install_runs_without_setup_and_removes_completely() {
     }
 
     let supported = [
-        "help", "version", "host", "join", "ls", "open", "leave", "share", "unshare", "serve",
-        "unserve", "status", "stop", "storage",
+        "help", "version", "host", "join", "rename", "ls", "open", "leave", "share", "unshare",
+        "serve", "unserve", "status", "stop", "storage",
     ];
     for entry in help.lines().filter_map(|line| line.strip_prefix("  ")) {
         let verb = entry.split([' ', ',']).next().unwrap();
@@ -390,6 +392,41 @@ fn ls_rejects_extra_or_unsafe_targets_before_session_lookup() {
         assert_rejected(&["ls", path], "unsafe path");
     }
     assert_rejected(&["ls", "town", "--tor-only"], "Tor-only input unsupported");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn local_names_are_single_safe_aliases_checked_before_owner_lookup() {
+    let root = collective_object::Cid::from_draft_sha256(b"blog");
+    let link = format!("collective://public/{root}?draft=1&name=blog&peer=127.0.0.1:1");
+    for name in [
+        "",
+        "-option",
+        "not-for-display/page",
+        "blog:page",
+        "two words",
+        "cOn",
+        &"a".repeat(33),
+    ] {
+        assert_rejected(&["join", "--as", name, &link], "Invalid reader alias");
+        assert_rejected(&["rename", name, "blog"], "Invalid reader alias");
+        assert_rejected(&["rename", "blog", name], "Invalid reader alias");
+    }
+    for args in [
+        &["join", "--as"][..],
+        &["join", "--as", "blog"],
+        &["join", &link, "--as", "blog"],
+        &["join", "--as", "blog", &link, "not-for-display"],
+    ] {
+        assert_rejected(args, "join [--as <alias>]");
+    }
+    for args in [
+        &["rename"][..],
+        &["rename", "blog"],
+        &["rename", "blog", "other", "not-for-display"],
+    ] {
+        assert_rejected(args, "rename <old> <new>");
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

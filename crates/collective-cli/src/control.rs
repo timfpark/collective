@@ -72,6 +72,8 @@ pub(super) enum Rejection {
     Busy = 24,
     ReaderLimit = 25,
     ShareLimit = 26,
+    AliasTaken = 27,
+    InvalidAlias = 28,
 }
 
 pub(super) type Reply<T = Vec<u8>> = Result<T, Rejection>;
@@ -217,6 +219,8 @@ fn rejection(tag: u8) -> io::Result<Rejection> {
         24 => Rejection::Busy,
         25 => Rejection::ReaderLimit,
         26 => Rejection::ShareLimit,
+        27 => Rejection::AliasTaken,
+        28 => Rejection::InvalidAlias,
         _ => return Err(ErrorKind::InvalidData.into()),
     })
 }

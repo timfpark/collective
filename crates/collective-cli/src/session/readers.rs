@@ -8,15 +8,16 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use collective_object::Cid;
 use collective_runtime::CancellationToken;
-use tokio::sync::{Mutex, MutexGuard, RwLock, Semaphore};
+use tokio::sync::{Mutex, RwLock, Semaphore, watch};
 
 use super::cache::Cache;
 use super::reader::{Joined, Source};
 use super::status::{ReaderStatus, Reading};
 use super::{
-    Action, Confirmation, Error, Handlers, Host, Owner, PublicLink, Rejection, Reply, Response,
-    Role, Sessions, Status, engine, reader, status, tor_only,
+    Action, Confirmation, Error, Handlers, Host, Join, Owner, Rejection, Reply, Response, Role,
+    Sessions, Status, engine, reader, status, tor_only,
 };
 use crate::control::Delivery;
 
@@ -25,7 +26,7 @@ pub(super) const READS: usize = 2;
 
 pub(super) struct Readers {
     slots: RefCell<[Option<Rc<Binding>>; SLOTS]>,
-    joining: Mutex<()>,
+    joining: RefCell<Option<String>>,
     reads: Arc<Semaphore>,
     cache: Cache,
 }
@@ -33,6 +34,7 @@ pub(super) struct Readers {
 struct Binding {
     host: Host,
     reader: Joined,
+    alias: watch::Sender<String>,
     cancel: Mutex<CancellationToken>,
     drain: Arc<RwLock<()>>,
 }
@@ -41,15 +43,38 @@ impl Binding {
     fn closing(&self) -> bool {
         self.cancel.try_lock().is_err()
     }
+
+    fn watch(self: &Rc<Self>) -> Watch {
+        Watch {
+            binding: Rc::downgrade(self),
+            alias: self.alias.subscribe(),
+        }
+    }
+}
+
+pub(super) struct Selected<'a> {
+    action: &'a Action,
+    slot: usize,
+    binding: Rc<Binding>,
+    cancel: CancellationToken,
+}
+
+impl Selected<'_> {
+    pub(super) fn watch(&self) -> Watch {
+        self.binding.watch()
+    }
 }
 
 /// Follow this binding, not its alias or slot. A cancelled drain can reopen
 /// the same binding with a fresh read token; a replacement never inherits it.
-pub(super) struct Watch(Weak<Binding>);
+pub(super) struct Watch {
+    binding: Weak<Binding>,
+    pub(super) alias: watch::Receiver<String>,
+}
 
 impl Watch {
     pub(super) async fn active(&self) -> Option<CancellationToken> {
-        let binding = self.0.upgrade()?;
+        let binding = self.binding.upgrade()?;
         let cancel = binding.cancel.lock().await;
         (!binding.host.tasks().is_closed()).then(|| cancel.clone())
     }
@@ -60,10 +85,20 @@ struct Proposal<'a> {
     change: Change<'a>,
 }
 
+/// Reserve one name through verification and COMMIT, including cancellation
+/// paths. Other active readers can still be renamed while the peer is slow.
+struct Reservation<'a>(&'a RefCell<Option<String>>);
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.0.take();
+    }
+}
+
 enum Change<'a> {
-    Existing(Weak<Binding>),
+    Existing(Watch),
     Add {
-        _reservation: MutexGuard<'a, ()>,
+        _reservation: Reservation<'a>,
         slot: usize,
         binding: Rc<Binding>,
         raw: Arc<[u8]>,
@@ -75,22 +110,32 @@ impl Readers {
     pub(super) fn new(cache_bytes: u64) -> Self {
         Self {
             slots: RefCell::default(),
-            joining: Mutex::new(()),
+            joining: RefCell::default(),
             reads: Arc::new(Semaphore::new(READS)),
             cache: Cache::new(cache_bytes),
         }
     }
 
-    fn find(&self, alias: &str) -> Option<(usize, Rc<Binding>, CancellationToken)> {
+    pub(super) fn select<'a>(&self, action: &'a Action) -> Reply<Selected<'a>> {
+        if action.needs_network() && tor_only() {
+            return Err(Rejection::TorOnly);
+        }
+        let alias = action.alias();
         self.slots
             .borrow()
             .iter()
             .enumerate()
-            .find_map(|(i, slot)| {
-                let binding = slot.as_ref().filter(|b| b.reader.alias == alias)?;
+            .find_map(|(slot, entry)| {
+                let binding = entry.as_ref().filter(|b| *b.alias.borrow() == alias)?;
                 let cancel = binding.cancel.try_lock().ok()?.clone();
-                Some((i, binding.clone(), cancel))
+                Some(Selected {
+                    action,
+                    slot,
+                    binding: binding.clone(),
+                    cancel,
+                })
             })
+            .ok_or(Rejection::NotJoined)
     }
 
     fn last_active(&self) -> bool {
@@ -103,22 +148,22 @@ impl Readers {
             == 1
     }
 
-    pub(super) fn watch(&self, alias: &str) -> Reply<Watch> {
-        let (_, binding, _) = self.find(alias).ok_or(Rejection::NotJoined)?;
-        Ok(Watch(Rc::downgrade(&binding)))
-    }
-
-    pub(super) fn single_reader(&self) -> Option<Joined> {
+    pub(super) fn single_reader(&self) -> Option<(String, Option<String>)> {
         let slots = self.slots.borrow();
         let mut active = slots.iter().flatten().filter(|b| !b.closing());
         let first = active.next()?;
-        active.next().is_none().then(|| first.reader.clone())
+        active.next().is_none().then(|| {
+            (
+                first.alias.borrow().clone(),
+                first.reader.first_file.clone(),
+            )
+        })
     }
 
     pub(super) async fn status(&self) -> ReaderStatus {
         let usage = self.cache.usage().await;
         let mut status = ReaderStatus {
-            joining: self.joining.try_lock().is_err(),
+            joining: self.joining.borrow().is_some(),
             total: usage.total,
             ..ReaderStatus::default()
         };
@@ -128,7 +173,7 @@ impl Readers {
                 status.leaving += 1;
             } else {
                 status.joined.push(Reading {
-                    alias: binding.reader.alias.clone(),
+                    alias: binding.alias.borrow().clone(),
                     root: binding.reader.root.clone(),
                     used: usage.readers[id],
                 });
@@ -138,16 +183,46 @@ impl Readers {
         status
     }
 
+    // A closing reader still owns its spelling until the drain completes.
+    fn check_alias(&self, name: &str, root: &Cid) -> Reply<()> {
+        if self.slots.borrow().iter().flatten().any(|other| {
+            &other.reader.root != root && other.alias.borrow().eq_ignore_ascii_case(name)
+        }) {
+            return Err(Rejection::AliasTaken);
+        }
+        Ok(())
+    }
+
+    fn rename(&self, binding: &Binding, name: &str) -> Reply {
+        if *binding.alias.borrow() != name {
+            self.check_alias(name, &binding.reader.root)?;
+            if self
+                .joining
+                .borrow()
+                .as_ref()
+                .is_some_and(|pending| pending.eq_ignore_ascii_case(name))
+            {
+                return Err(Rejection::Busy);
+            }
+            binding.alias.send_replace(name.to_owned());
+        }
+        Ok(name.as_bytes().to_vec())
+    }
+
     async fn prepare(
         &self,
-        link: &PublicLink,
+        join: &Join,
         parent: Option<&Host>,
         handlers: &impl Handlers,
     ) -> Reply<Proposal<'_>> {
         if tor_only() {
             return Err(Rejection::TorOnly);
         }
-        let (reservation, slot) = {
+        let link = &join.link;
+        if let Some(name) = &join.requested {
+            self.check_alias(name, link.root())?;
+        }
+        let (slot, alias) = {
             let slots = self.slots.borrow();
             for binding in slots.iter().flatten() {
                 if &binding.reader.root == link.root() {
@@ -155,41 +230,42 @@ impl Readers {
                         return Err(Rejection::Busy);
                     }
                     return Ok(Proposal {
-                        receipt: binding.reader.receipt(true),
-                        change: Change::Existing(Rc::downgrade(binding)),
+                        receipt: binding.reader.receipt(&binding.alias.borrow(), true),
+                        change: Change::Existing(binding.watch()),
                     });
                 }
             }
-            let reservation = self.joining.try_lock().map_err(|_| Rejection::Busy)?;
+            if self.joining.borrow().is_some() {
+                return Err(Rejection::Busy);
+            }
             let slot = slots
                 .iter()
                 .position(Option::is_none)
                 .ok_or(Rejection::ReaderLimit)?;
-            (reservation, slot)
+            let alias = join.requested.clone().unwrap_or_else(|| {
+                let names: Vec<_> = slots.iter().flatten().map(|b| b.alias.borrow()).collect();
+                let occupied: Vec<_> = names.iter().map(|name| name.as_str()).collect();
+                link.available_alias(&occupied)
+            });
+            (slot, alias)
         };
+        self.joining.replace(Some(alias.clone()));
+        let reservation = Reservation(&self.joining);
         let host = engine(parent, Some(link), Some(&self.cache))?;
         let root = handlers.verify_root(&host, link.root()).await?;
-        // The reservation serializes allocation through COMMIT. Closing
-        // bindings still occupy both their slot and their displayed name.
-        let slots = self.slots.borrow();
-        let occupied: Vec<_> = slots
-            .iter()
-            .flatten()
-            .map(|b| b.reader.alias.as_str())
-            .collect();
         let reader = Joined {
-            alias: link.available_alias(&occupied),
             root: link.root().clone(),
             first_file: root.first_file,
         };
         Ok(Proposal {
-            receipt: reader.receipt(false),
+            receipt: reader.receipt(&alias, false),
             change: Change::Add {
                 _reservation: reservation,
                 slot,
                 binding: Rc::new(Binding {
                     host,
                     reader,
+                    alias: watch::Sender::new(alias),
                     cancel: Mutex::default(),
                     drain: Arc::default(),
                 }),
@@ -201,12 +277,16 @@ impl Readers {
 
     async fn commit(&self, change: Change<'_>) -> Reply<Option<u64>> {
         match change {
-            Change::Existing(binding) => {
-                if binding.upgrade().is_some_and(|b| !b.closing()) {
-                    Ok(None)
-                } else {
-                    Err(Rejection::NotJoined)
+            Change::Existing(watch) => {
+                let binding = watch.binding.upgrade().ok_or(Rejection::NotJoined)?;
+                if binding.closing() || binding.host.tasks().is_closed() {
+                    return Err(Rejection::NotJoined);
                 }
+                // Never confirm a stale spelling, even if it has been reused.
+                if !matches!(watch.alias.has_changed(), Ok(false)) {
+                    return Err(Rejection::Busy);
+                }
+                Ok(None)
             }
             Change::Add {
                 _reservation,
@@ -260,9 +340,9 @@ impl<F: Handlers> Sessions<F> {
         confirm: Option<Confirmation<'_>>,
     ) -> io::Result<Reply> {
         let work = async {
-            let link = reader::parse_link(input)?;
+            let join = Join::decode(input)?;
             self.readers
-                .prepare(&link, self.foreground.as_ref(), &self.handlers)
+                .prepare(&join, self.foreground.as_ref(), &self.handlers)
                 .await
         };
         let proposed = match confirm {
@@ -280,18 +360,19 @@ impl<F: Handlers> Sessions<F> {
         &self,
         root: &Path,
         input: &str,
+        requested: Option<&str>,
         at_root: bool,
         verbose: bool,
     ) -> Result<(), Error> {
-        let link = reader::parse_link(input.as_bytes())?;
-        let proposal = self.readers.prepare(&link, None, &self.handlers).await?;
+        let join = Join::parse(input, requested)?;
+        let proposal = self.readers.prepare(&join, None, &self.handlers).await?;
         let status = Status::for_reader(root, self).await?;
         let receipt = self.accept_join(proposal).await??;
         let prompt = reader::Prompt {
             share: status.share,
             at_root,
         };
-        reader::report(&link, &receipt, Some(prompt), verbose)
+        reader::report(&join, &receipt, Some(prompt), verbose)
     }
 
     async fn accept_join(&self, proposal: Proposal<'_>) -> io::Result<Reply> {
@@ -311,12 +392,22 @@ impl<F: Handlers> Sessions<F> {
     }
 
     pub(super) async fn dispatch(&self, action: &Action) -> io::Result<Response> {
-        if action.needs_network() && tor_only() {
-            return Ok(Response::Reply(Err(Rejection::TorOnly)));
+        match self.readers.select(action) {
+            Ok(selected) => self.dispatch_selected(selected).await,
+            Err(reason) => Ok(Response::Reply(Err(reason))),
         }
-        let Some((slot, binding, cancel)) = self.readers.find(action.alias()) else {
-            return Ok(Response::Reply(Err(Rejection::NotJoined)));
-        };
+    }
+
+    pub(super) async fn dispatch_selected(&self, selected: Selected<'_>) -> io::Result<Response> {
+        let Selected {
+            action,
+            slot,
+            binding,
+            cancel,
+        } = selected;
+        if let Action::Rename { new, .. } = action {
+            return Ok(Response::Reply(self.readers.rename(&binding, new)));
+        }
         if matches!(action, Action::Leave(_)) {
             if self.owner == Owner::Standalone(Role::Reader) && self.readers.last_active() {
                 // Owner shutdown drops every exchange (including a pending

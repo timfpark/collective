@@ -220,14 +220,11 @@ pub(super) async fn select(
 
     let (owner, input) = match operation {
         Operation::Start(owner, input) => (*owner, input.to_vec()),
-        Operation::Join(link) => {
+        Operation::Join(join) => {
             if !status.host && status.readers.occupied() {
                 return Err(Error::ReaderPrompt);
             }
-            (
-                Owner::Standalone(Role::Reader),
-                link.to_string().into_bytes(),
-            )
+            (Owner::Standalone(Role::Reader), join.encode())
         }
         Operation::Serve(path) => {
             if status.share != 0 {
@@ -265,6 +262,15 @@ pub(super) async fn select(
             }
             let client = Attachment::connect(&dir).await?;
             drop(gate);
+            if let Action::Rename { old, new } = action {
+                let reply = client.command(READER_ACTION, &action.encode()).await??;
+                if reply != new.as_bytes() {
+                    return Err(Error::Unknown);
+                }
+                return Ok(Selection::Output(
+                    format!("{}\n", reader::renamed(old, new)).into_bytes(),
+                ));
+            }
             if matches!(action, Action::Open(_)) {
                 return Ok(Selection::Open(Some((client, owner))));
             }
@@ -279,7 +285,7 @@ pub(super) async fn select(
         drop(gate);
         let mut client = client.prepare(Role::Reader as u8, &input).await?;
         let proposal = client.proposal().await??;
-        reader::check(&reader::parse_link(&input)?, &proposal)?;
+        reader::check(&reader::Join::decode(&input)?, &proposal)?;
         return Ok(Selection::Prepared(client, proposal));
     }
     let conflict = match owner {
