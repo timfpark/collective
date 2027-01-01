@@ -120,6 +120,9 @@ pub enum CliCommand {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
     },
+    HostingBreakdown {
+        output: Option<PathBuf>,
+    },
     ScaleExperiment(scale::Args),
     RepairExperiment {
         seeds: Vec<u64>,
@@ -322,6 +325,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli storage-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli traffic-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli hosting-experiment [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli hosting-breakdown [--output <json>]\n  \
      collective-sim-cli scale-experiment --run-dir <dir> [--seeds <list>] [--check]\n  \
      collective-sim-cli repair-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli coordination-experiment [--seeds <list>] [--output <json>]\n  \
@@ -398,6 +402,7 @@ pub fn usage_text() -> &'static str {
        storage-experiment         Break down Stage 2 smoke durable byte-time by content and retention\n  \
        traffic-experiment         Attribute Stage 2 smoke traffic by initiating work and charged interface\n  \
        hosting-experiment         Separate hosting costs in a bounded, matched Stage 2 scale sweep\n  \
+       hosting-breakdown          Screen hosting costs on fixed 20-host fixtures (10000..=10019)\n  \
        scale-experiment           Calibrate costs and replay sparse reads at scale; --check verifies a completed run\n  \
        repair-experiment          Match whole-DAG repair decisions to durable copies and wire costs\n  \
        coordination-experiment    Compare independent repairs with bounded suppression (1000..=1004)\n  \
@@ -551,6 +556,7 @@ where
         | "storage-experiment"
         | "traffic-experiment"
         | "hosting-experiment"
+        | "hosting-breakdown"
         | "repair-experiment"
         | "coordination-experiment"
         | "absence-experiment"
@@ -566,7 +572,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'membership-benchmark', 'share-experiment', 'filesystem-benchmark', 'mount-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'hosting-experiment', 'scale-experiment', 'repair-experiment', 'coordination-experiment', 'absence-experiment', 'sensitivity-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'membership-benchmark', 'share-experiment', 'filesystem-benchmark', 'mount-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'hosting-experiment', 'hosting-breakdown', 'scale-experiment', 'repair-experiment', 'coordination-experiment', 'absence-experiment', 'sensitivity-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -681,6 +687,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                 if matches!(
                     command,
                     "filesystem-corpus"
+                        | "hosting-breakdown"
                         | "publication-experiment"
                         | "catch-up-experiment"
                         | "content-encryption-experiment"
@@ -749,8 +756,10 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             }
             "--output" if output.is_none() => {
                 let path = take_flag_value(items, &mut idx, inline, flag)?;
-                if matches!(command, "absence-experiment" | "coordination-experiment")
-                    && inline.is_none()
+                if matches!(
+                    command,
+                    "absence-experiment" | "coordination-experiment" | "hosting-breakdown"
+                ) && inline.is_none()
                     && path.starts_with('-')
                 {
                     return Err(CliError::new("missing --output value"));
@@ -784,6 +793,9 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             case: case.unwrap_or(Case::Quick),
             output,
         });
+    }
+    if command == "hosting-breakdown" {
+        return Ok(CliCommand::HostingBreakdown { output });
     }
     if command == "publication-experiment" {
         return Ok(CliCommand::PublicationExperiment { output });

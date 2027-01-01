@@ -3,6 +3,7 @@
 //! Join to the replica history in `score` after the simulator has stopped.
 
 pub(crate) mod absence;
+pub(crate) mod breakdown;
 pub(crate) mod coordination;
 mod report;
 mod score;

@@ -62,16 +62,16 @@ fn roles(editions: &[ActiveEdition]) -> BTreeMap<&Cid, Role> {
 /// Bytes in an instantaneous snapshot; byte-nanoseconds after weighting.
 #[derive(Clone, Default)]
 pub(crate) struct Charges {
-    current: u128,
-    history: u128,
-    framing: u128,
-    metadata: u128,
-    unreclaimed: u128,
+    pub(crate) current: u128,
+    pub(crate) history: u128,
+    pub(crate) framing: u128,
+    pub(crate) metadata: u128,
+    pub(crate) unreclaimed: u128,
     pub(crate) unknown: u128,
     // Retention annotations include the whole object, never a second charge.
-    pinned: u128,
-    volunteered: u128,
-    both: u128,
+    pub(crate) pinned: u128,
+    pub(crate) volunteered: u128,
+    pub(crate) both: u128,
 }
 
 impl Charges {
