@@ -5,7 +5,6 @@ mod peer;
 
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::ExitCode;
 
 use collective_fs::draft::snapshot::Snapshot;
 use collective_host::Host;
@@ -45,12 +44,15 @@ fn show(capture: &Capture, name: &str, owner: Owner, verbose: bool) -> io::Resul
     let mode = if owner == Owner::Host {
         "Attached to host"
     } else {
-        "Standalone serve"
+        "Standalone share"
     };
     writeln!(
         err,
-        "Snapshot: {:?} | Link name: {name} | {mode}",
-        capture.path
+        "Snapshot: {:?} | Link name: {name} | {mode}\n\
+         Actual folder, not a saved edition. Working-folder exclusions and ignore rules do not apply.\n\
+         Root: {}",
+        capture.path,
+        capture.snapshot.root().cid()
     )?;
     let mut files = 0;
     let mut total = 0;
@@ -71,9 +73,8 @@ fn show(capture: &Capture, name: &str, owner: Owner, verbose: bool) -> io::Resul
     if verbose {
         writeln!(
             err,
-            "Prepared {} objects in memory. Root: {}",
-            capture.snapshot.objects().len(),
-            capture.snapshot.root().cid()
+            "Prepared {} objects in memory.",
+            capture.snapshot.objects().len()
         )?;
     }
     writeln!(
@@ -88,12 +89,12 @@ fn show(capture: &Capture, name: &str, owner: Owner, verbose: bool) -> io::Resul
         )?;
         write!(
             err,
-            "Share until 'collective unserve' or the foreground host exits? [y/N] "
+            "Share until 'collective unshare' or the foreground host exits? [y/N] "
         )?;
     } else {
         write!(
             err,
-            "Share until 'collective unserve', Ctrl-C here or this terminal closes? [y/N] "
+            "Share until 'collective unshare', Ctrl-C here or this terminal closes? [y/N] "
         )?;
     }
     err.flush()
@@ -144,7 +145,7 @@ impl Pending {
 fn output(link: &PublicLink) -> io::Result<Vec<u8>> {
     writeln!(
         io::stderr(),
-        "Serving {}. No live updates. To withdraw: collective unserve",
+        "Serving {}. No live updates. To withdraw: collective unshare",
         link.available_alias(&[])
     )?;
     Ok(format!("{link}\n").into_bytes())
@@ -157,10 +158,7 @@ impl<F: Handlers> Sessions<F> {
         drop(capture.entries);
         let ready = Ready::stage(None, name, capture.snapshot).await?;
         let link = ready.listen(slot, self.owner, self.verbose).await?;
-        if crate::write_output(&link)? != ExitCode::SUCCESS {
-            return Err(Error::Output);
-        }
-        Ok(())
+        crate::write_stdout(&link).map_err(|_| Error::Output)
     }
 
     pub(super) async fn accept_share(&self, mut confirm: Confirmation<'_>) -> io::Result<Reply> {

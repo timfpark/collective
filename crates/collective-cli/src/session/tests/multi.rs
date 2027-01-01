@@ -61,7 +61,7 @@ async fn local_listings_and_status_use_active_aliases_in_byte_order_without_read
             format!(
                 "Owner: Foreground host | Readers: 2 joined\n\
                  Joined Zed at {z} (root verified).\nJoined alpha at {a} (root verified).\n\n\
-                 Serving: 1 snapshot until 'collective unserve' or the host exits.\n\
+                 Serving: 1 snapshot until 'collective unshare' or the host exits.\n\
                  Snapshot: fixture at {}\nPeer listener: {share} (anyone on this machine)\n\n\
                  DRAFT PUBLIC | Network: Direct (loopback only; not anonymous) | Donated: 0 B\n\
                  Evictable RAM cache, never served | Offline copies: none | Announcing: no\n\
@@ -153,7 +153,7 @@ async fn external_leave_wakes_only_the_current_directory_and_discards_partial_in
     let expected = vec![root.clone(), archive.clone()];
     let (_, requests) = publish(objects, move |peer| {
         let dir = PrivateDir::new();
-        let share = dir.spawn("share");
+        let share = dir.spawn("fixture-share");
         dir.wait_status("Serving: 1 snapshot");
         let mut owner = dir.spawn(&join(&root, "town", peer));
         owner.prompt();
@@ -181,7 +181,7 @@ async fn external_leave_wakes_only_the_current_directory_and_discards_partial_in
         dir.ok("leave books");
         assert_eq!(owner.finish(0).0, format!("{ARCHIVE_NAMES}books\n"));
         assert!(dir.ok("status").contains("Serving: 1 snapshot"));
-        dir.ok("unserve");
+        dir.ok("unshare");
         share.finish(0);
     })
     .await;

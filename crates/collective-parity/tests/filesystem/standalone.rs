@@ -100,7 +100,7 @@ impl<'a> Account<'a> {
         }
         let mut publisher = self.spawn(&["serve", "./town"]);
         let review = through(publisher.stderr.as_mut().unwrap(), "[y/N] ").await;
-        assert!(review.contains("Standalone serve"), "{review}");
+        assert!(review.contains("Standalone share"), "{review}");
         let socket = self.home.join("c/share/control.sock");
         assert!(
             fs::symlink_metadata(socket).is_ok_and(|m| m.file_type().is_socket()),

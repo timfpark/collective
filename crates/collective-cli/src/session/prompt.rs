@@ -1,4 +1,4 @@
-//! Bounded terminal input for the reader prompt and the calling `serve` process.
+//! Bounded terminal input for the reader prompt and the calling `share` process.
 
 mod input;
 
@@ -116,7 +116,7 @@ fn help(directory: &str, readers: &readers::Readers, verbose: bool) -> io::Resul
     if verbose {
         writeln!(
             err,
-            "Use a shell for redirection, 'collective unserve' to withdraw a share,\n\
+            "Use a shell for redirection, 'collective unshare' to withdraw a share,\n\
              or 'collective stop' to end all sessions for this account."
         )?;
     }

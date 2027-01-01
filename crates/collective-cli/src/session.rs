@@ -151,7 +151,7 @@ impl Error {
             Self::Input => (1, "Cannot read terminal input."),
             Self::Import => (
                 1,
-                "Cannot serve this directory; nothing shared. Check entries, permissions and size.",
+                "Cannot share this directory; nothing shared. Check entries, permissions and size.",
             ),
             Self::Declined { attached: true } => (
                 1,
@@ -171,7 +171,7 @@ impl Error {
             ),
             Self::ShareConflict => (
                 1,
-                "Sharing conflict. Only one share per account. Check 'collective status' and withdraw it with 'collective unserve' first.",
+                "Sharing conflict. Only one share per account. Check 'collective status' and withdraw it with 'collective unshare' first.",
             ),
             Self::Storage(failure) => (1, failure.message()),
             Self::Rejected(reason) | Self::Read { reason, .. } => reader::diagnostic(*reason),
@@ -344,10 +344,10 @@ impl End {
             Owner::Storage => "Standalone storage closed.",
             Owner::Standalone(Role::Reader) => "Standalone reader ended.",
             Owner::Standalone(Role::Share) if count == 0 => {
-                "Standalone serve ended. Nothing shared."
+                "Standalone share ended. Nothing shared."
             }
             Owner::Standalone(Role::Share) => {
-                "Standalone serve ended. Others may still have copies."
+                "Standalone share ended. Others may still have copies."
             }
         };
         let interrupted = matches!(self, Self::Interrupted);
