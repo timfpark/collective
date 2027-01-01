@@ -246,7 +246,8 @@ release.
   joins through confirmation. An active root keeps its alias and route,
   even at capacity. Allow two reads total through delivery to the
   client, with a task group and peer route per binding. Never hold
-  the slot table across an await.
+  the slot table across an await. Keep this eight-join control intact
+  when testing [ADR 0045's proposed catalog](../../../../docs/adrs/0045-joined-snapshot-membership.md#how-to-decide).
 - The [cache](../../src/session/cache.rs) manages one 16 MiB memory store.
   Disable automatic host cache writes. Stage a verified root outside
   the cache until commit. Plan least-recently-used evictions before

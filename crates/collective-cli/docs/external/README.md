@@ -14,6 +14,11 @@ The separate [storage commands](./storage.md) can prepare, check, back
 up and restore a protected account store. They never save a preview snapshot.
 `share` doesn't apply working-folder exclusions or Git ignore rules.
 
+The single-file install below is for the **preview**. For a controlled
+package use the [reader handout](../../../../docs/prototype-packages.md#reader-handout)
+only after verification. Keep the whole Mac app intact, including on
+upgrade and removal. Neither target has lab approval.
+
 **DRAFT PUBLIC** means the [preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 keeps snapshots and the temporary reader cache in memory only. Reading
 donates 0 B and shares nothing. No command starts a background service.
@@ -358,6 +363,10 @@ One join can verify its root at a time and two joined reads can run
 together across all names. `Busy` means try again later. For
 `Reader limit reached`, leave a snapshot first. Both exit `1` without
 replacing another reader.
+
+An idle reader still uses a slot even if its root leaves the cache.
+[Joining more snapshots without keeping readers running](../../../../docs/adrs/0045-joined-snapshot-membership.md)
+is a design, not an option in this preview.
 
 Use exactly one address: `127.0.0.1` or `[::1]` with a decimal port from
 `1` to `65535` and no leading zeros. Keep the fields in the order shown,

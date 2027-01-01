@@ -6,7 +6,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { pack } = require("../package-macos");
+const { pack, verifyBundle } = require("../package-macos");
+const { MAC, archive, unpack } = require("../package-prototype");
 
 const bundle = "org.example.collective";
 const team = "TEAMID1234";
@@ -25,7 +26,7 @@ test("only a matching profile and verified private entitlements produce a bundle
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const binary = path.join(dir, "collective");
     const profile = path.join(dir, "input");
-    const app = path.join(dir, "Output.app");
+    const app = path.join(dir, "Collective.app");
     fs.writeFileSync(binary, "test executable");
     fs.writeFileSync(profile, "profile bytes");
     const args = [binary, "0.1.0", bundle, identity, profile, app];
@@ -53,8 +54,12 @@ test("only a matching profile and verified private entitlements produce a bundle
         signed = fs.readFileSync(flags[flags.indexOf("--entitlements") + 1], "utf8");
         assert.ok(signed.includes(`<string>${team}.${bundle}.storage</string>`));
         assert.ok(!signed.includes("*"));
+        const signature = path.join(flags.at(-1), "Contents/_CodeSignature");
+        fs.mkdirSync(signature);
+        fs.writeFileSync(path.join(signature, "CodeResources"), "fixture");
       } else if (flags.includes("--verify")) {
         assert.ok(flags.includes("--strict"));
+        assert.ok(flags.some((flag) => flag.includes(`certificate leaf = H"${identity}"`)));
         verified = true;
       } else {
         assert.ok(flags.includes("--display"));
@@ -72,11 +77,25 @@ test("only a matching profile and verified private entitlements produce a bundle
     }), /signed entitlements differ/);
     assert.equal(fs.existsSync(app), false);
     verified = false;
-    pack(args, execute);
+    const metadata = pack(args, execute);
     assert.ok(verified);
+    assert.equal(metadata.entitlements_sha256, createHash("sha256").update(signed).digest("hex"));
+    assert.equal(metadata.keychain_access_group, `${team}.${bundle}.storage`);
     const contents = path.join(app, "Contents");
     assert.deepEqual(fs.readdirSync(path.join(contents, "MacOS")), ["collective"]);
     assert.ok(fs.readFileSync(path.join(contents, "Info.plist"), "utf8").includes(bundle));
     assert.equal(fs.readFileSync(path.join(contents, "embedded.provisionprofile"), "utf8"), "profile bytes");
     assert.throws(() => pack(args, execute), /new output path/);
+
+    const zip = path.join(dir, "unsigned-fixture.zip");
+    const install = path.join(dir, "install");
+    archive(MAC, app, zip);
+    fs.mkdirSync(install);
+    unpack(MAC, zip, install);
+    const restored = path.join(install, "Collective.app");
+    assert.equal(fs.readFileSync(path.join(restored, "Contents/_CodeSignature/CodeResources"), "utf8"), "fixture");
+    assert.deepEqual(verifyBundle(restored, "0.1.0", bundle, identity, execute), metadata);
+    assert.throws(() => verifyBundle(restored, "0.1.1", bundle, identity, execute), /version/);
+    group = "other.*";
+    assert.throws(() => verifyBundle(restored, "0.1.0", bundle, identity, execute), /private storage group/);
   });

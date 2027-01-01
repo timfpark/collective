@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::enrollment::Fields;
 use super::{Failure, Target, terminal};
 
-const USAGE: &str = "Expected 'collective storage init', 'storage status', 'storage backup <archive> --key-fd <fd>', 'storage restore <archive> --key-fd <fd> --store-dir <new-directory>' or 'storage reconcile'. Never supply a password, key or vault filename.";
+const USAGE: &str = "Expected 'collective storage init', 'storage status', 'storage backup <archive> --key-fd <fd>', 'storage restore <archive> --key-fd <fd> --store-dir <new-directory>' or 'storage reconcile' with valid storage options. Never supply a password, key or vault filename.";
 const SIZE: &str = "Use positive whole bytes, MiB or GiB. The disk limit must cover the logical limit and be at least 4 MiB. Check for overflow.";
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;

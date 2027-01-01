@@ -23,7 +23,8 @@ Status: Accepted; amends
 [ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
 amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
 amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md);
-amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md)
+amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md);
+amended 2026-12-31 by [ADR 0045](./0045-joined-snapshot-membership.md)
 
 **Join several snapshots under one owner.** Give each snapshot's verified
 root directory a temporary local name (an **alias**). `collective ls`
@@ -54,6 +55,11 @@ directory CIDs. Each read still selects one immutable root.*
 *ADR 0039 replaces the single-share status and withdrawal rules below
 when named sharing ships. The offers share one separate 16 MiB store,
 never the reader cache. Reader limits, aliases and `leave` are unchanged.*
+
+*ADR 0045 separates temporary membership from active reads, cached
+bytes and retained copies for an opt-in comparison. Keep the eight
+slots and controls below until the evidence supports a change and a
+human approves it.*
 
 ## Comparing two pages
 

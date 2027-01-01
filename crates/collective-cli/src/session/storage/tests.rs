@@ -11,8 +11,8 @@ use std::time::Duration;
 use collective_object::FormatPolicy;
 use collective_storage::protection::scripted::{KeyAccess, ScriptedEntropy, ScriptedKeyProvider};
 use collective_storage::{
-    LocalStoreError, ProtectedMemoryStore, ProtectionCut, ProtectionError, RecoveryOutcome,
-    StoreIdentity, StoreKeyProvider, StoreProtection,
+    CheckpointId, LocalStoreError, MetadataNamespace, ProtectedMemoryStore, ProtectionCut,
+    ProtectionError, RecoveryOutcome, StoreIdentity, StoreKeyProvider, StoreProtection,
 };
 use collective_storage_fs::{PrivateDirectory, PrivateLocation};
 use tokio::sync::oneshot;
@@ -387,6 +387,66 @@ async fn standalone_review_decline_retry_and_reopen_are_separate_from_the_previe
     );
     assert!(err.is_empty() && !fixture.locked());
     assert!(!dir.0.join("c/storage/control.sock").exists());
+}
+
+#[tokio::test]
+async fn upgraded_owners_reopen_the_original_generation_and_inventory_after_access_loss() {
+    let dir = PrivateDir::new();
+    let fixture = Fixture::new(&dir);
+    // Model the prior installation's flushed account, not a second empty setup.
+    let account = dir.0.join("account");
+    let mut lock = control::directory(&account, true).unwrap().unwrap();
+    assert!(lock.try_lock().unwrap());
+    *fixture.vault.confirm.lock().unwrap() = Some(Box::new(|| true));
+    let first = fixture.memory.create().unwrap();
+    fs::create_dir(account.join("store")).unwrap();
+    let store = fixture.memory.store();
+    let catalog = MetadataNamespace::from_static("catalog");
+    store
+        .put_metadata(&catalog, b"tip", Arc::from(&b"prior edition"[..]))
+        .await
+        .unwrap();
+    store.flush().await.unwrap();
+    fixture.memory.simulate_crash();
+    drop(lock);
+
+    let mut screen = Screen::default();
+    for (access, failure) in [
+        (KeyAccess::Locked, Failure::Locked),
+        (KeyAccess::Unavailable, Failure::Unavailable),
+        (KeyAccess::Missing, Failure::Missing),
+        (KeyAccess::Wrong, Failure::Mismatch),
+    ] {
+        fixture.vault.keys.set_access(access);
+        assert!(matches!(
+            fixture.run("status", &mut screen).await,
+            Err(Error::Storage(reason)) if reason == failure
+        ));
+        assert!(!fixture.locked());
+        fixture.vault.keys.set_access(KeyAccess::Unlocked);
+        assert_eq!(
+            fixture.run("status", &mut screen).await.unwrap(),
+            (Report::Verified, false)
+        );
+        assert!(!fixture.locked() && store.storage_usage().await.is_err());
+        assert_eq!(
+            fixture.memory.recover().unwrap(),
+            RecoveryOutcome::Selected(CheckpointId {
+                revision: 1,
+                ..first
+            })
+        );
+        assert_eq!(
+            store
+                .get_metadata(&catalog, b"tip")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(&b"prior edition"[..])
+        );
+        fixture.memory.simulate_crash();
+    }
+    assert!(screen.text.is_empty());
 }
 
 async fn host(root: &Path, account: Account) {

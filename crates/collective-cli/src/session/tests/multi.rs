@@ -48,12 +48,14 @@ async fn local_listings_and_status_use_active_aliases_in_byte_order_without_read
         assert!(!dir.0.join("a").exists());
         let host = dir.spawn("host");
         dir.wait_status("Foreground host");
-        let (client, link) = dir.share();
+        let (client, share) = dir.share();
         client.after_link(0);
-        let share = link.peer();
         for operation in ["storage backup archive --key-fd 3", "storage reconcile"] {
             let (out, err) = dir.spawn(operation).finish(1);
-            assert!(out.is_empty() && err.contains("Stop the foreground host"), "{err}");
+            assert!(
+                out.is_empty() && err.contains("Stop the foreground host"),
+                "{err}"
+            );
         }
         assert!(!dir.0.join("archive").exists());
         empty();
@@ -69,11 +71,12 @@ async fn local_listings_and_status_use_active_aliases_in_byte_order_without_read
                 "Owner: Foreground host | Readers: 2 joined\n\
                  Joined Zed at {z} (root verified).\nJoined alpha at {a} (root verified).\n\n\
                  Serving: 1 snapshot until 'collective unshare' or the host exits.\n\
-                 Snapshot: fixture at {}\nPeer listener: {share} (anyone on this machine)\n\n\
+                 Snapshot: fixture at {}\nPeer listener: {} (anyone on this machine)\n\n\
                  DRAFT PUBLIC | Network: Direct (loopback only; not anonymous) | Donated: 0 B\n\
                  Evictable RAM cache, never served | Offline copies: none | Announcing: no\n\
                  Close one reader: collective leave <alias> | End all: collective stop\n",
-                link.root()
+                share.root(),
+                share.peer()
             )
         );
         assert_eq!(

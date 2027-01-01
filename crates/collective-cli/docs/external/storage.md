@@ -5,6 +5,11 @@ work locally. Neither `status` nor `init` registers a folder, saves files,
 imports drafts, makes a backup, donates space or grants permission to share.
 **Losing the key loses work without an independent backup.**
 
+For a [controlled installation](../../../../docs/prototype-packages.md),
+stop before upgrading. Keep the same login, key service, store and
+enrollment. After upgrading or reinstalling, check `storage status`;
+never run setup to repair a failed reopen.
+
 ```sh
 collective storage status
 collective storage init
