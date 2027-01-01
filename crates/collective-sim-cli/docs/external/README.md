@@ -163,6 +163,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`repair-experiment`](./repair-experiment.md) shows what led a host to
   fetch a copy, how many copies already existed and what the transfer
   and extra storage cost.
+- [`absence-experiment`](./absence-experiment.md) measures what a volunteer
+  could save by distinguishing sleep from loss, and what happens when a
+  second disk fails before the first wakes.
 - [`sensitivity-experiment`](./sensitivity-experiment.md) changes one
   link or timer setting at a time. Separate earlier flushes from extra
   copies still on disk after a laptop returns.

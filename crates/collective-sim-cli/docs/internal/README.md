@@ -61,6 +61,8 @@ The [scale trial](./stage2.md#check-a-cost-model) reuses its exact runs
 and keeps large, sparse reads separate from cost predictions.
 The [transport sensitivity study](./stage2.md#isolate-link-and-timer-effects)
 reuses those checks on derived inputs, not new scorecard scenarios.
+The [absence study](./stage2.md#separate-sleep-from-loss) compares that
+same control with one diagnostic-only deferral after a real root probe.
 The [90-day calendar](./stage2.md#replay-a-synthetic-calendar) uses the
 same simulator and lifecycle actions outside the scorecard suites.
 The [population trial](./stage2.md#compare-correlated-availability)

@@ -41,13 +41,13 @@ use crate::stage2::{
     storage,
 };
 use crate::suite::run_parallel_tasks;
-use crate::traffic::{Origin, Probe};
+use crate::traffic::{Origin, Probe, repair::absence::Diagnostic};
 
-pub(crate) use self::lifecycle::calendar;
 use self::lifecycle::{
     EditScheduleContext, schedule_departures, schedule_edition_retirements, schedule_edits,
     schedule_sleep_outages,
 };
+pub(crate) use self::lifecycle::{Isolation, calendar};
 #[cfg(feature = "dpc-trial")]
 pub(crate) use self::wire::during;
 pub(crate) use self::wire::{AttemptScopedTransport, WithWireCounter};
@@ -182,6 +182,12 @@ struct HostileHostInstance {
     include_in_known_peers: bool,
 }
 
+pub(crate) struct RepairCapture<'a> {
+    pub traffic: &'a Probe,
+    pub replicas: &'a mut replicas::Report,
+    pub storage: &'a mut storage::Report,
+}
+
 pub(crate) enum Experiment<'a> {
     Shards(&'a Trial),
     Replicas(&'a mut replicas::Report),
@@ -192,9 +198,9 @@ pub(crate) enum Experiment<'a> {
         storage: &'a mut storage::Report,
     },
     Repairs {
-        traffic: &'a Probe,
-        replicas: &'a mut replicas::Report,
-        storage: &'a mut storage::Report,
+        capture: Option<RepairCapture<'a>>,
+        isolation: Option<Isolation>,
+        diagnostic: Option<&'a Diagnostic>,
     },
     Fairness(&'a mut Option<fairness::Report>),
 }
@@ -207,6 +213,14 @@ pub(super) fn run_single_seed_inner(
     experiment: Option<Experiment<'_>>,
     #[cfg(test)] force_noop_edit: bool,
 ) -> Result<SeedRunResult, RunError> {
+    let (isolation, diagnostic) = match &experiment {
+        Some(Experiment::Repairs {
+            isolation,
+            diagnostic,
+            ..
+        }) => (*isolation, *diagnostic),
+        _ => (None, None),
+    };
     let (trial, replica_report, storage_report, traffic, fairness_report) = match experiment {
         Some(Experiment::Shards(trial)) => (Some(trial), None, None, None, None),
         Some(Experiment::Replicas(report)) => (None, Some(report), None, None, None),
@@ -216,12 +230,16 @@ pub(super) fn run_single_seed_inner(
             (None, None, Some(storage), Some(traffic), None)
         }
         Some(Experiment::Repairs {
-            traffic,
-            replicas,
-            storage,
+            capture:
+                Some(RepairCapture {
+                    traffic,
+                    replicas,
+                    storage,
+                }),
+            ..
         }) => (None, Some(replicas), Some(storage), Some(traffic), None),
         Some(Experiment::Fairness(report)) => (None, None, None, None, Some(report)),
-        None => (None, None, None, None, None),
+        Some(Experiment::Repairs { capture: None, .. }) | None => (None, None, None, None, None),
     };
     let mut sim_cfg = SimConfig::new(seed)
         .with_tie_breaking(manifest.tie_breaking)
@@ -357,6 +375,9 @@ pub(super) fn run_single_seed_inner(
     if let Some(probe) = traffic {
         observer.watch_traffic(probe.clone());
     }
+    if let Some(reference) = diagnostic {
+        observer.enable_diagnostic(reference.clone());
+    }
     if let Some(slot) = observer_weak_out {
         *slot = Some(observer.downgrade());
     }
@@ -430,6 +451,12 @@ pub(super) fn run_single_seed_inner(
             sampled_store,
         );
         let mut host = Host::new(host_cfg, caps);
+        if let Some(reference) = diagnostic
+            && replication_participating.contains(&spec.index)
+            && !host.set_diagnostic_deferral(reference.gate(ctx.clock().clone()))
+        {
+            return Err(RunError::new("replication started before diagnostic trial"));
+        }
         if let Some(probe) = traffic
             && let Some(sink) = probe.replication_sink(ctx.host_id(), ctx.clock().clone())
             && !host.observe_replication(sink)
@@ -638,6 +665,10 @@ pub(super) fn run_single_seed_inner(
         placement.as_ref(),
         &mut sim,
     )?;
+
+    if let Some(cut) = isolation {
+        cut.schedule(&mut sim, &observer, &fatal_error)?;
+    }
 
     let departure_deadlines = schedule_departures(
         manifest,

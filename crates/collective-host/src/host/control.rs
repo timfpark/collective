@@ -24,6 +24,21 @@ impl Host {
         true
     }
 
+    /// Install a diagnostic-only deferral before startup. The ordinary
+    /// replication observer remains output-only, even during a trial.
+    #[cfg(feature = "replication-trial")]
+    #[must_use]
+    pub fn set_diagnostic_deferral(
+        &mut self,
+        deferral: Box<dyn crate::replication::DiagnosticDeferral>,
+    ) -> bool {
+        let Some(engine) = std::sync::Arc::get_mut(&mut self.replication_engine) else {
+            return false;
+        };
+        engine.deferral = Some(deferral);
+        true
+    }
+
     /// Explicitly track bare `root_cid` for Stage 2 replication, repair, and
     /// `OP_LIST_ROOTS` advertisement, waking the background reconciliation loop
     /// when newly added.

@@ -35,6 +35,7 @@ mod fixture;
 #[path = "../../src/json.rs"]
 mod json;
 
+mod absence;
 mod bootstrap;
 mod calendar;
 mod committed_scenarios;

@@ -105,6 +105,12 @@ impl ReplicationEngine {
 
             match res {
                 Ok(resp) => {
+                    #[cfg(feature = "replication-trial")]
+                    if cid == root_cid
+                        && let Some(trial) = &self.deferral
+                    {
+                        trial.reply(root_cid, peer, resp.is_complete_copy());
+                    }
                     if resp.is_present() {
                         present_holders.push(peer.clone());
                     }

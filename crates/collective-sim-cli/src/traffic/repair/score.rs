@@ -13,6 +13,7 @@ struct Residence {
     since: Moment,
     pinned: bool,
     sleeping: bool,
+    isolated: bool,
 }
 
 type Holders = BTreeMap<HostId, Residence>;
@@ -33,6 +34,7 @@ fn history(report: &replicas::Report, cid: &Cid) -> History {
                     since,
                     pinned: h.pinned,
                     sleeping: h.sleeping,
+                    isolated: h.isolated,
                 },
             );
         } else {
@@ -47,9 +49,9 @@ fn available<'a>(
     report: &'a replicas::Report,
     holders: &'a Holders,
 ) -> impl Iterator<Item = HostId> + 'a {
-    holders
-        .iter()
-        .filter_map(|(&id, copy)| (!copy.sleeping && report.sites[&id].dialable).then_some(id))
+    holders.iter().filter_map(|(&id, copy)| {
+        (!copy.sleeping && !copy.isolated && report.sites[&id].dialable).then_some(id)
+    })
 }
 
 /// A clock exists even if the reconciler never gets as far as a probe.
@@ -207,6 +209,7 @@ fn unseen_holders(
                 Some(a) if a.outcome == Outcome::Ok => continue,
                 Some(a) if a.end_ns.is_some_and(|end| end < copy.since.0) => "flushed_after_probe",
                 Some(_) if copy.sleeping => "sleeping",
+                Some(_) if copy.isolated => "partitioned",
                 Some(_) if !replicas.sites[&id].dialable => "outbound_only",
                 Some(a) if a.outcome.failed() => "failed_probe",
                 _ => "unresolved",
