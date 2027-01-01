@@ -121,6 +121,10 @@ pub enum CliCommand {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
     },
+    CoordinationExperiment {
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
     AbsenceExperiment {
         seeds: Vec<u64>,
         run_dir: Option<PathBuf>,
@@ -313,6 +317,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli hosting-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli scale-experiment --run-dir <dir> [--seeds <list>] [--check]\n  \
      collective-sim-cli repair-experiment [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli coordination-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli absence-experiment [--seeds <list>] [--run-dir <dir>] [--output <json>]\n  \
      collective-sim-cli sensitivity-experiment [--case <name>] [--vary <factor>] [--seeds <list>] [--run-dir <dir>] [--output <json>]\n  \
      collective-sim-cli fairness-experiment [--seeds <list>] [--output <json>]\n  \
@@ -385,6 +390,7 @@ pub fn usage_text() -> &'static str {
        hosting-experiment         Separate hosting costs in a bounded, matched Stage 2 scale sweep\n  \
        scale-experiment           Calibrate costs and replay sparse reads at scale; --check verifies a completed run\n  \
        repair-experiment          Match whole-DAG repair decisions to durable copies and wire costs\n  \
+       coordination-experiment    Compare independent repairs with bounded suppression (1000..=1004)\n  \
        absence-experiment         Pair ordinary repair with a diagnostic sleep/loss reference (1000..=1004)\n  \
        sensitivity-experiment     Vary one condition at a time on the same disks and requests\n  \
        --case <name>              no-churn, sleep, permanent-loss, simultaneous-repair (default: all)\n  \
@@ -528,6 +534,7 @@ where
         | "traffic-experiment"
         | "hosting-experiment"
         | "repair-experiment"
+        | "coordination-experiment"
         | "absence-experiment"
         | "fairness-experiment"
         | "population-experiment"
@@ -541,7 +548,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'hosting-experiment', 'scale-experiment', 'repair-experiment', 'absence-experiment', 'sensitivity-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'hosting-experiment', 'scale-experiment', 'repair-experiment', 'coordination-experiment', 'absence-experiment', 'sensitivity-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -709,11 +716,12 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             }
             "--seeds" if seeds.is_none() => {
                 let raw = take_flag_value(items, &mut idx, inline, flag)?;
-                let selected = if command == "absence-experiment" {
-                    parse_bounded_seeds(&raw, flag, DEFAULT_PR_SMOKE_SEEDS.len())?
-                } else {
-                    parse_seed_list(&raw)?
-                };
+                let selected =
+                    if matches!(command, "absence-experiment" | "coordination-experiment") {
+                        parse_bounded_seeds(&raw, flag, DEFAULT_PR_SMOKE_SEEDS.len())?
+                    } else {
+                        parse_seed_list(&raw)?
+                    };
                 if selected.iter().any(|s| !DEFAULT_PR_SMOKE_SEEDS.contains(s)) {
                     return Err(CliError::new(format!(
                         "{command} seeds must be in 1000..=1004"
@@ -723,7 +731,10 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             }
             "--output" if output.is_none() => {
                 let path = take_flag_value(items, &mut idx, inline, flag)?;
-                if command == "absence-experiment" && inline.is_none() && path.starts_with('-') {
+                if matches!(command, "absence-experiment" | "coordination-experiment")
+                    && inline.is_none()
+                    && path.starts_with('-')
+                {
                     return Err(CliError::new("missing --output value"));
                 }
                 output = Some(PathBuf::from(path));
@@ -787,6 +798,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
         "traffic-experiment" => CliCommand::TrafficExperiment { seeds, output },
         "hosting-experiment" => CliCommand::HostingExperiment { seeds, output },
         "repair-experiment" => CliCommand::RepairExperiment { seeds, output },
+        "coordination-experiment" => CliCommand::CoordinationExperiment { seeds, output },
         "absence-experiment" => CliCommand::AbsenceExperiment {
             seeds,
             run_dir,

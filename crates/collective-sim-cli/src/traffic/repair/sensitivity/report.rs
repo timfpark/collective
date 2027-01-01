@@ -75,7 +75,9 @@ fn traffic(run: &Replay) -> Json {
     for (attempt, bill) in run.ledger.attempts.iter().zip(&run.work.bills) {
         let bytes = bill.measurement.total_wire_bytes();
         match attempt.origin {
-            Origin::Maintenance => maintenance = maintenance.saturating_add(bill.measurement),
+            Origin::Maintenance | Origin::Coordination => {
+                maintenance = maintenance.saturating_add(bill.measurement)
+            }
             Origin::Unattributed => {
                 unknown_calls += 1;
                 unattributed += bytes;

@@ -34,6 +34,7 @@ pub(crate) enum Origin {
     Initial,
     Edit(usize),
     Maintenance,
+    Coordination,
     Unattributed,
 }
 

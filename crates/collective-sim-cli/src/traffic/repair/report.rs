@@ -65,7 +65,7 @@ impl Group {
 }
 
 impl Opportunity {
-    fn json(&self, slot: usize) -> Json {
+    pub(super) fn json(&self, slot: usize) -> Json {
         object([
             ("object", count(slot)),
             ("trigger", Json::string(self.trigger)),
@@ -119,7 +119,7 @@ pub(super) fn intent_label(intent: Intent) -> &'static str {
     }
 }
 
-fn pull_json(
+pub(super) fn pull_json(
     p: &Pull,
     row: &Assessment,
     gap: Option<&Opportunity>,

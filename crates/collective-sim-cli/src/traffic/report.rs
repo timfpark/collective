@@ -49,6 +49,7 @@ impl Origin {
             Self::Initial => "initial_placement",
             Self::Edit(_) => "incremental_edit",
             Self::Maintenance => "maintenance_repair",
+            Self::Coordination => "coordination",
             Self::Unattributed => "unattributed",
         }
     }
@@ -74,7 +75,9 @@ impl Outcome {
 
 impl Attempt {
     fn category(&self) -> &'static str {
-        if self.op == OP_LIST_ROOTS || self.op == OP_ANNOUNCE_ROOT {
+        if self.origin == Origin::Coordination {
+            "maintenance_repair"
+        } else if self.op == OP_LIST_ROOTS || self.op == OP_ANNOUNCE_ROOT {
             "discovery_announcement"
         } else if self.op == OP_HAS_OBJECT {
             "inventory"

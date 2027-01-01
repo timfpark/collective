@@ -13,13 +13,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use crate::compare::ParsedScorecardReport;
-use crate::config::{LoadedLinkProfile, sha256_hex};
-use crate::experiment::{locked_dag_inputs, object};
+use crate::config::sha256_hex;
+use crate::experiment::object;
 use crate::json::JsonValue as Json;
 use crate::runner::RunError;
 use crate::scorecard::SIMULATOR_VERSION;
-use crate::suite::{DEFAULT_PR_SMOKE_SEEDS, SuiteTier};
+use crate::suite::DEFAULT_PR_SMOKE_SEEDS;
 
 use super::report::count;
 use super::sensitivity::{self, Error, digest};
@@ -88,22 +87,8 @@ pub(crate) fn execute(
     {
         return Err(format!("output '{}' already exists", path.display()).into());
     }
-    let mut inputs = locked_dag_inputs(SuiteTier::Smoke, &[SCENARIO.to_owned()], Some(&seeds), 1)?;
+    let inputs = super::development_inputs(&seeds)?;
     let source = &inputs.scenarios[SCENARIO];
-    let dual = LoadedLinkProfile::from_path(Path::new("scenarios/profiles/dual.json"))?;
-    let full =
-        ParsedScorecardReport::from_path(Path::new("scorecard/baselines/full.json"), "locked")?;
-    if dual.config.name != "dual"
-        || full
-            .provenance
-            .link_profiles_sha256
-            .as_ref()
-            .and_then(|p| p.get("dual"))
-            != Some(&dual.sha256)
-    {
-        return Err("mixed profile differs from locked Full input".into());
-    }
-    inputs.profiles.push(dual);
     let settings = object([
         ("primary_case", Json::string(PRIMARY)),
         (

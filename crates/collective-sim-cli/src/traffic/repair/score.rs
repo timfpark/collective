@@ -304,11 +304,14 @@ impl Assessment {
         let finished = flush
             .or(p.stopped.map(|s| s.0))
             .or_else(|| p.verified.filter(|_| p.intent == Intent::InspectLinksOnly));
-        let cancelled = replicas
-            .departed
-            .get(&p.host)
-            .copied()
-            .filter(|at| finished.is_none() && *at > p.decision);
+        let cancelled = match p.stopped {
+            Some((at, super::Signal::Superseded)) => Some(at),
+            _ => replicas
+                .departed
+                .get(&p.host)
+                .copied()
+                .filter(|at| finished.is_none() && *at > p.decision),
+        };
         let end = finished
             .or(cancelled)
             .unwrap_or((stage.storage_timeline.t_end_ns, usize::MAX));

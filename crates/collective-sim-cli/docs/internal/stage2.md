@@ -179,6 +179,25 @@ not receipt, and reassign surplus when a copy disappears. The
 of the totals. See the [fault and missing-charge tests](../../src/traffic/repair/tests.rs)
 and [independent report join](../../tests/sim_cli_e2e/stage2_dag.rs).
 
+## Trace competing repairs
+
+The [fixture](../../src/traffic/repair/coordination/fixture.rs) projects
+the office calendar into the ordinary runner. Only the [wire adapter](../../src/traffic/repair/coordination/wire.rs)
+knows the fault script. Give each [policy](../../src/traffic/repair/coordination/policy.rs)
+its own contacts, clock, jitter stream and one expiring slot. Never read
+another slot directly. Scope rechecks to `Origin::Coordination` so they
+pay for real calls without joining the reconciler's original pull.
+
+The [report](../../src/traffic/repair/coordination/report.rs) joins
+restoration to the exact inventory boundary, not just the timestamp.
+Only overlap in A selects the primary pairs. See the [results and limits](../external/coordination-experiment.md)
+and the [cross-process checks](../../tests/sim_cli_e2e/coordination.rs).
+
+```sh
+cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
+  --test sim_cli_e2e coordination
+```
+
 ## Separate sleep from loss
 
 Keep A and all deployable trials on the ordinary host path. The

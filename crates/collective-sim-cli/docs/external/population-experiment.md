@@ -93,3 +93,7 @@ simulated Tor profile allows them:
 | Simulated Tor | 26,760 | 79 | 546,405 | `1394a05586bcbe6106b77004eb075377518d3a9c624165f85595715717957de5` |
 
 The byte counts cover **all** contacts. These examples are not baselines.
+
+**Follow-up:** [HE-18](./coordination-experiment.md#why-test-this-race)
+extends the matched and shifted office cases with competing repairs
+around the campus disk loss. The original population trial only reads.

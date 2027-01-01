@@ -36,6 +36,47 @@ use fixture::{CASES, Case, LEARN_END, MEMBERS, TARGET, disk};
 use history::History;
 use score::Window;
 
+/// Driver-only projection for a short repair trial. Keep the campus loss
+/// fixed when substituting the shifted office calendar.
+pub(crate) struct LossWindow {
+    pub schedule_sha256: String,
+    pub desktops_awake: [bool; 2],
+    pub contributors: [(&'static str, u64); 4],
+}
+
+pub(crate) fn loss_window(seed: u64, shifted: bool) -> Result<LossWindow, Error> {
+    let sim = Simulator::with_seed(seed);
+    let mut events = fixture::events(Case::SilentLoss, sim.scenario_rng());
+    let loss = events
+        .iter()
+        .find(|(_, action)| *action == Action::Lose(disk(5)))
+        .ok_or("missing campus loss")?
+        .0;
+    if shifted {
+        events = fixture::events(Case::ChangedRoutine, sim.scenario_rng());
+        events.push((loss, Action::Lose(disk(5))));
+        events.sort_unstable();
+    }
+    let mut desktops_awake = [true; 2];
+    for &(minute, action) in &events {
+        for (i, awake) in desktops_awake.iter_mut().enumerate() {
+            let id = disk(i + 1);
+            if action == Action::Sleep(id) || action == Action::Wake(id) {
+                if minute <= loss - 2 {
+                    *awake = action == Action::Wake(id);
+                } else if minute < loss + 7 {
+                    return Err("office transition inside repair window".into());
+                }
+            }
+        }
+    }
+    Ok(LossWindow {
+        schedule_sha256: schedule::fingerprint(&events),
+        desktops_awake,
+        contributors: [1, 2, 5, 0].map(|i| (MEMBERS[i].link, MEMBERS[i].budget)),
+    })
+}
+
 /// Resolve both names of a disk below the reader, not by copying its
 /// contents into a second simulated host with its own queues and budget.
 struct Routes {
