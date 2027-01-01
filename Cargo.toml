@@ -70,6 +70,7 @@ http = { version = "1", default-features = false }
 httparse = { version = "1", default-features = false }
 jpeg-encoder = { version = "=0.7.1", default-features = false, features = ["std"] }
 lz4_flex = { version = "=1.0.1", default-features = false, features = ["std"] }
+memory-stats = { version = "1.2", default-features = false }
 nix = { version = "0.31", default-features = false }
 orion = { version = "=0.18.2", default-features = false, features = ["experimental", "zeroize"] }
 rand_core = { version = "0.9", default-features = false }

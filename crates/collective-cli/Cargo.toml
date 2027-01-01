@@ -21,6 +21,7 @@ name = "mount-trial"
 required-features = ["mount-trial"]
 
 [features]
+membership-trial = ["collective-fs/membership-trial", "dep:memory-stats", "nix/resource"]
 mount-trial = ["dep:collective-mount", "collective-mount/linux-fuse", "nix/resource"]
 share-trial = ["futures-util/io", "nix/resource", "dep:swift-bridge", "dep:swift-bridge-build"]
 
@@ -39,6 +40,7 @@ collective-tokio = { path = "../collective-tokio" }
 collective-transport = { path = "../collective-transport" }
 collective-working-folder = { path = "../collective-working-folder" }
 futures-util = { workspace = true, features = ["alloc"] }
+memory-stats = { workspace = true, optional = true }
 nix.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "std", "termios"] }
 serde = { workspace = true, features = ["derive", "std"] }

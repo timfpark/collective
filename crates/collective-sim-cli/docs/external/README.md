@@ -111,6 +111,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`membership-experiment`](./membership-experiment.md) compares eight
   slots with a temporary catalog under idle, concurrent and faulted reads.
   Use `full` for 20 seeds through 10,000 verified joins.
+- [`membership-benchmark`](./membership-benchmark.md) measures the real
+  eight-slot reader and catalog on Linux or macOS. Use a separate
+  `membership-trial` release build, not an installed preview.
 - [`share-experiment`](./share-experiment.md) compares one owner with
   isolated owners of the same snapshots. Add `--loopback` for real
   memory costs and withdrawal times with stalled readers.

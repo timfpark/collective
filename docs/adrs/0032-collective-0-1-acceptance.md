@@ -24,7 +24,8 @@ subsystems:
 
 Status: Accepted; amended 2026-12-30 by [ADR 0038](./0038-link-targets.md);
 amended 2026-12-31 by
-[ADR 0044](./0044-defer-newcomer-trial-from-filesystem-gate.md)
+[ADR 0044](./0044-defer-newcomer-trial-from-filesystem-gate.md);
+amended 2027-01-01 by [ADR 0046](./0046-adaptive-public-filesystem.md)
 
 **The test for Collective 0.1 ends with an offline read.** Sam saves
 privately, publishes only the blog he reviewed and separately offers
@@ -351,13 +352,19 @@ promote drafts, import a preview cache or migrate on read.
 
 Even M1 needs an approved durable filesystem. The
 [previous combined layout failed](../../scorecard/records/fsx-13/README.md).
-Keep [#218](https://github.com/timfpark/collective/issues/218) on human
-hold. Review the #494 directories and #495 file manifests together in
+For [#218](https://github.com/timfpark/collective/issues/218), require
+human approval. Review the #494 directories and #495 file manifests together in
 [#498](https://github.com/timfpark/collective/issues/498). Apply the
 original capacity and serial cold-read limits before considering parallel
 (#496) or batched (#497) reads. Require paired Full, locked and fresh
 unseen runs on direct and simulated Tor, real small-machine and cold-disk
-measurements and a completed [five-newcomer trial (#209)](https://github.com/timfpark/collective/issues/209).
+measurements and history independence. ADR 0044 moved the original
+[five-newcomer trial (#209)](https://github.com/timfpark/collective/issues/209)
+to M2.
+
+**Outcome:** [ADR 0046](./0046-adaptive-public-filesystem.md) records
+the adaptive layout decision under this gate, not a bounded fallback
+or approval to write durable files.
 
 If the adaptive tree fails or evidence is inconclusive, **stop**. Only
 a separate human decision under #218 may consider a bounded blog layout.

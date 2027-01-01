@@ -198,7 +198,7 @@ fn summary(values: &[u64]) -> Json {
     ])
 }
 
-fn paired(
+pub(super) fn paired(
     profile: &str,
     phase: &str,
     metric: &str,

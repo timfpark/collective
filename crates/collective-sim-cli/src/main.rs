@@ -10,7 +10,7 @@
 //! Core modules:
 //! - `cli`: command-line argument parsing, seed-list/range expansion, and usage
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
-//!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `membership-experiment`, `share-experiment`, `filesystem-experiment`, `directory-experiment`,
+//!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `membership-experiment`, `membership-benchmark`, `share-experiment`, `filesystem-experiment`, `directory-experiment`,
 //!   `filesystem-benchmark`, `mount-benchmark`, `compression-experiment`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
 //!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`, `hosting-experiment`, `scale-experiment`, `repair-experiment`, `coordination-experiment`, `absence-experiment`, `sensitivity-experiment`, `fairness-experiment`,
 //!   `publication-experiment`, `catch-up-experiment`, `recipient-experiment`, `content-encryption-experiment`, `dpc-experiment`,
@@ -157,6 +157,8 @@ fn main() -> ExitCode {
             output.as_deref(),
         )),
         Ok(CliCommand::MembershipExperiment(args)) => finish_experiment(args.execute()),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Ok(CliCommand::MembershipBenchmark(args)) => finish_experiment(args.execute()),
         Ok(CliCommand::ShareExperiment(args)) => finish_experiment(args.execute()),
         Ok(CliCommand::FilesystemBenchmark(args)) => finish_experiment(args.execute()),
         Ok(CliCommand::MountBenchmark(args)) => finish_experiment(args.execute()),

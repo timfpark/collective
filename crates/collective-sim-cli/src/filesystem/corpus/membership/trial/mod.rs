@@ -1,9 +1,12 @@
 //! SCM-5. Bind real public roots once per population, arm, link and seed.
 //! Access phases reuse only the verified bindings, never the other phase's
-//! cache, simulated circuits or link draws. No CLI process or socket runs.
+//! cache, simulated circuits or link draws. Only the separate SCM-4 machine
+//! companion runs CLI processes or sockets.
 
 mod control;
 mod driver;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod machine;
 mod network;
 mod report;
 mod workload;

@@ -30,6 +30,16 @@ for the JSON handoff. Each [native arm](../../examples/browsing/native.rs)
 has a fresh process for peak RSS. Keep [operator tasks](../../examples/browsing/native/operator.rs)
 and consent outside the [caller clock](../../examples/browsing/measure.rs).
 
+The non-default `membership-trial` feature adds a [private release worker](../../src/session/readers/trial.rs)
+for the [SCM-4 driver](../../../collective-sim-cli/docs/external/membership-benchmark.md).
+Keep this build out of packages. Only the trial invocation uses the fresh
+private working directory as its account. It never calls registry discovery
+or changes `COLLECTIVE_CONTROL_DIR` handling. The [access adapter](../../src/session/readers/trial/access.rs)
+uses `Readers` or the experimental catalog with the same checked loopback
+inputs. The driver can confirm only the fixed synthetic `notices` tree.
+The worker pauses after the final drain for sampling; it is not the
+interactive prompt or a new persistence mode.
+
 ## Command dispatch
 
 Follow [`parse_command`](../../src/main.rs) into

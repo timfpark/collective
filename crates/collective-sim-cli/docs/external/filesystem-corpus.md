@@ -50,7 +50,8 @@ Select one count from 0 through 1,000,000. Compare 0, 1, 2, 8 (control),
 not verified joins**. It uses no account, sockets, timers or disk store.
 The preview still stops at eight. No result here qualifies a larger limit.
 Use [`membership-experiment`](./membership-experiment.md) to verify roots
-and exercise the scheduled reads over simulated links.
+and exercise the scheduled reads over simulated links. Use
+[`membership-benchmark`](./membership-benchmark.md) for real processes.
 
 `setup` separates `requested`, `synthetic_metadata` and `verified_joins`
 (always zero here). To exercise a resource stop, add `--max-generated 2`.
