@@ -20,12 +20,15 @@ pub(super) trait AccountStoreBackend: Send + Sync {
 }
 
 pub(super) trait Handle: Send {
-    fn verify(&self, target: &Target) -> Result<(), Failure>;
+    fn verify(&self, target: &Target) -> Result<Report, Failure>;
 }
+
+// Only a vault confirmation (no caller-supplied prompt) can cross IPC.
+type Question = (Option<String>, oneshot::Sender<bool>);
 
 pub(super) struct Work {
     pub cancel: CancellationToken,
-    question: mpsc::Sender<oneshot::Sender<bool>>,
+    question: mpsc::Sender<Question>,
 }
 
 impl Work {
@@ -36,12 +39,24 @@ impl Work {
         Ok(())
     }
 
+    pub fn review(&self, text: String) -> Result<(), Failure> {
+        self.check()?;
+        let (reply, answer) = oneshot::channel();
+        self.question
+            .blocking_send((Some(text), reply))
+            .map_err(|_| Failure::Cancelled)?;
+        let approved = answer.blocking_recv().map_err(|_| Failure::Cancelled)?;
+        self.check()?;
+        approved.then_some(()).ok_or(Failure::RecoveryDeclined)
+    }
+
     #[cfg(any(target_os = "linux", test))]
     pub fn confirmation(&self) -> impl Fn() -> bool + Send + Sync + 'static {
         let question = self.question.clone();
         move || {
             let (reply, answer) = oneshot::channel();
-            question.blocking_send(reply).is_ok() && matches!(answer.blocking_recv(), Ok(true))
+            question.blocking_send((None, reply)).is_ok()
+                && matches!(answer.blocking_recv(), Ok(true))
         }
     }
 }
@@ -152,8 +167,8 @@ impl Account {
             // Drop the handle before releasing the gate on a cancelled task.
             (result, slot)
         });
-        if let Some(reply) = caller.wait(questions.recv()).await? {
-            if !preparing || already {
+        if let Some((question, reply)) = caller.wait(questions.recv()).await? {
+            if !preparing || already || question.is_some() {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             let answer = caller.confirm().await?;
@@ -167,12 +182,12 @@ impl Account {
             .map_err(|_| io::ErrorKind::Other)?;
         let _ = guard.disarm();
         Ok(match result {
-            Ok(Some(active)) => {
+            Ok(Some((active, report))) => {
                 *slot = Some(active);
                 match (preparing, already) {
                     (true, true) => Err(Failure::Already),
                     (true, false) => Ok(Report::Prepared),
-                    (false, _) => Ok(Report::Verified),
+                    (false, _) => Ok(report),
                 }
             }
             Ok(None) if preparing => Err(Failure::Missing),
@@ -181,7 +196,42 @@ impl Account {
         })
     }
 
-    pub(crate) async fn shutdown(self) {
+    /// Local-only work never enters the host protocol. Keep the slot in
+    /// the blocking task so shutdown also drains an interrupted key read.
+    pub(super) async fn offline(
+        &self,
+        tty: &mut impl Terminal,
+        run: impl FnOnce(&Work) -> Result<String, Failure> + Send + 'static,
+    ) -> io::Result<Result<String, Failure>> {
+        let slot = self.slot.clone().lock_owned().await;
+        let cancel = CancellationToken::new();
+        let guard = cancel.drop_guard();
+        let (question, mut questions) = mpsc::channel(1);
+        let worker = tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            run(&Work { cancel, question })
+        });
+        while let Some((question, reply)) = questions.recv().await {
+            let approved = match question {
+                None => tty.saved().await?,
+                Some(text) => {
+                    let answer = tty
+                        .ask(&text)
+                        .await
+                        .map_err(|_| io::ErrorKind::Interrupted)?;
+                    super::prompt::yes(&answer)
+                }
+            };
+            reply
+                .send(approved)
+                .map_err(|_| io::ErrorKind::ConnectionAborted)?;
+        }
+        let result = worker.await.map_err(|_| io::ErrorKind::Other)?;
+        let _ = guard.disarm();
+        Ok(result)
+    }
+
+    pub(crate) async fn shutdown(&self) {
         // A dropped exchange cancels its token and closes the vault answer
         // channel. Its blocking task still holds the gate until it drains.
         self.slot.lock().await.take();
@@ -193,7 +243,7 @@ fn access(
     backend: &dyn AccountStoreBackend,
     job: Job,
     work: &Work,
-) -> Result<Option<Active>, Failure> {
+) -> Result<Option<(Active, Report)>, Failure> {
     work.check()?;
     let active = match current {
         Some(active) => active,
@@ -209,7 +259,7 @@ fn access(
         }
     };
     work.check()?;
-    active.handle.verify(&active.target)?;
+    let report = active.handle.verify(&active.target)?;
     work.check()?;
-    Ok(Some(active))
+    Ok(Some((active, report)))
 }

@@ -48,7 +48,14 @@ async fn local_listings_and_status_use_active_aliases_in_byte_order_without_read
         assert!(!dir.0.join("a").exists());
         let host = dir.spawn("host");
         dir.wait_status("Foreground host");
-        let share = dir.start_listener();
+        let (client, link) = dir.share();
+        client.after_link(0);
+        let share = link.peer();
+        for operation in ["storage backup archive --key-fd 3", "storage reconcile"] {
+            let (out, err) = dir.spawn(operation).finish(1);
+            assert!(out.is_empty() && err.contains("Stop the foreground host"), "{err}");
+        }
+        assert!(!dir.0.join("archive").exists());
         empty();
         dir.spawn(&join(&a, "alpha", peer)).finish(0);
         assert_eq!(dir.ok("ls"), "alpha\n");
@@ -66,7 +73,7 @@ async fn local_listings_and_status_use_active_aliases_in_byte_order_without_read
                  DRAFT PUBLIC | Network: Direct (loopback only; not anonymous) | Donated: 0 B\n\
                  Evictable RAM cache, never served | Offline copies: none | Announcing: no\n\
                  Close one reader: collective leave <alias> | End all: collective stop\n",
-                Cid::from_draft_sha256(PRIVATE)
+                link.root()
             )
         );
         assert_eq!(
@@ -153,7 +160,7 @@ async fn external_leave_wakes_only_the_current_directory_and_discards_partial_in
     let expected = vec![root.clone(), archive.clone()];
     let (_, requests) = publish(objects, move |peer| {
         let dir = PrivateDir::new();
-        let share = dir.spawn("fixture-share");
+        let (share, _) = dir.share();
         dir.wait_status("Serving: 1 snapshot");
         let mut owner = dir.spawn(&join(&root, "town", peer));
         owner.prompt();
@@ -182,7 +189,7 @@ async fn external_leave_wakes_only_the_current_directory_and_discards_partial_in
         assert_eq!(owner.finish(0).0, format!("{ARCHIVE_NAMES}books\n"));
         assert!(dir.ok("status").contains("Serving: 1 snapshot"));
         dir.ok("unshare");
-        share.finish(0);
+        share.after_link(0);
     })
     .await;
     assert_eq!(requests, expected);

@@ -221,6 +221,16 @@ Other platforms have no control channel or network fallback.
   disk tests in [parity](../../../collective-parity/docs/external/storage-parity.md).
   Signed and enrolled fresh-process checks remain a
   [separate gate](../../../../docs/adrs/0041-protected-storage-setup.md#verification-and-handoff).
+- [Offline recovery](../../src/session/storage/offline.rs) never attaches.
+  Capture the inherited pipe before `getconf` or runtime startup. Use the
+  standalone slot, blocking owner and caller's terminal. Neither the pipe
+  nor a recovery operation belongs in the serializable `Job`.
+- [Reconciliation](../../src/session/storage/offline/audit.rs) reports
+  individual bindings even when the full catalog refuses to open. Recheck
+  the catalog and frozen public proofs before and after consent. Unknown
+  tips, independent history pins without catalog proof, conflicts or
+  gaps keep the authenticated write block. Never let an archive path
+  select the original account or trigger a rebind.
 
 ## Session lifetime
 

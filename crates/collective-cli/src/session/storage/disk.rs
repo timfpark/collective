@@ -5,17 +5,17 @@ use std::io;
 use std::path::Path;
 
 use collective_storage::{LocalStore, StoreKeyProvider};
-use collective_storage_fs::{FsLocalStore, Limits, PrivateLocation};
+use collective_storage_fs::{FsLocalStore, Limits, PrivateLocation, VerifiedBackup};
 
 #[cfg(target_os = "linux")]
 use super::enrollment::{Saved, Settings};
 use super::owner::{AccountStoreBackend, Handle, Work};
-use super::{Action, Approval, Failure, Job, Target};
+use super::{Action, Approval, Failure, Job, Report, Target};
 
 pub(super) struct Disk;
 
-struct Open {
-    store: FsLocalStore,
+pub(super) struct Open {
+    pub store: FsLocalStore,
     #[cfg(target_os = "linux")]
     settings: Saved,
 }
@@ -36,14 +36,14 @@ fn provider() -> Result<collective_storage_fs::MacKeychain, Failure> {
 #[cfg(target_os = "linux")]
 fn provider(
     enrollment: &super::enrollment::Enrollment,
-    action: &Action,
+    interactive: bool,
+    setup: bool,
     work: &Work,
 ) -> Result<collective_storage_fs::LinuxSecretService, Failure> {
     use collective_storage::ProtectionError;
     use collective_storage_fs::{LinuxSecretService, VaultChange};
 
-    let setup = matches!(action, Action::Prepare(_));
-    let service = if action.interactive(super::terminal()) {
+    let service = if interactive {
         let confirm = work.confirmation();
         LinuxSecretService::interactive(enrollment.provider(), move |change| {
             if setup && change == VaultChange::Created && confirm() {
@@ -68,7 +68,9 @@ impl AccountStoreBackend for Disk {
             .inspect(&job.target.account)
             .map_err(|_| Failure::Location)?;
         let opened = match &job.action {
-            Action::Prepare(approval) => Some(Open::create(location, job, approval, work)?),
+            Action::Prepare(approval) => {
+                Some(Open::create(location, &job.target, approval, work, None)?)
+            }
             Action::Verify { .. } => Open::verify_existing(location, job, work)?,
         };
         Ok(opened.map(|handle| Box::new(handle) as Box<dyn Handle>))
@@ -76,17 +78,50 @@ impl AccountStoreBackend for Disk {
 }
 
 impl Open {
+    pub fn required(target: &Target, non_interactive: bool, work: &Work) -> Result<Self, Failure> {
+        let location = Disk
+            .inspect(&target.account)
+            .map_err(|_| Failure::Location)?;
+        if location
+            .existing()
+            .map_err(|_| Failure::Location)?
+            .is_none()
+        {
+            return Err(Failure::Missing);
+        }
+        let job = Job {
+            target: target.clone(),
+            action: Action::Verify { non_interactive },
+        };
+        let open = Self::verify_existing(location, &job, work)?.ok_or(Failure::Missing)?;
+        open.verify(target)?;
+        Ok(open)
+    }
+
+    pub fn restore(
+        target: &Target,
+        location: PrivateLocation,
+        approval: Approval,
+        backup: VerifiedBackup,
+        work: &Work,
+    ) -> Result<Self, Failure> {
+        let open = Self::create(location, target, &approval, work, Some(backup))?;
+        open.verify(target)?;
+        Ok(open)
+    }
+
     fn create(
         location: PrivateLocation,
-        _job: &Job,
+        _target: &Target,
         approval: &Approval,
         work: &Work,
+        backup: Option<VerifiedBackup>,
     ) -> Result<Self, Failure> {
         if location.identity().map_err(|_| Failure::Location)? != approval.location {
             return Err(Failure::Changed);
         }
         #[cfg(target_os = "linux")]
-        let file = Settings::inspect(&Disk, &_job.target.enrollment)?;
+        let file = Settings::inspect(&Disk, &_target.enrollment)?;
         #[cfg(target_os = "linux")]
         file.check(&approval.settings)?;
         work.check()?;
@@ -99,14 +134,19 @@ impl Open {
         let provider = provider()?;
         #[cfg(target_os = "linux")]
         let (provider, settings) = {
-            let provider = provider(&approval.settings.values, &_job.action, work)?;
-            provider.verify_uninitialized()?;
+            let provider = provider(&approval.settings.values, true, true, work)?;
+            if backup.is_none() {
+                provider.verify_uninitialized()?;
+            }
             work.check()?;
             (provider, file.install(&approval.settings)?)
         };
         work.check()?;
-        let limits = approval.limits;
-        let store = owner.create_confirmed(&provider, Limits::new(limits.logical, limits.disk))?;
+        let limits = Limits::new(approval.limits.logical, approval.limits.disk);
+        let store = match backup {
+            Some(backup) => owner.restore_confirmed(&provider, backup, limits)?,
+            None => owner.create_confirmed(&provider, limits)?,
+        };
         Ok(Self {
             store,
             #[cfg(target_os = "linux")]
@@ -130,7 +170,15 @@ impl Open {
         let provider = provider()?;
         #[cfg(target_os = "linux")]
         let (provider, settings) = match Settings::inspect(&Disk, &_job.target.enrollment)?.saved {
-            Some(saved) => (provider(&saved.values, &_job.action, work)?, saved),
+            Some(saved) => (
+                provider(
+                    &saved.values,
+                    _job.action.interactive(super::terminal()),
+                    false,
+                    work,
+                )?,
+                saved,
+            ),
             None if !present => return Ok(None),
             None => return Err(Failure::Enrollment),
         };
@@ -159,7 +207,7 @@ impl Open {
 }
 
 impl Handle for Open {
-    fn verify(&self, _target: &Target) -> Result<(), Failure> {
+    fn verify(&self, _target: &Target) -> Result<Report, Failure> {
         #[cfg(target_os = "linux")]
         if Settings::inspect(&Disk, &_target.enrollment)?
             .saved
@@ -173,6 +221,13 @@ impl Handle for Open {
         tokio::runtime::Handle::current()
             .block_on(self.store.verified_generation())?
             .ok_or(Failure::Corrupt)?;
-        Ok(())
+        Ok(match self.store.pending_restore()? {
+            Some(snapshot) => Report::ReadOnly {
+                source: snapshot.checkpoint.identity.store,
+                generation: snapshot.checkpoint.identity.generation,
+                revision: snapshot.checkpoint.revision,
+            },
+            None => Report::Verified,
+        })
     }
 }

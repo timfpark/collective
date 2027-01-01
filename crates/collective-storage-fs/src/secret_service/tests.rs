@@ -628,6 +628,27 @@ fn confirms_new_keys_reopens_offline_and_retires_only_the_obsolete_item() {
 }
 
 #[test]
+fn restore_provisions_an_independent_persisted_item_without_allowing_second_setup() {
+    let bus = Double::default();
+    let provider = bus.provider(true).unwrap();
+    let old = provider.provision(None).unwrap().identity();
+    assert_eq!(
+        bus.provider(false).unwrap().provision_restore().err(),
+        Some(Denied.into())
+    );
+    let new = provider.provision_restore().unwrap().identity();
+    assert_ne!(new.store, old.store);
+    assert_ne!(new.generation, old.generation);
+    provider.unlock(old).unwrap().recheck().unwrap();
+    provider.unlock(new).unwrap().recheck().unwrap();
+    assert_eq!(
+        provider.provision(None).err(),
+        Some(IncompleteCreation.into())
+    );
+    assert_eq!(bus.0.lock().unwrap().changes, [VaultChange::Created; 2]);
+}
+
+#[test]
 fn cancellation_or_failed_readback_preserves_one_sided_state() {
     for (fault, expected) in [
         (Fault::CancelSave, Cancelled),

@@ -133,6 +133,16 @@ impl MacKeychain {
             protection.require_reopen(move |id, key| access(items.read(&account(id), key)))?;
         Ok(Box::new(checked))
     }
+
+    fn add(&self, previous: Option<StoreIdentity>) -> Result<Box<dyn StoreProtection>> {
+        // SecItemAdd rejects duplicate selectors. Never undo a successful
+        // add on a subsequent failure: preserve the one-sided state.
+        self.bind(SodiumProtection::provision(
+            previous,
+            |id, key| access(self.0.add(&account(id), key)),
+            self.session(),
+        )?)
+    }
 }
 
 impl StoreKeyProvider for MacKeychain {
@@ -150,13 +160,11 @@ impl StoreKeyProvider for MacKeychain {
         } else {
             self.verify_uninitialized()?;
         }
-        // Never undo a successful add on a subsequent failure. The owner
-        // must recover the one-sided state, not silently replace the key.
-        self.bind(SodiumProtection::provision(
-            previous,
-            |id, key| access(self.0.add(&account(id), key)),
-            self.session(),
-        )?)
+        self.add(previous)
+    }
+
+    fn provision_restore(&self) -> Result<Box<dyn StoreProtection>> {
+        self.add(None)
     }
 
     fn unlock(&self, identity: StoreIdentity) -> Result<Box<dyn StoreProtection>> {

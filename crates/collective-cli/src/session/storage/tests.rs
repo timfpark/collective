@@ -28,6 +28,63 @@ const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
 
 #[test]
+fn restore_inherits_each_unspecified_limit_and_validates_the_result() {
+    use collective_storage_fs::Limits;
+    let limits = |args: &[&str]| {
+        let parsed = Command::parse(
+            ["restore", "archive", "--key-fd", "4", "--store-dir", "/new"]
+                .into_iter()
+                .chain(args.iter().copied())
+                .map(Into::into),
+        )
+        .unwrap();
+        let Some(args::Offline::Restore(_, options)) = parsed.offline else {
+            panic!("not a restore")
+        };
+        options
+            .limits(Limits::new(20 * MIB, 40 * MIB))
+            .map(|v| (v.logical, v.disk))
+    };
+    assert_eq!(limits(&[]), Ok((20 * MIB, 40 * MIB)));
+    assert_eq!(
+        limits(&["--logical-limit", "16MiB"]),
+        Ok((16 * MIB, 40 * MIB))
+    );
+    assert_eq!(limits(&["--disk-limit", "32MiB"]), Ok((20 * MIB, 32 * MIB)));
+    assert_eq!(limits(&["--disk-limit", "8MiB"]), Err(Failure::Limits));
+}
+
+#[tokio::test]
+async fn local_confirmation_defaults_to_no_and_cannot_stand_in_for_vault_persistence() {
+    for (answer, vault, expected) in [
+        ("", "", Err(Failure::RecoveryDeclined)),
+        ("yes", "no", Err(Failure::Cancelled)),
+        ("y", "y", Ok("approved".to_owned())),
+    ] {
+        let mut tty = Screen {
+            input: [answer.to_owned(), vault.to_owned()].into(),
+            ..Screen::default()
+        };
+        let account = Account::default();
+        let result = account
+            .offline(&mut tty, |work| {
+                work.review("Restore? [y/N] ".into())?;
+                if !work.confirmation()() {
+                    return Err(Failure::Cancelled);
+                }
+                Ok("approved".into())
+            })
+            .await
+            .unwrap();
+        assert_eq!(result, expected);
+        assert_eq!(
+            tty.text.contains("reopen the saved vault"),
+            !answer.is_empty()
+        );
+    }
+}
+
+#[test]
 fn limits_are_checked_before_review_including_the_derived_disk_budget() {
     let limits = |args: &[&str]| {
         let setup = Command::parse(
@@ -194,9 +251,9 @@ impl Drop for MemoryHandle {
 }
 
 impl Handle for MemoryHandle {
-    fn verify(&self, _: &Target) -> Result<(), Failure> {
+    fn verify(&self, _: &Target) -> Result<Report, Failure> {
         tokio::runtime::Handle::current().block_on(self.memory.store().storage_usage())?;
-        Ok(())
+        Ok(Report::Verified)
     }
 }
 
@@ -545,7 +602,8 @@ async fn standalone_slot_is_visible_and_excludes_host_startup_until_work_drains(
         .unwrap();
         let server = registry::reserve_storage(&root).await.unwrap();
         let (signal, incoming) = oneshot::channel();
-        let task = standalone(server, fixture.account(), job, &mut screen, async {
+        let account = fixture.account();
+        let task = standalone(server, &account, account.execute(job, &mut screen), async {
             incoming.await.unwrap()
         });
         let contender = async {

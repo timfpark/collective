@@ -119,6 +119,24 @@ pub(crate) async fn account_lock(root: &Path, create: bool) -> Result<Option<Lea
 /// Discovery must not create so much as a runtime directory before review.
 /// Keep a selected host connection, never its name for a later lookup.
 pub(super) async fn storage_host(root: &Path) -> Result<Option<Attachment>, Error> {
+    let Some(gate) = storage_selection(root).await? else {
+        return Ok(None);
+    };
+    let client = Attachment::connect(&root.join(Owner::Host.directory())).await?;
+    gate.verify(root)?;
+    Ok(Some(client))
+}
+
+/// Recovery may probe for a running owner, but never connects or forwards
+/// a request. Standalone reservation checks the selection again.
+pub(super) async fn require_stopped_host(root: &Path) -> Result<(), Error> {
+    if storage_selection(root).await?.is_some() {
+        return Err(Failure::HostRunning.into());
+    }
+    Ok(())
+}
+
+async fn storage_selection(root: &Path) -> Result<Option<Lease>, Error> {
     let Some(gate) = account_lock(root, false).await? else {
         return Ok(None);
     };
@@ -132,12 +150,8 @@ pub(super) async fn storage_host(root: &Path) -> Result<Option<Attachment>, Erro
             Failure::Busy.into()
         });
     }
-    if running {
-        let client = Attachment::connect(&host).await?;
-        gate.verify(root)?;
-        return Ok(Some(client));
-    }
-    Ok(None)
+    gate.verify(root)?;
+    Ok(running.then_some(gate))
 }
 
 /// Recheck a standalone selection after consent. A new host cannot inherit

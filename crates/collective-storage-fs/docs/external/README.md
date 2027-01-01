@@ -38,6 +38,23 @@ enable it in an application or use it on an account store.
   `collect_garbage`. The latter requires a clean batch and flushes its
   removals before reporting usage. Missing children block collection.
 
+## Back up or restore
+
+Use the [standalone storage commands](../../../collective-cli/docs/external/storage.md#back-up-and-restore-offline).
+With the host stopped, bind an `ArchiveLocation` to an existing private
+directory. A `BackupPipe` accepts only a private inherited read pipe.
+Supply a fresh independent key per export. `FsLocalStore::backup` needs
+a clean store and never overwrites a file. Test a restore separately.
+
+`VerifiedBackup::open` authenticates the whole stream before provisioning.
+Check the destination against application bindings without acting on
+individual records. On confirmation, give `LockedAccount::restore_confirmed`
+the reviewed limits and archive. A fresh key and generation can coexist
+with the original. Missing folders do not prevent verified reads.
+`pending_restore` survives restart. `reconcile` needs both exclusive
+owners, matching independent evidence and the caller's fresh application
+checks. Ordinary metadata, flush and garbage collection cannot clear it.
+
 ## Open one generation
 
 - On Linux, [LinuxSecretService](../../src/secret_service/mod.rs) requires
@@ -49,7 +66,8 @@ enable it in an application or use it on an account store.
   publishing a new header. Never infer absence from an unlock failure.
 - Under exclusive ownership, supply [SodiumProtection](../../src/keys.rs)
   with callbacks for the provider item and the original access lease.
-  `provision` is for confirmed creation or rotation only. `unlock` reads
+  `provision` is for confirmed creation or rotation only. Only explicit
+  restore uses `provision_restore` alongside unrelated items. `unlock` reads
   exactly one existing item. Neither authenticates the store by itself.
 - Opening disables process core dumps. Finish credential changes first.
   No fork-only workers or child callbacks before exec. Require disabled

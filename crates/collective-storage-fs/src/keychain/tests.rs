@@ -22,6 +22,19 @@ pub(crate) fn provider() -> MacKeychain {
     MacKeychain::connect(Arc::new(Mutex::new(Items::default()))).unwrap()
 }
 
+pub(crate) fn observed_provider() -> (MacKeychain, impl Fn(&[u8]) -> bool) {
+    let items = Arc::new(Mutex::new(Items::default()));
+    let provider = MacKeychain::connect(items.clone()).unwrap();
+    (provider, move |bytes| {
+        items
+            .lock()
+            .unwrap()
+            .entries
+            .values()
+            .any(|key| bytes.windows(key.len()).any(|part| part == key.as_slice()))
+    })
+}
+
 #[test]
 fn a_wrong_or_missing_item_never_reinitializes_the_database() {
     use crate::objects::{
@@ -191,6 +204,11 @@ fn creation_requires_absence_and_a_matching_persisted_readback() {
     let orphan = LocalStoreError::Protection(ProtectionError::IncompleteCreation);
     assert_eq!(provider.verify_uninitialized(), Err(orphan.clone()));
     assert_eq!(provider.provision(None).err(), Some(orphan));
+    items.lock().unwrap().add = -25299;
+    assert_eq!(
+        provider.provision_restore().err(),
+        Some(ProtectionError::IncompleteCreation.into())
+    );
     assert_eq!(items.lock().unwrap().entries.len(), 1);
 }
 

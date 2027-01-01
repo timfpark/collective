@@ -54,7 +54,12 @@ impl fmt::Display for LinuxCustodyError {
                     or restore a verified backup",
                 self.0
             ),
-            CannotVerifyStore | EntropyUnavailable | LookupCollision => self.0.fmt(f),
+            CannotVerifyStore
+            | EntropyUnavailable
+            | LookupCollision
+            | InvalidBackupKey
+            | CannotVerifyBackup
+            | ReconciliationRequired => self.0.fmt(f),
         }
     }
 }
@@ -136,20 +141,9 @@ impl LinuxSecretService {
         }
         Lease::open(self.client.fresh()?, id, self.confirm.is_some())
     }
-}
 
-impl StoreKeyProvider for LinuxSecretService {
-    fn verify_uninitialized(&self) -> Result<()> {
-        Ok(self.client.verify_absent(None)?)
-    }
-
-    fn provision(&self, previous: Option<StoreIdentity>) -> Result<Box<dyn StoreProtection>> {
+    fn add(&self, previous: Option<StoreIdentity>) -> Result<Box<dyn StoreProtection>> {
         let confirm = self.confirm.as_ref().ok_or(ProtectionError::Denied)?;
-        if let Some(old) = previous {
-            drop(self.unlock(old)?);
-        } else {
-            self.verify_uninitialized()?;
-        }
         let protection = SodiumProtection::provision(
             previous,
             |id, key| self.client.create(id, key),
@@ -160,6 +154,28 @@ impl StoreKeyProvider for LinuxSecretService {
         confirm(VaultChange::Created)?;
         self.lease(protection.identity())?
             .verify_and_bind(protection)
+    }
+}
+
+impl StoreKeyProvider for LinuxSecretService {
+    fn verify_uninitialized(&self) -> Result<()> {
+        Ok(self.client.verify_absent(None)?)
+    }
+
+    fn provision(&self, previous: Option<StoreIdentity>) -> Result<Box<dyn StoreProtection>> {
+        if self.confirm.is_none() {
+            return Err(ProtectionError::Denied.into());
+        }
+        if let Some(old) = previous {
+            drop(self.unlock(old)?);
+        } else {
+            self.verify_uninitialized()?;
+        }
+        self.add(previous)
+    }
+
+    fn provision_restore(&self) -> Result<Box<dyn StoreProtection>> {
+        self.add(None)
     }
 
     fn unlock(&self, identity: StoreIdentity) -> Result<Box<dyn StoreProtection>> {

@@ -10,12 +10,12 @@ use collective_storage::{
     CapacityBudget, CheckpointId, LocalStoreError, ProtectionError, RecordContext, RecordKey,
     RecordPurpose, StoreIdentity, StoreProtection, StoreRecord,
 };
-use rustix::fs::renameat;
+use rustix::fs::{RenameFlags, renameat, renameat_with};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::index::Value;
-use super::{Custody, HEAD, SELECTORS, io_error, optional, sync, sync_dir, take};
+use super::{AccountLock, Custody, HEAD, SELECTORS, io_error, optional, sync, sync_dir, take};
 use crate::keys::VERSION;
 use crate::record::FRAME_OVERHEAD;
 use crate::{PrivateDirectory, Result};
@@ -68,10 +68,10 @@ pub(super) struct Decision {
 }
 
 impl Decision {
-    pub(super) fn initial(disk: CapacityBudget, root: &[u8], pages: u64) -> Self {
+    pub(super) fn initial(disk: CapacityBudget, revision: u64, root: &[u8], pages: u64) -> Self {
         Self {
             disk,
-            base: State::new(0, root, pages),
+            base: State::new(revision, root, pages),
             next: None,
         }
     }
@@ -213,6 +213,7 @@ impl Head {
     pub(super) fn install(
         dir: &PrivateDirectory,
         lease: &dyn StoreProtection,
+        owner: &AccountLock,
         previous: Option<&Self>,
         decision: Decision,
     ) -> Result<Self> {
@@ -258,10 +259,15 @@ impl Head {
             return Err(LocalStoreError::OutcomeUnknown);
         }
         cut!(BeforeRename);
+        owner.check()?;
         // Always within the same directory: one barrier covers both names.
-        renameat(&parent, SWITCH, &parent, HEAD)
-            .map_err(io::Error::from)
-            .map_err(io_error)?;
+        if previous.is_some() {
+            renameat(&parent, SWITCH, &parent, HEAD)
+        } else {
+            renameat_with(&parent, SWITCH, &parent, HEAD, RenameFlags::NOREPLACE)
+        }
+        .map_err(io::Error::from)
+        .map_err(io_error)?;
         cut!(AfterRename);
         sync(&parent)?;
         cut!(AfterRenameSync);

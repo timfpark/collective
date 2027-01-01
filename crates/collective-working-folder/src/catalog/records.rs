@@ -4,12 +4,13 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use collective_runtime::CryptoRng;
 use collective_storage::{PendingLocalCommitTip, decode_pending_local_commit_tip};
+use zeroize::Zeroize;
 
 use super::{
     Cid, Directory, EDITIONS, Edition, Error, FOLDERS, FormatPolicy, GcRetention,
@@ -69,6 +70,16 @@ pub(super) struct Scope {
     pub exclusions: Vec<String>,
 }
 
+impl Drop for Scope {
+    fn drop(&mut self) {
+        std::mem::take(&mut self.path)
+            .into_os_string()
+            .into_vec()
+            .zeroize();
+        self.exclusions.zeroize();
+    }
+}
+
 impl Scope {
     // Unlike a live descriptor, device and inode alone cannot rule out
     // reuse after exit. Don't substitute a mutable directory mtime.
@@ -95,16 +106,35 @@ impl Scope {
     }
 }
 
+/// One authenticated `working.folders` row for recovery diagnostics.
+/// Decoding never opens the saved path. Even a matching location does
+/// not replace the full catalog, overlap and history checks.
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct BindingRecord {
-    pub key: FolderKey,
-    pub scope: Scope,
-    pub revision: u64,
-    pub base: Option<Edition>,
+pub struct BindingRecord {
+    pub(super) key: FolderKey,
+    pub(super) scope: Scope,
+    pub(super) revision: u64,
+    pub(super) base: Option<Edition>,
 }
 
 impl BindingRecord {
-    pub fn new(key: FolderKey, root: &Directory, exclusions: &[&str]) -> Result<Self, Error> {
+    pub fn path(&self) -> &Path {
+        &self.scope.path
+    }
+
+    pub fn saved_base(&self) -> Option<&Edition> {
+        self.base.as_ref()
+    }
+
+    pub fn check_location(&self) -> Result<(), Error> {
+        self.scope.reopen().map(drop)
+    }
+
+    pub(super) fn new(
+        key: FolderKey,
+        root: &Directory,
+        exclusions: &[&str],
+    ) -> Result<Self, Error> {
         Ok(Self {
             key,
             scope: Scope {
@@ -118,7 +148,7 @@ impl BindingRecord {
         })
     }
 
-    pub fn put(&self) -> MetadataPut {
+    pub(super) fn put(&self) -> MetadataPut {
         let mut value = vec![VERSION];
         value.extend(self.revision.to_be_bytes());
         put_field(&mut value, self.scope.path.as_os_str().as_bytes());
@@ -141,11 +171,11 @@ impl BindingRecord {
         let key = FolderKey::decode(key)?;
         let mut input = Input::new(value)?;
         let revision = input.number()?;
-        let path = PathBuf::from(OsStr::from_bytes(input.field()?));
+        let path = Path::new(OsStr::from_bytes(input.field()?));
         let id = (input.number()?, input.number()?);
         let created = u128::from_be_bytes(input.take()?);
         let count = input.number()?;
-        if !Directory::valid_location(&path) || count > MAX_EXCLUSIONS as u64 {
+        if !Directory::valid_location(path) || count > MAX_EXCLUSIONS as u64 {
             return Err(corrupt());
         }
         let mut exclusions = Vec::new();
@@ -158,7 +188,7 @@ impl BindingRecord {
         Ok(Self {
             key,
             scope: Scope {
-                path,
+                path: path.to_owned(),
                 id,
                 created,
                 exclusions: exclusions.into_iter().map(str::to_owned).collect(),

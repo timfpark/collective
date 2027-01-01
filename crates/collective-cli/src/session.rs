@@ -219,9 +219,10 @@ pub(super) fn tor_only() -> bool {
     std::env::var_os("COLLECTIVE_TOR_ONLY").is_some()
 }
 
-pub(super) fn run(operation: Operation<'_>, verbose: bool) -> Result<(), Error> {
-    if let Operation::Storage(command) = &operation {
+pub(super) fn run(mut operation: Operation<'_>, verbose: bool) -> Result<(), Error> {
+    if let Operation::Storage(command) = &mut operation {
         command.require_terminal()?;
+        command.capture_pipe()?;
     }
     // Cargo builds the walkthrough's real binary without cfg(test). Pass the
     // override unchanged through the registry checks; never retry the default.

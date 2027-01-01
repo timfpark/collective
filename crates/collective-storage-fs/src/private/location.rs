@@ -6,7 +6,9 @@ use std::os::unix::fs::MetadataExt;
 use nix::unistd::{Uid, User};
 
 use super::*;
-use crate::objects::{io_error, sync};
+use crate::objects::{check_outside_engine, io_error, sync};
+
+const REMOVABLE: [&str; 4] = ["/Volumes", "/mnt", "/media", "/run/media"];
 
 /// The effective user's system account record, never a shell override.
 pub fn account_home() -> io::Result<PathBuf> {
@@ -35,6 +37,19 @@ fn check_parent(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+fn archive_crossing(dir: &File, _mount: &Path, _destination: &Path) -> io::Result<()> {
+    // Linux desktop mounts can be below /run's volatile filesystem.
+    // Only traverse it: the archive itself still needs a real local mount.
+    #[cfg(target_os = "linux")]
+    if _mount == Path::new("/run")
+        && _destination.starts_with("/run/media")
+        && statfs::fstatfs(dir)?.filesystem_type() == statfs::TMPFS_MAGIC
+    {
+        return Ok(());
+    }
+    check_mount(dir)
+}
+
 /// A checked, possibly absent account or settings directory. Allow a
 /// separate home volume, but never follow a further mount (including a
 /// same-device Linux bind mount). Overrides must use the account volume.
@@ -57,18 +72,19 @@ impl PrivateLocation {
         }
         // Never prepare a shadow directory where a removable volume
         // should have been. Removable stores are not supported.
-        if !path.starts_with(&home_path)
-            && ["/Volumes", "/mnt", "/media", "/run/media"]
-                .iter()
-                .any(|root| path.starts_with(root))
-        {
+        if !path.starts_with(&home_path) && REMOVABLE.iter().any(|root| path.starts_with(root)) {
             return Err(ErrorKind::CrossesDevices.into());
         }
         let root = PathBuf::from("/");
-        Self::walk(path, open_anchor(&root)?, root, &home)
+        Self::walk(path, open_anchor(&root)?, root, Some(&home))
     }
 
-    fn walk(path: &Path, mut parent: File, mut prefix: PathBuf, volume: &File) -> io::Result<Self> {
+    fn walk(
+        path: &Path,
+        mut parent: File,
+        mut prefix: PathBuf,
+        volume: Option<&File>,
+    ) -> io::Result<Self> {
         let relative = path
             .strip_prefix(&prefix)
             .map_err(|_| ErrorKind::InvalidInput)?;
@@ -77,6 +93,7 @@ impl PrivateLocation {
         }
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let mut missing = false;
+        let mut archive_mount = None;
         for component in relative.components() {
             let Component::Normal(name) = component else {
                 return Err(ErrorKind::InvalidInput.into());
@@ -99,20 +116,48 @@ impl PrivateLocation {
             if before.st_dev != after.st_dev || before.st_ino != after.st_ino {
                 return Err(ErrorKind::PermissionDenied.into());
             }
-            if !same_volume(&parent, &child)? && !same_volume(&child, volume)? {
-                return Err(ErrorKind::CrossesDevices.into());
-            }
             prefix.push(name);
+            if !same_volume(&parent, &child)? {
+                if let Some(volume) = volume {
+                    if !same_volume(&child, volume)? {
+                        return Err(ErrorKind::CrossesDevices.into());
+                    }
+                } else {
+                    // A bind of another directory on the same device is
+                    // not evidence of a separately mounted archive volume.
+                    if fstat(&parent)?.st_dev == after.st_dev {
+                        return Err(ErrorKind::CrossesDevices.into());
+                    }
+                    archive_crossing(&child, &prefix, path)?;
+                    archive_mount = Some(prefix.clone());
+                }
+            }
+            check_outside_engine(name, &child)?;
             parent = child;
         }
-        if !same_volume(&parent, volume)? {
+        if let Some(volume) = volume {
+            if !same_volume(&parent, volume)? {
+                return Err(ErrorKind::CrossesDevices.into());
+            }
+        } else if missing
+            || REMOVABLE.iter().any(|base| {
+                path.starts_with(base)
+                    && archive_mount
+                        .as_ref()
+                        .is_none_or(|mount| !mount.starts_with(base) || mount == Path::new(base))
+            })
+        {
             return Err(ErrorKind::CrossesDevices.into());
         }
         check_mount(&parent)?;
         same_directory(&parent, &open_anchor(&prefix)?)?;
+        if prefix.canonicalize()? != prefix {
+            return Err(ErrorKind::InvalidInput.into());
+        }
         if !missing {
             validate(&parent, FileType::Directory)?;
         }
+
         Ok(Self {
             path: path.into(),
             prefix,
@@ -178,9 +223,40 @@ impl PrivateLocation {
 }
 
 impl PrivateDirectory {
+    /// Unlike the account, an archive may live on a different checked
+    /// local volume. Never create its parent or use a bare mount stub.
+    pub(crate) fn archive_parent(path: &Path) -> io::Result<Self> {
+        let root = PathBuf::from("/");
+        PrivateLocation::walk(path, open_anchor(&root)?, root, None)?
+            .existing()?
+            .ok_or_else(|| ErrorKind::NotFound.into())
+    }
+
     /// For an independently anchored private tree, confine the entire walk
     /// (including missing components) to this directory and its volume.
     pub fn inspect_descendant(&self, path: &Path) -> io::Result<PrivateLocation> {
-        PrivateLocation::walk(path, self.reopen()?, self.original(), &self.0.file)
+        PrivateLocation::walk(path, self.reopen()?, self.original(), Some(&self.0.file))
     }
+}
+
+#[test]
+fn neither_archive_nor_account_walk_can_stage_inside_another_store() {
+    crate::objects::tests::with_account(|root, store| {
+        let engine = root.create_dir("store").unwrap();
+        engine.create_file("head").unwrap();
+        engine.create_file("data").unwrap();
+        assert!(root.inspect_descendant(&store.join("new")).is_err());
+        assert!(!store.join("new").exists());
+        let inspect = |path: &Path| {
+            PrivateLocation::walk(path, root.reopen().unwrap(), root.original(), None)
+        };
+        assert!(inspect(store).is_err());
+        let private = store.with_file_name("private");
+        assert!(inspect(&private).is_err());
+        root.create_dir("private").unwrap();
+        let held = inspect(&private).unwrap();
+        std::fs::rename(&private, store.with_file_name("moved")).unwrap();
+        root.create_dir("private").unwrap();
+        assert!(held.existing().is_err());
+    });
 }

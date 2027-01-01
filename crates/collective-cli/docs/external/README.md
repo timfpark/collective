@@ -10,8 +10,8 @@ You can't create a living collection or edit one in place. This preview
 has no versioned commits, revision history, publishing or durable backup.
 The [working-folder commands](../../../../docs/adrs/0023-working-folders-and-local-editions.md)
 are a design, not part of the preview. `status` reports sessions only.
-The separate [storage commands](./storage.md) can prepare and check an
-empty protected account store. They never save a preview snapshot.
+The separate [storage commands](./storage.md) can prepare, check, back
+up and restore a protected account store. They never save a preview snapshot.
 `share` doesn't apply working-folder exclusions or Git ignore rules.
 
 **DRAFT PUBLIC** means the [preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
@@ -146,6 +146,9 @@ mkdir "$HOME/collective-preview" &&
   in a terminal. No folder registration or file import.
 - `storage status [--non-interactive]` (Linux and macOS): check access
   without initializing storage.
+- `storage backup`, `storage restore` and `storage reconcile` (Linux and
+  macOS): [back up or recover account storage](./storage.md#back-up-and-restore-offline)
+  with the foreground host stopped.
 - `join <public-link>` (Linux and macOS): verify the root directory and
   keep a temporary reader.
 - `ls` (Linux and macOS): list joined names without contacting peers.

@@ -39,6 +39,12 @@ module links to Rust `//!` and `///` comments for exact contracts and errors.
   bytes. Authenticate the selected checkpoint before trusting a record or
   a miss. Check the opened name, then verify object bytes against the CID.
   Neither a sealed record nor a blinded lookup token belongs in `LocalStore`.
+  Only `provision_restore` can create an independent generation alongside
+  unrelated stores. Unsupported providers refuse. A restored store can
+  return `ProtectionError::ReconciliationRequired` for writes while
+  continuing to serve local reads.
+  Wrap scratch record bytes in `TemporaryValue` to erase the last
+  owned copy after a verification pass.
 - The [I/O adapter](../../../collective-storage-fs/docs/external/README.md)
   implements `LocalStore` with SQLite WAL and `StoreProtection` with
   libsodium. Keep its key handling, recovery and filesystem access outside

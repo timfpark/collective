@@ -13,18 +13,20 @@ use std::path::Path;
 use std::sync::Arc;
 
 use collective_object::{
-    Cid, CommitBounds, EncodedObject, FormatPolicy, ObjectBounds, decode_commit_object,
-    verify_and_decode_envelope,
+    Cid, CommitAuthor, CommitBounds, EncodedObject, FormatPolicy, ObjectBounds,
+    decode_commit_object, verify_and_decode_envelope,
 };
 use collective_runtime::CryptoRng;
+use collective_storage::protection::TemporaryValue;
 use collective_storage::{
     GcRetention, GcSweepPlanner, LOCAL_COMMITS_NAMESPACE, LocalStore, LocalStoreError,
     MetadataNamespace, PendingLocalCommitTip, VerifiedGeneration, encode_pending_local_commit_tip,
 };
+use zeroize::Zeroize;
 
 use super::{Directory, Error, Registry};
-use records::{BindingRecord, corrupt, decode_tip};
-pub use records::{FolderKey, metadata_retention};
+pub use records::{BindingRecord, FolderKey, metadata_retention};
+use records::{corrupt, decode_tip};
 
 pub const FOLDERS: MetadataNamespace = MetadataNamespace::from_static("working.folders");
 pub const EDITIONS: MetadataNamespace = MetadataNamespace::from_static("working.editions");
@@ -193,8 +195,9 @@ impl Catalog {
         let mut registry = Registry::new(account)?;
         let mut histories = BTreeMap::new();
         for key in store.list_metadata_keys(&FOLDERS).await? {
-            let value = required(store, &FOLDERS, &key).await?;
-            let binding = BindingRecord::decode(&key, &value)?;
+            let value = TemporaryValue(required(store, &FOLDERS, &key).await?);
+            let binding = BindingRecord::decode(&key, &value.0)?;
+            drop(value);
             let root = binding.scope.reopen()?;
             let exclusions: Vec<_> = binding
                 .scope
@@ -213,8 +216,8 @@ impl Catalog {
             }
         }
         for key in store.list_metadata_keys(&EDITIONS).await? {
-            let value = required(store, &EDITIONS, &key).await?;
-            let (folder, receipt) = Receipt::decode(&key, &value)?;
+            let value = TemporaryValue(required(store, &EDITIONS, &key).await?);
+            let (folder, receipt) = Receipt::decode(&key, &value.0)?;
             let history = histories.get_mut(&folder).ok_or_else(corrupt)?;
             if history
                 .receipts
@@ -348,7 +351,7 @@ impl History {
             }
             if let Some(roots) = roots.as_deref_mut() {
                 let raw = retained(store, cid).await?;
-                roots.insert(verify_commit(cid, &raw, previous)?);
+                roots.insert(verify_commit(cid, &raw.0, previous)?);
             }
             previous = Some(&row.edition);
             revision = revision.checked_add(1).ok_or_else(corrupt)?;
@@ -357,7 +360,7 @@ impl History {
         let tip = store
             .get_metadata(&LOCAL_COMMITS_NAMESPACE, key.as_bytes())
             .await?
-            .map(|raw| decode_tip(key.as_bytes(), &raw))
+            .map(|raw| decode_tip(key.as_bytes(), &TemporaryValue(raw).0))
             .transpose()?;
         if revision != self.binding.revision
             || previous != self.saved_base()
@@ -369,10 +372,10 @@ impl History {
     }
 }
 
-async fn retained(store: &dyn LocalStore, cid: &Cid) -> Result<Arc<[u8]>, LocalStoreError> {
+async fn retained(store: &dyn LocalStore, cid: &Cid) -> Result<TemporaryValue, LocalStoreError> {
     match store.get_object(cid).await {
         Err(LocalStoreError::UnavailableLocally) => Err(corrupt()),
-        other => other,
+        other => other.map(TemporaryValue),
     }
 }
 
@@ -381,7 +384,7 @@ fn verify_commit(
     raw: &[u8],
     previous: Option<&Edition>,
 ) -> Result<Cid, LocalStoreError> {
-    let (_, commit) = decode_commit_object(
+    let (decoded, commit) = decode_commit_object(
         cid,
         raw,
         None,
@@ -390,15 +393,22 @@ fn verify_commit(
         FormatPolicy::DurableOnly,
     )
     .map_err(|_| corrupt())?;
-    if !commit
-        .parents()
+    let (envelope, _, mut entity) = decoded.into_parts();
+    envelope.into_parts().2.zeroize();
+    entity.zeroize();
+    let (data, parents, _, mut message, author) = commit.into_parts();
+    message.zeroize();
+    if let Some(CommitAuthor::AdvisoryLabel(mut label)) = author {
+        label.zeroize();
+    }
+    if !parents
         .iter()
         .map(|parent| parent.cid())
         .eq(previous.map(|e| &e.commit))
     {
         return Err(corrupt());
     }
-    let root = commit.data_root().cid();
+    let root = data.cid();
     root.check_verifiable(FormatPolicy::DurableOnly)
         .map_err(|_| corrupt())?;
     Ok(root.clone())
@@ -413,9 +423,11 @@ async fn verify_data(store: &dyn LocalStore, roots: &BTreeSet<Cid>) -> Result<()
     while let Some(cid) = walk.next_lookup() {
         let raw = retained(store, &cid).await?;
         let envelope =
-            verify_and_decode_envelope(&cid, &raw, &bounds, policy).map_err(|_| corrupt())?;
-        walk.record_envelope(&cid, Ok(Some(Cow::Borrowed(&envelope))))
-            .map_err(|_| corrupt())?;
+            verify_and_decode_envelope(&cid, &raw.0, &bounds, policy).map_err(|_| corrupt())?;
+        drop(raw);
+        let recorded = walk.record_envelope(&cid, Ok(Some(Cow::Borrowed(&envelope))));
+        envelope.into_parts().2.zeroize();
+        recorded.map_err(|_| corrupt())?;
     }
     if !walk.finish(&[]).is_reachability_complete() {
         return Err(corrupt());

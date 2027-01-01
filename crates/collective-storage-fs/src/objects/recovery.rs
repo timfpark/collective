@@ -164,7 +164,7 @@ pub(super) fn recover(
         .map_err(|_| LocalStoreError::OutcomeUnknown)?;
     if head.decision.pending() {
         cut!(BeforeRecoveryMarker);
-        head = Head::install(&dir, lease, Some(&head), decision)
+        head = Head::install(&dir, lease, owner, Some(&head), decision)
             .map_err(|_| LocalStoreError::OutcomeUnknown)?;
         cut!(AfterRecoveryMarker);
     }

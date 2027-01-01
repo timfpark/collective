@@ -26,6 +26,7 @@ region.workspace = true
 rusqlite = { workspace = true, features = ["limits"] }
 rustix = { workspace = true, features = ["fs", "std"] }
 sha2.workspace = true
+sha2-11.workspace = true
 subtle.workspace = true
 zeroize.workspace = true
 
@@ -39,7 +40,6 @@ hkdf.workspace = true
 hmac.workspace = true
 rustix = { workspace = true, features = ["net"] }
 serde.workspace = true
-sha2-11.workspace = true
 zbus.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -64,7 +64,6 @@ futures-lite.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
 serde.workspace = true
-sha2-11.workspace = true
 
 [lints]
 workspace = true

@@ -33,6 +33,9 @@ Read or share a frozen public snapshot on Linux or macOS:
   host                      Keep readers and a share in this foreground host
   storage init              Review protected local storage in a terminal
   storage status            Verify local storage without setting it up
+  storage backup <archive> --key-fd <fd>   Export an encrypted account snapshot
+  storage restore <archive> --key-fd <fd> --store-dir <new-directory>
+  storage reconcile         Check a restored store before enabling writes
   status                    See what's running and who owns it
   leave <alias>             Close one reader, not a share
   unshare                   Withdraw the share, not readers or the host
@@ -45,7 +48,8 @@ Aliases: serve <directory> for share <directory>, unserve for unshare.
 Up to eight readers, one share per account. Ctrl-C ends what this terminal owns.
 Keep join or share open unless a host owns it. Only your account controls it.
 Reading shares nothing and donates 0 B. Edit originals, not snapshots.
-Snapshots stay in memory. No commits, publishing, durable backup, private access or Tor.
+Preview snapshots stay in memory. No commits, publishing, durable backup of previews,
+private access or Tor.
 No background service starts automatically.
 Add --verbose for details on stderr, e.g. collective status --verbose
 ";
@@ -78,7 +82,13 @@ forbid prompts. Setup always needs a terminal. Optional init limits:
 macOS requires the signed app and Data Protection Keychain. Linux requires
 KeePassXC: --keepassxc-bin, --secret-collection-path, --secret-collection-label,
 --session-bus. Repeat any --enrollment-file <absolute-file> on reopen.
-Never supply a password, key or vault filename.
+Never supply a password, key or vault filename as an argument.
+Stop the host for backup, restore and reconcile. Have a separate vault
+send exactly 32 random bytes then EOF on an inherited private pipe above
+fd 2. Use a new key per backup. Keep it separate and test a restore.
+Backup accepts --non-interactive. Restore and reconcile require a terminal.
+Restore preserves both limits unless overridden. Reconcile compares with
+the original account (default location or --known-store-dir <directory>).
 ";
 
 enum Command {

@@ -53,6 +53,11 @@ Skip pins in eviction plans and call `validate_delete_allowed` before deletion
 
 ## Model crashes and faults
 
+The [provider contract](../../src/protection/mod.rs) separates new-account
+checks, rotation and explicit restore. Keep backup pipes, archive bytes,
+OS credentials and the authenticated write block in the
+[disk adapter](../../../collective-storage-fs/docs/internal/README.md).
+
 [`MemoryLocalStore`](../../src/memory.rs) guards `live` and `durable` snapshots
 with one mutex. Each `StoreSnapshot` uses `BTreeMap` and `BTreeSet` for
 deterministic enumeration.
