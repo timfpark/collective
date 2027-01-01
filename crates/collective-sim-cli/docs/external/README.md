@@ -157,6 +157,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`repair-experiment`](./repair-experiment.md) shows what led a host to
   fetch a copy, how many copies already existed and what the transfer
   and extra storage cost.
+- [`sensitivity-experiment`](./sensitivity-experiment.md) changes one
+  link or timer setting at a time. Separate earlier flushes from extra
+  copies still on disk after a laptop returns.
 - [`calendar-experiment`](./calendar-experiment.md) replays 90 synthetic
   days of sleep, returns, outages and disk loss. Resume a long run at
   the first unfinished scenario, profile and seed.

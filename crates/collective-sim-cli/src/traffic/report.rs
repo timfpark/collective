@@ -85,7 +85,7 @@ impl Attempt {
         }
     }
 
-    fn counts(attempts: &[Self]) -> Json {
+    pub(super) fn counts(attempts: &[Self]) -> Json {
         let mut outcomes = BTreeMap::<&str, u64>::new();
         let mut zero = 0;
         let mut retries = 0;

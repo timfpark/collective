@@ -9,18 +9,14 @@ use super::score::{Assessment, Opportunity, Score};
 use super::*;
 use crate::experiment::{locked_dag_inputs, object};
 use crate::json::JsonValue as Json;
-use crate::runner::{Experiment, run_single_seed, run_single_seed_inner};
 use crate::scorecard::SIMULATOR_VERSION;
-use crate::stage2::{replicas, storage};
 use crate::suite::SuiteTier;
 
-const SCENARIO: &str = "stage2-edits-and-departures";
-
-fn count(n: usize) -> Json {
+pub(super) fn count(n: usize) -> Json {
     Json::uint(n as u64)
 }
 
-fn wire(split: WireByteSplit) -> Json {
+pub(super) fn wire(split: WireByteSplit) -> Json {
     object([
         ("control_bytes", Json::uint(split.control_total_bytes())),
         ("payload_bytes", Json::uint(split.payload_total_bytes())),
@@ -114,6 +110,15 @@ fn outcome(p: &Pull, row: &Assessment) -> &'static str {
     }
 }
 
+pub(super) fn intent_label(intent: Intent) -> &'static str {
+    match intent {
+        Intent::InspectLinksOnly => "inspect_links",
+        Intent::RepairCorruptInPlace => "repair_in_place",
+        Intent::StoreUnderReplicated => "store_under_replicated",
+        Intent::StoreVolunteered => "store_volunteered",
+    }
+}
+
 fn pull_json(
     p: &Pull,
     row: &Assessment,
@@ -121,12 +126,6 @@ fn pull_json(
     slots: &BTreeMap<&Cid, usize>,
     ledger: &Ledger,
 ) -> Json {
-    let intent = match p.intent {
-        Intent::InspectLinksOnly => "inspect_links",
-        Intent::RepairCorruptInPlace => "repair_in_place",
-        Intent::StoreUnderReplicated => "store_under_replicated",
-        Intent::StoreVolunteered => "store_volunteered",
-    };
     let calls = |calls: &[Call]| {
         Json::Array(
             calls
@@ -166,7 +165,7 @@ fn pull_json(
         ("root", count(slots[&p.root])),
         ("observation", observation),
         ("decision_ns", Json::uint(p.decision.0)),
-        ("intent", Json::string(intent)),
+        ("intent", Json::string(intent_label(p.intent))),
         ("transfers", calls(&p.transfers)),
         ("verified_ns", Json::opt_uint(p.verified.map(|t| t.0))),
         ("staged_ns", Json::opt_uint(p.staged.map(|t| t.0))),
@@ -337,32 +336,14 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), RunErr
     for profile in &inputs.profiles {
         for &seed in &inputs.seeds {
             let id = format!("{SCENARIO}/{}/{seed}", profile.config.name);
-            let probe = Probe::for_repairs();
-            let mut replicas = replicas::Report::default();
-            let mut storage = storage::Report::default();
-            let result = run_single_seed_inner(
-                manifest,
-                &profile.config,
-                seed,
-                None,
-                Some(Experiment::Repairs {
-                    traffic: &probe,
-                    replicas: &mut replicas,
-                    storage: &mut storage,
-                }),
-                #[cfg(test)]
-                false,
-            )?;
-            if !result.safety.all_passed()
-                || result != run_single_seed(manifest, &profile.config, seed)?
-            {
-                return Err(RunError::new(format!(
-                    "{id}: unsafe run or repair observation changed replay"
-                )));
-            }
-            let ledger = probe.ledger();
-            let work = Work::checked(&ledger, &result)?;
-            let score = Score::checked(&result, &ledger, &work, &replicas, &storage)?;
+            let Replay {
+                result,
+                ledger,
+                replicas,
+                work,
+                score,
+                ..
+            } = replay(manifest, &profile.config, seed)?;
             let apparent = score
                 .rows
                 .iter()

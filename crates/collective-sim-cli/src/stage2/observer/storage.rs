@@ -196,6 +196,10 @@ pub(crate) struct Report {
 }
 
 impl Report {
+    pub(crate) fn measured_charges(&self) -> &Charges {
+        &self.measurement.aggregate
+    }
+
     /// Return (active object, all durable) byte-ns for each checked window.
     pub(crate) fn checked_windows(
         &self,

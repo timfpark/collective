@@ -51,6 +51,7 @@ use self::lifecycle::{
 #[cfg(feature = "dpc-trial")]
 pub(crate) use self::wire::during;
 pub(crate) use self::wire::{AttemptScopedTransport, WithWireCounter};
+pub(crate) use self::workload::seeded_requests;
 use self::workload::{
     CompletedReadEvent, OpeningSpeedAccumulator, ReaderScheduleContext, drain_completed_reads,
     publish_initial_dataset, schedule_reader_workload,
