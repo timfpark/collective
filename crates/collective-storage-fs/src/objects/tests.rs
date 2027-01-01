@@ -71,6 +71,102 @@ fn only_row(store: &ObjectStore) -> (Vec<u8>, Vec<u8>) {
 }
 
 #[test]
+fn rotation_at_the_logical_ceiling_reblinds_every_name_and_preserves_the_batch() {
+    use async_io::block_on;
+    use collective_storage::LocalStore;
+
+    with_account(|account, path| {
+        let keys = provider();
+        let (cid, data) = object(b"retained object");
+        let ns = MetadataNamespace::from_static("catalog");
+        let note = b"this local draft is not published";
+        let logical = data.len() as u64
+            + pin_record_bytes(&cid)
+            + metadata_entry_bytes(&ns, b"tip", note).unwrap();
+        let limits = Limits::new(logical, 4 << 20);
+        let mut store = ObjectStore::create_confirmed(account, &keys, limits).unwrap();
+        store.put_object(&cid, data.clone()).unwrap();
+        store.pin_object(&cid).unwrap();
+        store.flush().unwrap();
+        store
+            .put_metadata(&ns, b"tip", Arc::from(note.as_slice()))
+            .unwrap();
+        let store = FsLocalStore::new(store);
+        let id = store.checkpoint().unwrap().identity;
+        assert_eq!(store.rotate(&keys).unwrap(), Rotation::Rotated);
+        assert_eq!(store.checkpoint().unwrap().revision, 2);
+        assert_eq!(
+            keys.unlock(id).err(),
+            Some(ProtectionError::MissingKey.into())
+        );
+        assert!(!path.join("data").exists() && !path.join("data-wal").exists());
+        assert_eq!(
+            block_on(store.storage_usage()).unwrap().durable_bytes(),
+            logical
+        );
+        drop(store);
+
+        let mut store = ObjectStore::open(account, &keys).unwrap();
+        let rows = |store: &ObjectStore| {
+            let session = store.0.as_ref().unwrap();
+            let tokens: BTreeSet<_> = session.flushed.pages.keys().copied().collect();
+            let mut sealed = BTreeSet::from([session.root.clone()]);
+            for token in &tokens {
+                sealed.insert(read(&session.db.conn, &token.0).unwrap().unwrap());
+            }
+            (tokens, sealed, session.db.files.name.clone())
+        };
+        let (tokens, sealed, name) = rows(&store);
+        let usage = store.storage_usage().unwrap();
+        assert_eq!(tokens.len(), 3);
+        assert_eq!(store.rotate(&keys).unwrap(), Rotation::Rotated);
+        let (next_tokens, next_sealed, next_name) = rows(&store);
+        assert!(tokens.is_disjoint(&next_tokens) && sealed.is_disjoint(&next_sealed));
+        assert_ne!(name, next_name);
+        assert!(!path.join(name).exists() && path.join(next_name).exists());
+        assert_eq!(store.storage_usage().unwrap(), usage);
+        assert_eq!(store.get_object(&cid).unwrap(), data);
+        assert_eq!(
+            store.get_metadata(&ns, b"tip").unwrap().as_deref(),
+            Some(note.as_slice())
+        );
+        assert!(store.is_pinned(&cid).unwrap());
+        store
+            .put_metadata(&ns, b"tip", Arc::from(&b"edited"[..]))
+            .unwrap();
+        store.flush().unwrap();
+        drop(store);
+        let mut reopened = ObjectStore::open(account, &keys).unwrap();
+        assert_eq!(
+            reopened.get_metadata(&ns, b"tip").unwrap().as_deref(),
+            Some(&b"edited"[..])
+        );
+        assert!(reopened.is_pinned(&cid).unwrap());
+    });
+}
+
+#[test]
+fn rotation_reserves_the_intact_old_image_before_provisioning_or_evicting() {
+    with_account(|account, path| {
+        let keys = provider();
+        let limits = Limits::new(1 << 20, 4352 << 10);
+        let mut store = ObjectStore::create_confirmed(account, &keys, limits).unwrap();
+        let (cid, data) = object(&vec![4; 900 << 10]);
+        store.put_object(&cid, data.clone()).unwrap();
+        store.pin_object(&cid).unwrap();
+        store.flush().unwrap();
+        let old = fs::read(path.join(HEAD)).unwrap();
+        let usage = store.storage_usage().unwrap();
+        assert!(store.rotate(&keys).unwrap_err().is_capacity_exceeded());
+        assert_eq!(fs::read(path.join(HEAD)).unwrap(), old);
+        assert_eq!(fs::read_dir(path).unwrap().count(), 3);
+        assert_eq!(store.storage_usage().unwrap(), usage);
+        assert!(store.is_pinned(&cid).unwrap());
+        assert_eq!(store.get_object(&cid).unwrap(), data);
+    });
+}
+
+#[test]
 fn closing_an_owner_releases_the_lock_even_with_an_inherited_descriptor() {
     with_account(|account, _| {
         let keys = provider();

@@ -41,7 +41,7 @@ impl SigningProvider for Provider<'_> {
                 .insert(key.lookup(), key)
                 .is_none()
         );
-        if !(self.1.confirmation())() {
+        if !(self.1.confirmation())(VaultQuestion::Created) {
             return Err(ProtectionError::Cancelled.into());
         }
         Ok(())
@@ -215,7 +215,7 @@ impl Lab {
         let service = Fixture::new(&dir);
         let account = dir.0.join("account");
         drop(control::directory(&account, true).unwrap().unwrap());
-        *service.vault.confirm.lock().unwrap() = Some(Box::new(|| true));
+        *service.vault.confirm.lock().unwrap() = Some(Box::new(|_| true));
         service.memory.create().unwrap();
         let folder = dir.0.join("web");
         fs::create_dir(&folder).unwrap();

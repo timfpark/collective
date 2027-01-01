@@ -5,12 +5,24 @@
 use super::*;
 
 pub(super) const HEADER: [u8; 4] = [b'A', VERSION, 0, 0];
-const VAULT: u8 = b'V';
+const CREATED: u8 = b'V';
+const DELETED: u8 = b'D';
 const PUBLISHER: u8 = b'P';
 const REVIEW: Duration = Duration::from_secs(300);
 pub(super) const WINDOW: Duration = Duration::from_secs(900);
 
 pub(crate) struct StorageClient(UnixStream);
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum VaultQuestion {
+    Created,
+    Deleted,
+}
+
+pub(crate) enum StorageQuestion {
+    Vault(VaultQuestion),
+    Publisher(Vec<u8>),
+}
 
 impl Attachment {
     pub(crate) async fn storage(mut self) -> io::Result<StorageClient> {
@@ -44,15 +56,16 @@ impl StorageClient {
     pub(crate) async fn submit(
         mut self,
         body: &[u8],
-        mut confirm: impl AsyncFnMut(Option<Vec<u8>>) -> io::Result<bool>,
+        mut confirm: impl AsyncFnMut(StorageQuestion) -> io::Result<bool>,
     ) -> io::Result<Reply> {
         timeout(WINDOW, async {
             write_body(&mut self.0, VERSION, 0, body).await?;
             let mut tag = self.0.read_u8().await?;
-            // At most one review and two separately persisted daily keys.
+            // At most one review and two vault changes.
             for _ in 0..3 {
                 let question = match tag {
-                    VAULT => None,
+                    CREATED => StorageQuestion::Vault(VaultQuestion::Created),
+                    DELETED => StorageQuestion::Vault(VaultQuestion::Deleted),
                     PUBLISHER => {
                         let length = usize::from(self.0.read_u16().await?);
                         if !(1..=MAX_BODY).contains(&length) {
@@ -60,7 +73,7 @@ impl StorageClient {
                         }
                         let mut body = vec![0; length];
                         self.0.read_exact(&mut body).await?;
-                        Some(body)
+                        StorageQuestion::Publisher(body)
                     }
                     _ => break,
                 };
@@ -99,17 +112,27 @@ impl Confirmation<'_> {
         Ok(Some(body))
     }
 
-    pub(crate) async fn storage_question(&mut self, review: Option<&[u8]>) -> io::Result<bool> {
-        if let Some(body) = review {
-            if !(1..=MAX_BODY).contains(&body.len()) {
-                return Err(ErrorKind::InvalidInput.into());
-            }
-            self.0.write_u8(PUBLISHER).await?;
-            self.0.write_u16(body.len() as u16).await?;
-            self.0.write_all(body).await?;
-        } else {
-            self.0.write_u8(VAULT).await?;
+    pub(crate) async fn vault_reopened(&mut self, question: VaultQuestion) -> io::Result<bool> {
+        self.0
+            .write_u8(match question {
+                VaultQuestion::Created => CREATED,
+                VaultQuestion::Deleted => DELETED,
+            })
+            .await?;
+        self.question_answer().await
+    }
+
+    pub(crate) async fn publisher_review(&mut self, review: &[u8]) -> io::Result<bool> {
+        if !(1..=MAX_BODY).contains(&review.len()) {
+            return Err(ErrorKind::InvalidInput.into());
         }
+        self.0.write_u8(PUBLISHER).await?;
+        self.0.write_u16(review.len() as u16).await?;
+        self.0.write_all(review).await?;
+        self.question_answer().await
+    }
+
+    async fn question_answer(&mut self) -> io::Result<bool> {
         match timeout(REVIEW, self.0.read_u8()).await?? {
             0 => Ok(false),
             1 => Ok(true),

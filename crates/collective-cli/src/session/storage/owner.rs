@@ -10,18 +10,28 @@ use collective_runtime::CancellationToken;
 use collective_storage_fs::PrivateLocation;
 use tokio::sync::{Mutex, mpsc};
 
-use super::{Action, Failure, Job, Outcome, Report, Target, Terminal, disk::Disk, publisher};
-use crate::control::{Confirmation, Rejection, Reply};
+use super::{
+    Action, Change, Failure, Job, Outcome, Report, Target, Terminal, disk::Disk, publisher,
+};
+use crate::control::{Confirmation, Rejection, Reply, VaultQuestion};
+
+pub(super) enum Opened {
+    Absent,
+    Ready(Box<dyn Handle>),
+    RetirementFinished,
+}
 
 pub(super) trait AccountStoreBackend: Send + Sync {
     fn inspect(&self, path: &Path) -> io::Result<PrivateLocation>;
 
-    /// `None` requires verified absence, never a failed open.
-    fn open(&self, job: &Job, work: &Work) -> Result<Option<Box<dyn Handle>>, Failure>;
+    /// `Absent` requires verified absence, never a failed open.
+    fn open(&self, job: &Job, work: &Work) -> Result<Opened, Failure>;
 }
 
 pub(super) trait Handle: Send {
-    fn verify(&self, target: &Target) -> Result<(), Failure>;
+    fn verify(&self, target: &Target) -> Outcome;
+    fn rotate(&self, job: &Job, work: &Work) -> Outcome;
+    fn retire(self: Box<Self>, job: &Job, work: &Work) -> Result<(), Failure>;
     fn publisher(
         &self,
         job: &Job,
@@ -32,7 +42,7 @@ pub(super) trait Handle: Send {
 
 pub(super) enum Question {
     #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
-    Vault,
+    Vault(VaultQuestion),
     Publisher(Box<publisher::Review>),
 }
 
@@ -63,9 +73,9 @@ impl Work {
     }
 
     #[cfg(any(target_os = "linux", test))]
-    pub fn confirmation(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+    pub fn confirmation(&self) -> impl Fn(VaultQuestion) -> bool + Send + Sync + 'static {
         let question = self.question.clone();
-        move || matches!(ask(&question, Question::Vault), Ok(true))
+        move |change| matches!(ask(&question, Question::Vault(change)), Ok(true))
     }
 
     pub fn review(&self, review: publisher::Review) -> Result<(), Failure> {
@@ -89,7 +99,7 @@ impl<T: Terminal> Dialog for T {
 
     async fn confirm(&mut self, question: Question) -> io::Result<bool> {
         match question {
-            Question::Vault => self.saved().await,
+            Question::Vault(change) => self.saved(change).await,
             Question::Publisher(review) => review.ask(self).await,
         }
     }
@@ -101,13 +111,13 @@ impl Dialog for Confirmation<'_> {
     }
 
     async fn confirm(&mut self, question: Question) -> io::Result<bool> {
-        let body = match question {
-            Question::Vault => None,
+        match question {
+            Question::Vault(change) => self.vault_reopened(change).await,
             Question::Publisher(review) => {
-                Some(serde_json::to_vec(&review).map_err(|_| io::ErrorKind::InvalidData)?)
+                let body = serde_json::to_vec(&review).map_err(|_| io::ErrorKind::InvalidData)?;
+                self.publisher_review(&body).await
             }
-        };
-        self.storage_question(body.as_deref()).await
+        }
     }
 }
 
@@ -173,6 +183,7 @@ impl Account {
         }
         let preparing = matches!(job.action, Action::Prepare(_));
         let publishing = matches!(job.action, Action::Publisher(_));
+        let mut review = job.action.questions();
         if let Action::Prepare(approval) = &job.action
             && !approval.limits.valid()
         {
@@ -194,20 +205,21 @@ impl Account {
             (result, slot)
         });
         let mut reviewed = false;
-        let mut vaults = 0;
         while let Some((question, reply)) = caller.wait(questions.recv()).await? {
             match &question {
-                Question::Publisher(_) if publishing && !reviewed => reviewed = true,
-                Question::Vault
-                    if (preparing && !already && vaults == 0) || (reviewed && vaults < 2) =>
+                Question::Publisher(_)
+                    if publishing && !reviewed && review.asked.is_empty() && !review.declined =>
                 {
-                    vaults += 1
+                    reviewed = true;
+                }
+                Question::Vault(change) if !(preparing && already) && (!publishing || reviewed) => {
+                    review.check(*change)?;
                 }
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
-            let answer = caller.confirm(question).await?;
+            review.declined = !caller.confirm(question).await?;
             reply
-                .send(answer)
+                .send(!review.declined)
                 .map_err(|_| io::ErrorKind::ConnectionAborted)?;
         }
         let (result, mut slot) = caller
@@ -216,16 +228,15 @@ impl Account {
             .map_err(|_| io::ErrorKind::Other)?;
         let _ = guard.disarm();
         Ok(match result {
-            Ok(Some((active, report))) => {
-                *slot = Some(active);
+            Ok((report, active)) if !review.declined => {
+                *slot = active;
                 if preparing && already {
                     Err(Failure::Already)
                 } else {
                     Ok(report)
                 }
             }
-            Ok(None) if preparing || publishing => Err(Failure::Missing),
-            Ok(None) => Ok(Report::Absent),
+            Ok(_) => Err(Failure::Cancelled),
             Err(error) => Err(error),
         })
     }
@@ -242,13 +253,23 @@ fn access(
     backend: &dyn AccountStoreBackend,
     job: Job,
     work: &Work,
-) -> Result<Option<(Active, Report)>, Failure> {
+) -> Result<(Report, Option<Active>), Failure> {
     work.check()?;
     let active = match current {
         Some(active) => active,
         None => {
-            let Some(handle) = backend.open(&job, work)? else {
-                return Ok(None);
+            let handle = match backend.open(&job, work)? {
+                Opened::Ready(handle) => handle,
+                Opened::Absent if matches!(job.action, Action::Verify { .. }) => {
+                    return Ok((Report::Absent, None));
+                }
+                Opened::Absent => return Err(Failure::Missing),
+                Opened::RetirementFinished
+                    if matches!(job.action, Action::Change(Change::Retire, _)) =>
+                {
+                    return Ok((Report::Retired, None));
+                }
+                Opened::RetirementFinished => return Err(Failure::Retiring),
             };
             Active {
                 target: job.target.clone(),
@@ -258,11 +279,17 @@ fn access(
         }
     };
     work.check()?;
-    active.handle.verify(&active.target)?;
+    let verified = active.handle.verify(&active.target)?;
+    job.check_review(backend)?;
     work.check()?;
     let report = match &job.action {
-        Action::Verify { .. } => Report::Verified,
         Action::Prepare(_) => Report::Prepared,
+        Action::Verify { .. } => verified,
+        Action::Change(Change::Rotate, _) => active.handle.rotate(&job, work)?,
+        Action::Change(Change::Retire, _) => {
+            active.handle.retire(&job, work)?;
+            return Ok((Report::Retired, None));
+        }
         Action::Publisher(request) => {
             let status = active.handle.publisher(&job, request, work)?;
             work.check()?;
@@ -270,5 +297,6 @@ fn access(
             Report::Publisher(status)
         }
     };
-    Ok(Some((active, report)))
+    work.check()?;
+    Ok((report, Some(active)))
 }

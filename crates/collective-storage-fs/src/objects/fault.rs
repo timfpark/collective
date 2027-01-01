@@ -1,7 +1,10 @@
 //! A child exits without unwinding SQLite or Rust owners, never with a production key.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -15,7 +18,10 @@ use zeroize::Zeroizing;
 
 use super::cuts::{EXIT, Effect, Event, Point, acknowledged, observe};
 use super::tests::{LIMITS, object, with_account};
-use super::{Custody, FsLocalStore, ObjectStore, RetentionSource, capacity};
+use super::{
+    Custody, FsLocalStore, GenerationProvider, ObjectStore, PendingRotation, RetentionSource,
+    Rotation, capacity, lock, retirement,
+};
 use crate::{PrivateDirectory, Result, SodiumProtection};
 
 fn arm(point: u8, mut skip: u8, effect: Effect) -> impl Drop {
@@ -31,16 +37,48 @@ fn arm(point: u8, mut skip: u8, effect: Effect) -> impl Drop {
     })
 }
 
-// A disposable provider for a single generated account. Only its synthetic
-// item crosses the parent's private pipe; never put it in argv or on disk.
+// Only disposable items cross this private socket. Notify the surviving
+// parent synchronously at add/delete, not by unwinding the dying owner.
 #[derive(Default)]
-struct Fixture(Mutex<Option<(StoreIdentity, Zeroizing<[u8; 32]>)>>);
+struct Fixture {
+    items: Mutex<BTreeMap<StoreIdentity, Zeroizing<[u8; 32]>>>,
+    changes: Option<UnixStream>,
+}
 
 impl Custody for Fixture {}
 
+impl GenerationProvider for Fixture {
+    fn require_absent(&self, id: StoreIdentity) -> Result<()> {
+        if self.items.lock().unwrap().contains_key(&id) {
+            return Err(ProtectionError::IncompleteCreation.into());
+        }
+        Ok(())
+    }
+
+    fn create_item(&self, id: StoreIdentity) -> Result<Box<dyn StoreProtection>> {
+        self.require_absent(id)?;
+        Ok(Box::new(SodiumProtection::provision_at(
+            id,
+            |id, key| {
+                self.items
+                    .lock()
+                    .unwrap()
+                    .insert(id, Zeroizing::new(*key.as_bytes()));
+                if let Some(mut pipe) = self.changes.as_ref() {
+                    pipe.write_all(&[1]).unwrap();
+                    pipe.write_all(&id.generation).unwrap();
+                    pipe.write_all(key.as_bytes()).unwrap();
+                }
+                Ok(())
+            },
+            || Ok(()),
+        )?))
+    }
+}
+
 impl StoreKeyProvider for Fixture {
     fn verify_uninitialized(&self) -> Result<()> {
-        if self.0.lock().unwrap().is_some() {
+        if !self.items.lock().unwrap().is_empty() {
             return Err(ProtectionError::IncompleteCreation.into());
         }
         Ok(())
@@ -49,25 +87,15 @@ impl StoreKeyProvider for Fixture {
     fn provision(&self, previous: Option<StoreIdentity>) -> Result<Box<dyn StoreProtection>> {
         self.verify_uninitialized()?;
         assert!(previous.is_none());
-        Ok(Box::new(SodiumProtection::provision(
-            None,
-            |id, key| {
-                *self.0.lock().unwrap() = Some((id, Zeroizing::new(*key.as_bytes())));
-                Ok(())
-            },
-            || Ok(()),
-        )?))
+        self.create_item(SodiumProtection::fresh_identity(previous)?)
     }
 
     fn unlock(&self, identity: StoreIdentity) -> Result<Box<dyn StoreProtection>> {
         Ok(Box::new(SodiumProtection::unlock(
             identity,
             |id, out| {
-                let item = self.0.lock().unwrap();
-                let (_, key) = item
-                    .as_ref()
-                    .filter(|(expected, _)| *expected == id)
-                    .ok_or(ProtectionError::MissingKey)?;
+                let items = self.items.lock().unwrap();
+                let key = items.get(&id).ok_or(ProtectionError::MissingKey)?;
                 out.as_bytes_mut().copy_from_slice(&**key);
                 Ok(())
             },
@@ -75,8 +103,13 @@ impl StoreKeyProvider for Fixture {
         )?))
     }
 
-    fn retire(&self, _: StoreIdentity) -> Result<()> {
-        Err(ProtectionError::Denied.into())
+    fn retire(&self, id: StoreIdentity) -> Result<()> {
+        self.items.lock().unwrap().remove(&id);
+        if let Some(mut pipe) = self.changes.as_ref() {
+            pipe.write_all(&[0]).unwrap();
+            pipe.write_all(&id.generation).unwrap();
+        }
+        Ok(())
     }
 }
 
@@ -203,7 +236,9 @@ fn scan(path: &Path) {
     let (old, _) = object(OLD);
     let (new, _) = object(NEW);
     for file in fs::read_dir(path).unwrap() {
-        let bytes = fs::read(file.unwrap().path()).unwrap();
+        let file = file.unwrap();
+        let mut bytes = file.file_name().as_encoded_bytes().to_vec();
+        bytes.extend(fs::read(file.path()).unwrap());
         for mark in [
             OLD,
             NEW,
@@ -213,8 +248,29 @@ fn scan(path: &Path) {
             AFTER,
             old.digest(),
             new.digest(),
+            old.as_canonical_bytes(),
+            old.to_text().as_bytes(),
+            NOTES.as_str().as_bytes(),
         ] {
             assert!(!bytes.windows(mark.len()).any(|w| w == mark));
+        }
+    }
+}
+
+fn scan_key(path: &Path, key: &[u8; 32]) {
+    use std::fmt::Write;
+    let mut hex = Zeroizing::new(String::with_capacity(64));
+    for byte in key {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    for entry in fs::read_dir(path).unwrap() {
+        let file = entry.unwrap();
+        let mut image = file.file_name().as_encoded_bytes().to_vec();
+        image.extend(fs::read(file.path()).unwrap());
+        for mark in [key.as_slice(), hex.as_bytes()] {
+            let contains = |bytes: &[u8]| bytes.windows(mark.len()).any(|w| w == mark);
+            assert!(contains(mark));
+            assert!(!contains(&image));
         }
     }
 }
@@ -230,32 +286,46 @@ const FLUSH: u8 = 1;
 const RECOVER: u8 = 2;
 const CONTEND: u8 = 3;
 const SWEEP: u8 = 4;
+const ROTATE: u8 = 5;
+const RETIRE: u8 = 6;
 
 fn child(path: &Path, provider: &Fixture, operation: u8, point: Point, skip: u8) {
+    let (mut pipe, other) = UnixStream::pair().unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "objects::fault::interrupted_owner", "--ignored"])
         .current_dir(path.parent().unwrap())
-        .stdin(Stdio::piped())
+        .stdin(Stdio::from(OwnedFd::from(other)))
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    input.write_all(&[operation, point as u8, skip]).unwrap();
-    {
-        let item = provider.0.lock().unwrap();
-        let (id, key) = item.as_ref().unwrap();
-        input.write_all(&id.store).unwrap();
-        input.write_all(&id.generation).unwrap();
-        input.write_all(&**key).unwrap();
-    }
-    drop(input);
+    let mut items = provider.items.lock().unwrap();
+    assert_eq!(items.len(), 1);
+    let (&id, key) = items.first_key_value().unwrap();
+    pipe.write_all(&[operation, point as u8, skip]).unwrap();
+    pipe.write_all(&id.store).unwrap();
+    pipe.write_all(&id.generation).unwrap();
+    pipe.write_all(&**key).unwrap();
     assert_eq!(child.wait().unwrap().code(), Some(EXIT), "missed {point:?}");
+    let mut action = [0];
+    while pipe.read(&mut action).unwrap() != 0 {
+        let mut changed = id;
+        pipe.read_exact(&mut changed.generation).unwrap();
+        match action[0] {
+            1 => {
+                let mut key = Zeroizing::new([0; 32]);
+                pipe.read_exact(&mut *key).unwrap();
+                assert!(items.insert(changed, key).is_none());
+            }
+            0 => assert!(items.remove(&changed).is_some()),
+            _ => panic!("unexpected fixture operation"),
+        }
+    }
 }
 
 #[test]
 #[ignore = "started by the parent with an isolated account and a private pipe"]
 fn interrupted_owner() {
-    let mut input = std::io::stdin().lock();
+    let mut input = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned().unwrap());
     let mut control = [0; 3];
     input.read_exact(&mut control).unwrap();
     let [operation, point, skip] = control;
@@ -268,7 +338,10 @@ fn interrupted_owner() {
     input.read_exact(&mut id.store).unwrap();
     input.read_exact(&mut id.generation).unwrap();
     input.read_exact(&mut *key).unwrap();
-    let provider = Fixture(Mutex::new(Some((id, key))));
+    let provider = Fixture {
+        items: Mutex::new(BTreeMap::from([(id, key)])),
+        changes: Some(input),
+    };
     let path = std::env::current_dir().unwrap();
     let account = PrivateDirectory::anchor(&path, &File::open(&path).unwrap()).unwrap();
     match operation {
@@ -282,6 +355,15 @@ fn interrupted_owner() {
         RECOVER => {
             let _cut = arm(point, skip, Effect::Exit);
             ObjectStore::open(&account, &provider).unwrap();
+        }
+        ROTATE | RETIRE => {
+            let store = FsLocalStore::new(ObjectStore::open(&account, &provider).unwrap());
+            let _cut = arm(point, skip, Effect::Exit);
+            if operation == ROTATE {
+                store.rotate(&provider).unwrap();
+            } else {
+                store.retire(&provider).unwrap();
+            }
         }
         FLUSH | SWEEP => {
             let store = FsLocalStore::new(ObjectStore::open(&account, &provider).unwrap())
@@ -338,6 +420,147 @@ fn interrupted_writes_select_exactly_the_engine_decision() {
             scan(path);
             reopen(account, &provider, committed);
             scan(path);
+        });
+    }
+}
+
+#[test]
+fn interrupted_first_rotation_selects_only_the_header_and_retries_cleanup_only() {
+    use PendingRotation::*;
+    use Point::*;
+    for (point, skip, selected, count) in [
+        (BeforeKeyCreation, 0, OriginalSelected, 1),
+        (AfterKeyCreation, 0, OriginalSelected, 2),
+        (BeforeWalSync, 0, OriginalSelected, 2),
+        (BeforeGenerationSwitch, 0, OriginalSelected, 2),
+        (BeforeRename, 1, OriginalSelected, 2),
+        (AfterRename, 1, ReplacementSelected, 2),
+        (AfterGenerationSwitch, 0, ReplacementSelected, 2),
+        (BeforeKeyDeletion, 0, ReplacementSelected, 2),
+        (AfterKeyDeletion, 0, ReplacementSelected, 1),
+    ] {
+        with_account(|account, path| {
+            let provider = Fixture::default();
+            let first = initial(account, &provider).checkpoint().unwrap();
+            let old_key = provider.items.lock().unwrap()[&first.identity].clone();
+            let original = fs::read(path.join("head")).unwrap();
+            reopen(account, &provider, false);
+            assert_eq!(fs::read(path.join("head")).unwrap(), original);
+            child(path, &provider, ROTATE, point, skip);
+            // Cold files and WAL before *any* restart or cleanup.
+            scan(path);
+            scan_key(path, &old_key);
+            let head = fs::read(path.join("head")).unwrap();
+            assert_eq!(head[..4], 2_u32.to_be_bytes());
+            {
+                let items = provider.items.lock().unwrap();
+                assert_eq!(items.len(), count);
+                for (id, key) in items.iter() {
+                    scan_key(path, key);
+                    if id != &first.identity {
+                        assert!(**key != *old_key);
+                    }
+                }
+            }
+            let open = || FsLocalStore::new(ObjectStore::open(account, &provider).unwrap());
+            let store = open();
+            let current = store.checkpoint().unwrap();
+            assert_eq!(current.identity.store, first.identity.store);
+            assert_eq!(current == first, selected == OriginalSelected);
+            assert_eq!(store.pending_rotation().unwrap(), Some(selected));
+            check(&store, false);
+            drop(store);
+            assert_eq!(fs::read(path.join("head")).unwrap(), head);
+            assert_eq!(provider.items.lock().unwrap().len(), count);
+            if point == AfterGenerationSwitch {
+                let legacy = fs::read(path.join("data")).unwrap();
+                let name = format!("{:032x}", u128::from_be_bytes(current.identity.generation));
+                let selected_image = fs::read(path.join(&name)).unwrap();
+                fs::write(path.join(&name), &legacy).unwrap();
+                assert!(ObjectStore::open(account, &provider).is_err());
+                assert_eq!(fs::read(path.join("data")).unwrap(), legacy);
+                assert_eq!(fs::read(path.join("head")).unwrap(), head);
+                fs::write(path.join(name), selected_image).unwrap();
+                let key = provider
+                    .items
+                    .lock()
+                    .unwrap()
+                    .remove(&current.identity)
+                    .unwrap();
+                assert_eq!(
+                    ObjectStore::open(account, &provider).err(),
+                    Some(ProtectionError::MissingKey.into())
+                );
+                assert!(path.join("data").exists());
+                provider.items.lock().unwrap().insert(current.identity, key);
+            }
+            let store = open();
+            assert_eq!(
+                store.rotate(&provider).unwrap(),
+                Rotation::Cleaned(selected)
+            );
+            assert_eq!(store.pending_rotation().unwrap(), None);
+            assert_eq!(store.checkpoint().unwrap(), current);
+            assert_eq!(provider.items.lock().unwrap().len(), 1);
+            assert_eq!(fs::read_dir(path).unwrap().count(), 3);
+            assert_eq!(path.join("data").exists(), selected == OriginalSelected);
+            drop(store);
+            check(&open(), false);
+        });
+    }
+}
+
+#[test]
+fn retirement_handles_both_generations_but_never_removes_unrecognized_files() {
+    with_account(|account, path| {
+        let provider = Fixture::default();
+        drop(initial(account, &provider));
+        child(path, &provider, ROTATE, Point::AfterGenerationSwitch, 0);
+        let open = || FsLocalStore::new(ObjectStore::open(account, &provider).unwrap());
+        let dir = account.open_dir(super::STORE).unwrap();
+        let foreign = dir.create_file("unrelated").unwrap();
+        assert!(open().retire(&provider).is_err());
+        assert_eq!(provider.items.lock().unwrap().len(), 2);
+        dir.recheck_file("unrelated", &foreign).unwrap();
+        super::remove(&dir, "unrelated", &foreign).unwrap();
+        open().retire(&provider).unwrap();
+        assert!(account.is_empty().unwrap());
+        provider.verify_uninitialized().unwrap();
+    });
+}
+
+#[test]
+fn interrupted_retirement_is_blocked_until_explicit_completion_even_after_key_loss() {
+    use Point::*;
+    for (point, skip) in [
+        (RetirementStarted, 0),
+        (AfterUnlink, 0),
+        (BeforeRename, 0),
+        (FinalKeyOnly, 0),
+        (AfterKeyDeletion, 0),
+        (AfterUnlink, 2),
+    ] {
+        with_account(|account, path| {
+            let provider = Fixture::default();
+            drop(initial(account, &provider));
+            child(path, &provider, RETIRE, point, skip);
+            let retiring = path.with_file_name("retiring");
+            scan(&retiring);
+            assert!(retirement::pending(account).unwrap());
+            assert!(ObjectStore::open(account, &provider).is_err());
+            assert!(ObjectStore::create_confirmed(account, &provider, LIMITS).is_err());
+            if point == AfterKeyDeletion {
+                let marker = retiring.join("head");
+                let original = fs::read(&marker).unwrap();
+                let mut damaged = original.clone();
+                damaged[12] ^= 1;
+                fs::write(&marker, damaged).unwrap();
+                assert!(retirement::finish(lock(account).unwrap(), &provider).is_err());
+                fs::write(marker, original).unwrap();
+            }
+            retirement::finish(lock(account).unwrap(), &provider).unwrap();
+            assert!(account.is_empty().unwrap());
+            provider.verify_uninitialized().unwrap();
         });
     }
 }

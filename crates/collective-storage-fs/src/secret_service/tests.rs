@@ -585,6 +585,45 @@ fn the_disk_store_reopens_unattended_and_stops_on_lease_loss() {
 }
 
 #[test]
+fn rotation_cancellation_leaves_a_tracked_spare_until_interactive_cleanup() {
+    use crate::objects::{FsLocalStore, ObjectStore, PendingRotation, Rotation, tests};
+
+    tests::with_account(|account, _| {
+        let bus = Double::default();
+        let interactive = bus.provider(true).unwrap();
+        let store = FsLocalStore::new(
+            ObjectStore::create_confirmed(account, &interactive, tests::LIMITS).unwrap(),
+        );
+        let original = store.checkpoint().unwrap();
+        bus.fault(Fault::CancelSave);
+        assert_eq!(store.rotate(&interactive), Err(Cancelled.into()));
+        bus.fault(Fault::None);
+        let unattended = bus.provider(false).unwrap();
+        let store = FsLocalStore::new(ObjectStore::open(account, &unattended).unwrap());
+        assert_eq!(store.checkpoint().unwrap(), original);
+        let pending = PendingRotation::OriginalSelected;
+        assert_eq!(store.pending_rotation().unwrap(), Some(pending));
+        assert_eq!(store.rotate(&unattended), Err(Denied.into()));
+        assert_eq!(bus.0.lock().unwrap().items.len(), 2);
+        assert_eq!(
+            store.rotate(&interactive).unwrap(),
+            Rotation::Cleaned(pending)
+        );
+        assert_eq!(store.checkpoint().unwrap(), original);
+        assert_eq!(store.rotate(&interactive).unwrap(), Rotation::Rotated);
+        assert_ne!(store.checkpoint().unwrap(), original);
+        store.retire(&interactive).unwrap();
+        use VaultChange::*;
+        let state = bus.0.lock().unwrap();
+        assert!(state.items.is_empty());
+        assert_eq!(
+            state.changes,
+            [Created, Created, Deleted, Created, Deleted, Deleted]
+        );
+    });
+}
+
+#[test]
 fn confirms_new_keys_reopens_offline_and_retires_only_the_obsolete_item() {
     let bus = Double::default();
     let provider = bus.provider(true).unwrap();

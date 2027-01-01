@@ -20,7 +20,7 @@ use collective_storage_fs::{PrivateDirectory, PrivateLocation};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-use super::owner::{AccountStoreBackend, Handle, Work};
+use super::owner::{AccountStoreBackend, Handle, Opened, Work};
 use super::*;
 use crate::control::{self, Lease, PrivateDir};
 use crate::session::{Operation, Preview, Selection, Sessions};
@@ -32,11 +32,14 @@ const MIB: u64 = 1 << 20;
 #[test]
 fn limits_are_checked_before_review_including_the_derived_disk_budget() {
     let limits = |args: &[&str]| {
-        let setup = Command::parse(
+        let Intent::Init(setup) = Command::parse(
             std::iter::once("init".into()).chain(args.iter().copied().map(Into::into)),
         )
         .ok()?
-        .setup?;
+        .intent
+        else {
+            return None;
+        };
         Some((setup.limits.logical, setup.limits.disk))
     };
     assert_eq!(limits(&[]), Some((GIB, 6 * GIB)));
@@ -66,9 +69,29 @@ fn limits_are_checked_before_review_including_the_derived_disk_budget() {
     );
 }
 
+type Confirm = dyn Fn(VaultQuestion) -> bool + Send + Sync;
+
 struct Vault {
     keys: ScriptedKeyProvider,
-    confirm: Mutex<Option<Box<dyn Fn() -> bool + Send + Sync>>>,
+    confirm: Mutex<Option<Box<Confirm>>>,
+}
+
+impl Vault {
+    fn ask(&self, change: VaultQuestion) -> Result<(), LocalStoreError> {
+        let guard = self.confirm.lock().unwrap();
+        let confirm = guard.as_ref().expect("unconfirmed vault change");
+        if !confirm(change) {
+            return Err(ProtectionError::Cancelled.into());
+        }
+        Ok(())
+    }
+
+    fn interactive<T>(&self, work: &Work, operation: impl FnOnce() -> T) -> T {
+        *self.confirm.lock().unwrap() = Some(Box::new(work.confirmation()));
+        let result = operation();
+        self.confirm.lock().unwrap().take();
+        result
+    }
 }
 
 impl StoreKeyProvider for Vault {
@@ -80,16 +103,8 @@ impl StoreKeyProvider for Vault {
         &self,
         previous: Option<StoreIdentity>,
     ) -> Result<Box<dyn StoreProtection>, LocalStoreError> {
-        let confirm = self
-            .confirm
-            .lock()
-            .unwrap()
-            .take()
-            .expect("unconfirmed provisioning");
         let item = self.keys.provision(previous)?;
-        if !confirm() {
-            return Err(ProtectionError::Cancelled.into());
-        }
+        self.ask(VaultQuestion::Created)?;
         Ok(item)
     }
 
@@ -97,8 +112,9 @@ impl StoreKeyProvider for Vault {
         self.keys.unlock(id)
     }
 
-    fn retire(&self, _: StoreIdentity) -> Result<(), LocalStoreError> {
-        panic!("setup must never remove an item")
+    fn retire(&self, id: StoreIdentity) -> Result<(), LocalStoreError> {
+        self.keys.retire(id)?;
+        self.ask(VaultQuestion::Deleted)
     }
 }
 
@@ -188,6 +204,7 @@ impl Fixture {
 
 struct MemoryHandle {
     memory: Arc<ProtectedMemoryStore>,
+    vault: Arc<Vault>,
     signers: Arc<publishing::Signers>,
     store_id: [u8; 16],
     _lock: Lease,
@@ -213,8 +230,23 @@ impl Handle for MemoryHandle {
         ))
     }
 
-    fn verify(&self, _: &Target) -> Result<(), Failure> {
+    fn verify(&self, _: &Target) -> Outcome {
         tokio::runtime::Handle::current().block_on(self.memory.store().storage_usage())?;
+        Ok(Report::Verified)
+    }
+
+    fn rotate(&self, _: &Job, work: &Work) -> Outcome {
+        self.vault.interactive(work, || self.memory.rotate())?;
+        Ok(Report::Rotated)
+    }
+
+    fn retire(self: Box<Self>, job: &Job, work: &Work) -> Result<(), Failure> {
+        let RecoveryOutcome::Selected(id) = self.memory.recover()? else {
+            return Err(Failure::Missing);
+        };
+        self.vault
+            .interactive(work, || self.vault.retire(id.identity))?;
+        fs::remove_dir(job.target.account.join("store")).unwrap();
         Ok(())
     }
 }
@@ -227,34 +259,34 @@ impl AccountStoreBackend for Fixture {
             .inspect_descendant(path)
     }
 
-    fn open(&self, job: &Job, work: &Work) -> Result<Option<Box<dyn Handle>>, Failure> {
+    fn open(&self, job: &Job, work: &Work) -> Result<Opened, Failure> {
         self.opens.fetch_add(1, Ordering::SeqCst);
         self.interactive
             .store(job.action.interactive(true), Ordering::SeqCst);
         let create = matches!(job.action, Action::Prepare(_));
         let Some(mut lock) = control::directory(&job.target.account, create).unwrap() else {
             self.vault.verify_uninitialized()?;
-            return Ok(None);
+            return Ok(Opened::Absent);
         };
         if !lock.try_lock().unwrap() {
             return Err(Failure::Busy);
         }
         let checkpoint = if create {
             self.vault.verify_uninitialized()?;
-            *self.vault.confirm.lock().unwrap() = Some(Box::new(work.confirmation()));
-            let result = self.memory.create();
-            self.vault.confirm.lock().unwrap().take();
-            let checkpoint = result?;
-            fs::create_dir(job.target.account.join("store")).unwrap();
+            let checkpoint = self.vault.interactive(work, || self.memory.create())?;
+            control::directory(&job.target.account.join("store"), true)
+                .unwrap()
+                .unwrap();
             checkpoint
         } else {
             let RecoveryOutcome::Selected(checkpoint) = self.memory.recover()? else {
-                return Ok(None);
+                return Ok(Opened::Absent);
             };
             checkpoint
         };
-        Ok(Some(Box::new(MemoryHandle {
+        Ok(Opened::Ready(Box::new(MemoryHandle {
             memory: self.memory.clone(),
+            vault: self.vault.clone(),
             signers: self.signers.clone(),
             store_id: checkpoint.identity.store,
             _lock: lock,
@@ -270,6 +302,13 @@ struct Screen {
 }
 
 impl Screen {
+    fn answers(input: &[&str]) -> Self {
+        Self {
+            input: input.iter().copied().map(String::from).collect(),
+            ..Self::default()
+        }
+    }
+
     fn setup(answer: &str, saved: &str) -> Self {
         let mut screen = Self::default();
         #[cfg(target_os = "linux")]
@@ -365,7 +404,7 @@ async fn upgraded_owners_reopen_the_original_generation_and_inventory_after_acce
     let account = dir.0.join("account");
     let mut lock = control::directory(&account, true).unwrap().unwrap();
     assert!(lock.try_lock().unwrap());
-    *fixture.vault.confirm.lock().unwrap() = Some(Box::new(|| true));
+    *fixture.vault.confirm.lock().unwrap() = Some(Box::new(|_| true));
     let first = fixture.memory.create().unwrap();
     fs::create_dir(account.join("store")).unwrap();
     let store = fixture.memory.store();
@@ -537,6 +576,160 @@ async fn host_forwards_both_questions_and_rechecks_every_operation_without_repla
         stop(&root).await;
         assert!(!service.locked());
         assert!(service.memory.store().storage_usage().await.is_err());
+    };
+    timeout(WAIT, async {
+        tokio::join!(biased; host(&root, service.account()), commands);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn standalone_changes_need_separate_consent_bound_to_the_reviewed_store() {
+    let dir = PrivateDir::new();
+    let fixture = Fixture::new(&dir);
+    if fixture.anchor.is_none() {
+        return;
+    }
+    fixture
+        .run("init", &mut Screen::setup("y", "yes"))
+        .await
+        .unwrap();
+    let original = fixture.memory.recover().unwrap();
+    fixture.memory.simulate_crash();
+    let opens = fixture.opens.load(Ordering::SeqCst);
+    for (action, notice) in [
+        ("rotate", "second protected copy"),
+        ("retire", "Permanent loss"),
+    ] {
+        let mut screen = Screen::answers(&[""]);
+        assert!(matches!(
+            fixture.run(action, &mut screen).await,
+            Err(Error::Storage(Failure::ChangeDeclined))
+        ));
+        for expected in ["Standalone", "account/store", notice, "[y/N]"] {
+            assert!(screen.text.contains(expected));
+        }
+        assert_eq!(fixture.opens.load(Ordering::SeqCst), opens);
+        assert_eq!(fixture.memory.recover().unwrap(), original);
+        fixture.memory.simulate_crash();
+    }
+    let mut screen = Screen::answers(&["yes", "y", "yes"]);
+    let (report, hosted) = fixture.run("rotate", &mut screen).await.unwrap();
+    assert_eq!((report, hosted), (Report::Rotated, false));
+    assert_eq!(screen.text.matches("reopen the saved vault").count(), 2);
+    assert!(screen.input.is_empty() && !fixture.locked());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    write_report(report, hosted, &mut out, &mut err).unwrap();
+    assert!(out.is_empty() && String::from_utf8(err).unwrap().contains("key rotated"));
+    let rotated = fixture.memory.recover().unwrap();
+    assert_ne!(rotated, original);
+    fixture.memory.simulate_crash();
+
+    let mut screen = Screen::answers(&["y"]);
+    let (job, _) = review(
+        &dir.0.join("c"),
+        fixture.command("retire"),
+        fixture.as_ref(),
+        &mut screen,
+    )
+    .await
+    .unwrap();
+    let path = dir.0.join("account/store");
+    fs::rename(&path, dir.0.join("account/previous")).unwrap();
+    control::directory(&path, true).unwrap().unwrap();
+    let account = fixture.account();
+    assert_eq!(
+        account.execute(job, &mut screen).await.unwrap(),
+        Err(Failure::Changed)
+    );
+    assert_eq!(fixture.memory.recover().unwrap(), rotated);
+    fixture.memory.simulate_crash();
+}
+
+#[tokio::test]
+async fn host_relays_both_vault_steps_and_retires_only_the_confirmed_store_slot() {
+    let dir = PrivateDir::new();
+    let root = dir.0.join("c");
+    let service = Fixture::new(&dir);
+    let client = Fixture::new(&dir);
+    if client.anchor.is_none() {
+        return;
+    }
+    let commands = async {
+        client
+            .run("init", &mut Screen::setup("y", "y"))
+            .await
+            .unwrap();
+        assert!(service.locked());
+        let mut screen = Screen::answers(&["y", "yes", "y"]);
+        assert_eq!(
+            client.run("rotate", &mut screen).await.unwrap(),
+            (Report::Rotated, true)
+        );
+        let (creation, removal) = screen
+            .text
+            .split_once("Confirm storage key removal")
+            .unwrap();
+        assert!(creation.contains("Foreground host") && creation.contains("New storage key added"));
+        assert!(removal.contains("reopen the saved vault"));
+        assert!(screen.input.is_empty() && service.locked());
+        assert!(matches!(
+            client.run("retire", &mut Screen::answers(&["no"])).await,
+            Err(Error::Storage(Failure::ChangeDeclined))
+        ));
+        assert!(service.locked() && status(&root).await.storage);
+        assert_eq!(
+            client.run("status", &mut Screen::default()).await.unwrap(),
+            (Report::Verified, true)
+        );
+        let mut loss = Screen::answers(&["yes", "y"]);
+        let (report, hosted) = client.run("retire", &mut loss).await.unwrap();
+        assert_eq!((report, hosted), (Report::Retired, true));
+        assert!(loss.text.contains("Permanent loss") && loss.input.is_empty());
+        assert_eq!(loss.text.matches("reopen the saved vault").count(), 1);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        write_report(report, hosted, &mut out, &mut err).unwrap();
+        assert!(out.is_empty() && String::from_utf8(err).unwrap().contains("not guaranteed"));
+        let idle = status(&root).await;
+        assert!(idle.host && !idle.storage && !service.locked());
+        assert!(!dir.0.join("account/store").exists());
+        assert_eq!(client.opens.load(Ordering::SeqCst), 0);
+        service.vault.verify_uninitialized().unwrap();
+        stop(&root).await;
+    };
+    timeout(WAIT, async {
+        tokio::join!(biased; host(&root, service.account()), commands);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn declining_the_second_vault_step_is_not_a_rotation_receipt_or_a_standalone_retry() {
+    let dir = PrivateDir::new();
+    let root = dir.0.join("c");
+    let service = Fixture::new(&dir);
+    let client = Fixture::new(&dir);
+    if client.anchor.is_none() {
+        return;
+    }
+    let commands = async {
+        client
+            .run("init", &mut Screen::setup("y", "y"))
+            .await
+            .unwrap();
+        let mut screen = Screen::answers(&["yes", "yes", ""]);
+        let Err(Error::StorageChange(Failure::Cancelled, guidance)) =
+            client.run("rotate", &mut screen).await
+        else {
+            panic!("expected incomplete rotation");
+        };
+        assert!(guidance.contains("cleanup only"));
+        assert_eq!(screen.text.matches("reopen the saved vault").count(), 2);
+        assert_eq!(client.opens.load(Ordering::SeqCst), 0);
+        assert!(!service.locked() && status(&root).await.host);
+        stop(&root).await;
     };
     timeout(WAIT, async {
         tokio::join!(biased; host(&root, service.account()), commands);

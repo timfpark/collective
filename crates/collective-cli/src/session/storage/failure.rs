@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub(crate) enum Failure {
     Terminal,
+    ChangeTerminal,
     Declined,
+    ChangeDeclined,
+    Retiring,
     Already,
     Location,
     Enrollment,
@@ -83,7 +86,14 @@ impl Failure {
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Terminal => "Run collective storage init in a terminal first.",
+            Self::ChangeTerminal => {
+                "Changing or retiring storage requires confirmation in a terminal."
+            }
             Self::Declined => "Storage not prepared. Nothing written.",
+            Self::ChangeDeclined => "Storage change declined. Nothing changed.",
+            Self::Retiring => {
+                "Store retirement incomplete. Normal use is blocked. Run collective storage retire with the same paths to review and finish removal."
+            }
             Self::Already => "Already initialized. Run collective storage status.",
             Self::Location => {
                 "Cannot safely access account storage. Check the account, machine, volume and private permissions. Preserve both sides. Recover the original store and key or restore a verified backup."

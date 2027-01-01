@@ -15,7 +15,6 @@ use super::{corrupt, io_error, optional, sync, sync_dir};
 use crate::{PrivateDirectory, Result};
 
 pub(super) const DATA: &str = "data";
-pub(super) const WAL: &str = "data-wal";
 pub(super) const COPY: &str = "replay";
 pub(super) const COPY_WAL: &str = "replay-wal";
 const SCHEMA: &str = "CREATE TABLE kv(k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID, STRICT";
@@ -126,18 +125,18 @@ pub(super) struct Files {
     pub(super) dir: PrivateDirectory,
     pub(super) data: File,
     pub(super) wal: File,
-    copy: bool,
+    pub(super) name: String,
 }
 
 impl Files {
-    pub(super) fn existing(dir: PrivateDirectory) -> Result<Self> {
-        let data = optional(&dir, DATA)?.ok_or(LocalStoreError::OutcomeUnknown)?;
-        let wal = optional(&dir, WAL)?.ok_or(LocalStoreError::OutcomeUnknown)?;
+    pub(super) fn existing(dir: PrivateDirectory, name: String) -> Result<Self> {
+        let data = optional(&dir, &name)?.ok_or(LocalStoreError::OutcomeUnknown)?;
+        let wal = optional(&dir, &format!("{name}-wal"))?.ok_or(LocalStoreError::OutcomeUnknown)?;
         let files = Self {
             dir,
             data,
             wal,
-            copy: false,
+            name,
         };
         files.check()?;
         Ok(files)
@@ -148,26 +147,23 @@ impl Files {
             dir,
             data,
             wal,
-            copy: true,
+            name: COPY.to_owned(),
         }
-    }
-
-    fn name(&self) -> &'static str {
-        if self.copy { COPY } else { DATA }
     }
 
     pub(super) fn check(&self) -> Result<()> {
         self.dir
-            .recheck_file(self.name(), &self.data)
+            .recheck_file(&self.name, &self.data)
             .map_err(io_error)?;
-        let name = if self.copy { COPY_WAL } else { WAL };
-        self.dir.recheck_file(name, &self.wal).map_err(io_error)?;
-        Self::check_sidecars(&self.dir, self.name())
+        self.dir
+            .recheck_file(&format!("{}-wal", self.name), &self.wal)
+            .map_err(io_error)?;
+        Self::check_sidecars(&self.dir, &self.name)
     }
 
     fn check_sidecars(dir: &PrivateDirectory, name: &str) -> Result<()> {
         // The only rollback journal is the initial WAL transition, before
-        // any head exists. EXCLUSIVE mode never uses a shared WAL index.
+        // selection. EXCLUSIVE mode never uses a shared WAL index.
         for suffix in ["-journal", "-shm"] {
             if optional(dir, &format!("{name}{suffix}"))?.is_some() {
                 return Err(LocalStoreError::OutcomeUnknown);
@@ -199,40 +195,51 @@ impl Database {
         Ok(conn)
     }
 
-    pub(super) fn create(dir: PrivateDirectory, root: &[u8]) -> Result<Self> {
-        Files::check_sidecars(&dir, DATA)?;
-        if optional(&dir, WAL)?.is_some() {
+    pub(super) fn create(
+        dir: PrivateDirectory,
+        name: String,
+        reserved: u64,
+        populate: impl FnOnce(&Connection) -> Result<Arc<[u8]>>,
+    ) -> Result<(Self, Arc<[u8]>)> {
+        Files::check_sidecars(&dir, &name)?;
+        let wal_name = format!("{name}-wal");
+        if optional(&dir, &wal_name)?.is_some() {
             return Err(LocalStoreError::OutcomeUnknown);
         }
-        let data = dir.create_file(DATA).map_err(io_error)?;
+        let data = dir.create_file(&name).map_err(io_error)?;
         sync(&data)?;
         sync_dir(&dir)?;
-        let mut conn = Self::connect(&dir, DATA, &data, true)?;
+        let mut conn = Self::connect(&dir, &name, &data, true)?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql_error)?;
         tx.execute(SCHEMA, []).map_err(sql_error)?;
-        tx.execute("INSERT INTO kv VALUES(x'',?1)", [root])
+        let root = populate(&tx)?;
+        tx.execute("INSERT INTO kv VALUES(x'',?1)", [root.as_ref()])
             .map_err(sql_error)?;
+        // Dirty pages cannot spill before commit.
+        if page_count(&tx)? > reserved {
+            return Err(full(PAGE_SIZE));
+        }
         // The native Unix VFS inherits the checked 0600 mode for the
         // initial journal and WAL. Persist the transition and both names.
-        let wal = dir.open_file(WAL).map_err(io_error)?;
+        let wal = dir.open_file(&wal_name).map_err(io_error)?;
         let files = Files {
             dir,
             data,
             wal,
-            copy: false,
+            name,
         };
         files.check()?;
         sync(&files.data)?;
         sync_dir(&files.dir)?;
         tx.commit().map_err(|_| LocalStoreError::OutcomeUnknown)?;
-        Ok(Self { conn, files })
+        Ok((Self { conn, files }, root))
     }
 
     pub(super) fn open(files: Files) -> Result<Self> {
         files.check()?;
-        let conn = Self::connect(&files.dir, files.name(), &files.data, false)?;
+        let conn = Self::connect(&files.dir, &files.name, &files.data, false)?;
         files.check()?;
         let valid: bool = conn
             .query_row(

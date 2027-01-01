@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "linux")]
 use super::enrollment::Fields;
-use super::{Failure, Target, terminal};
+use super::{Change, Failure, Target, terminal};
 
-const USAGE: &str = "Expected 'collective storage init' or 'collective storage status' with valid storage options. Never supply a password, key or vault filename.";
+const USAGE: &str = "Expected 'collective storage init', 'storage status', 'storage rotate' or 'storage retire' with valid storage options. Never supply a password, key or vault filename.";
 const SIZE: &str = "Use positive whole bytes, MiB or GiB. The disk limit must cover the logical limit and be at least 4 MiB. Check for overflow.";
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -91,21 +91,24 @@ pub(super) struct Setup {
     pub fields: Fields,
 }
 
+pub(super) enum Intent {
+    Status,
+    Init(Setup),
+    Change(Change),
+}
+
 pub(crate) struct Command {
     account: Option<PathBuf>,
     #[cfg(target_os = "linux")]
     enrollment: Option<PathBuf>,
-    pub(super) setup: Option<Setup>,
+    pub(super) intent: Intent,
     pub(super) non_interactive: bool,
 }
 
 impl Command {
     pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self, &'static str> {
-        let init = match args.next().as_deref().and_then(|s| s.to_str()) {
-            Some("init") => true,
-            Some("status") => false,
-            _ => return Err(USAGE),
-        };
+        let verb = args.next().ok_or(USAGE)?;
+        let init = verb == "init";
         let (mut account, mut non_interactive) = (None, false);
         let (mut logical, mut disk) = (None, None);
         #[cfg(target_os = "linux")]
@@ -139,23 +142,33 @@ impl Command {
                 _ => return Err(USAGE),
             }
         }
-        let limits = Ceilings::new(logical, disk).ok_or(SIZE)?;
+        let intent = match verb.to_str() {
+            Some("status") => Intent::Status,
+            Some("rotate") => Intent::Change(Change::Rotate),
+            Some("retire") => Intent::Change(Change::Retire),
+            Some("init") => Intent::Init(Setup {
+                limits: Ceilings::new(logical, disk).ok_or(SIZE)?,
+                #[cfg(target_os = "linux")]
+                fields,
+            }),
+            _ => return Err(USAGE),
+        };
         Ok(Self {
             account,
             #[cfg(target_os = "linux")]
             enrollment,
-            setup: init.then_some(Setup {
-                limits,
-                #[cfg(target_os = "linux")]
-                fields,
-            }),
+            intent,
             non_interactive,
         })
     }
 
     pub(crate) fn require_terminal(&self) -> Result<(), Failure> {
-        if self.setup.is_some() && (self.non_interactive || !terminal()) {
-            return Err(Failure::Terminal);
+        if self.non_interactive || !terminal() {
+            match self.intent {
+                Intent::Status => {}
+                Intent::Init(_) => return Err(Failure::Terminal),
+                Intent::Change(_) => return Err(Failure::ChangeTerminal),
+            }
         }
         Ok(())
     }

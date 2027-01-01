@@ -297,6 +297,52 @@ fn reopens_the_checkpoint_and_retires_only_the_named_generation() {
 }
 
 #[test]
+fn failed_removal_survives_normal_saves_and_explicit_retirement_is_scoped() {
+    use crate::objects::{FsLocalStore, ObjectStore, PendingRotation, Rotation, tests};
+    use collective_storage::MetadataNamespace;
+
+    tests::with_account(|dir, path| {
+        let items = Arc::new(Mutex::new(Items::default()));
+        let keys = MacKeychain::connect(items.clone()).unwrap();
+        let store =
+            FsLocalStore::new(ObjectStore::create_confirmed(dir, &keys, tests::LIMITS).unwrap());
+        let first = store.checkpoint().unwrap().identity;
+        items.lock().unwrap().keep_deleted = true;
+        assert_eq!(store.rotate(&keys), Err(LocalStoreError::OutcomeUnknown));
+        let mut recovered = ObjectStore::open(dir, &keys).unwrap();
+        let ns = MetadataNamespace::from_static("draft");
+        recovered
+            .put_metadata(&ns, b"note", b"keep".as_slice().into())
+            .unwrap();
+        recovered.flush().unwrap();
+        drop(recovered);
+        let open = || FsLocalStore::new(ObjectStore::open(dir, &keys).unwrap());
+        let store = open();
+        let selected = store.checkpoint().unwrap();
+        assert_ne!(selected.identity, first);
+        let pending = PendingRotation::ReplacementSelected;
+        assert_eq!(store.pending_rotation().unwrap(), Some(pending));
+        assert_eq!(items.lock().unwrap().entries.len(), 2);
+        items.lock().unwrap().keep_deleted = false;
+        assert_eq!(store.rotate(&keys).unwrap(), Rotation::Cleaned(pending));
+        assert_eq!(store.checkpoint().unwrap(), selected);
+        assert_eq!(
+            keys.unlock(first).err(),
+            Some(ProtectionError::MissingKey.into())
+        );
+
+        let unrelated = keys.provision(Some(selected.identity)).unwrap();
+        let untouched = path.with_file_name("other");
+        std::fs::write(&untouched, b"unrelated file").unwrap();
+        store.retire(&keys).unwrap();
+        assert!(!path.exists());
+        unrelated.recheck().unwrap();
+        assert_eq!(items.lock().unwrap().entries.len(), 1);
+        assert_eq!(std::fs::read(untouched).unwrap(), b"unrelated file");
+    });
+}
+
+#[test]
 fn inventory_scans_batch_keychain_reads_and_stop_on_revocation() {
     // Entry and exit, plus eight 256-row batches or two cumulative MiB.
     for (count, size, expected_reads) in [(2049_u32, 32, 10), (5, 512 * 1024, 4)] {
