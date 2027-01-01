@@ -15,7 +15,7 @@ use collective_runtime::{BoxFuture, CancellationToken, Clock};
 use collective_sim::{HostId, HostNetworkTelemetry, SimLocalStore, SimPeerTransport};
 use collective_storage::{LocalStore, LocalStoreError, MetadataNamespace, StorageUsage};
 
-use crate::traffic::{Origin, Probe};
+use crate::traffic::{Origin, Probe, repair::absence::Diagnostic};
 
 use super::placement::{
     DepartureWaveError, HostDepartureCapacitySnapshot, MAX_PLACEMENT_SEARCH_NODES,
@@ -190,6 +190,8 @@ struct ActiveEditTracker {
 
 struct Stage2ObserverState {
     traffic: Option<Probe>,
+    diagnostic: Option<Diagnostic>,
+    isolated: Option<HostId>,
     fairness: Option<fairness::Capture>,
     honest_stores: BTreeMap<HostId, SimLocalStore>,
     honest_transports: BTreeMap<HostId, SimPeerTransport>,
@@ -293,6 +295,13 @@ impl Stage2ObserverState {
     }
 
     fn record_diagnostics_locked(&mut self, at_ns: u64) {
+        if let Some(reference) = &self.diagnostic {
+            reference.update(
+                self.sleeping_hosts.iter().map(|id| id.to_peer_id()),
+                self.isolated.map(|id| id.to_peer_id()),
+                self.departed_hosts.iter().map(|id| id.to_peer_id()),
+            );
+        }
         self.record_replicas(at_ns);
         self.record_storage_breakdown(at_ns);
     }
@@ -483,6 +492,8 @@ impl Stage2Observer {
         Self {
             inner: Arc::new(Mutex::new(Stage2ObserverState {
                 traffic: None,
+                diagnostic: None,
+                isolated: None,
                 fairness: None,
                 honest_stores,
                 honest_transports,
@@ -523,6 +534,19 @@ impl Stage2Observer {
             .lock()
             .expect("stage2 observer lock poisoned")
             .traffic = Some(probe);
+    }
+
+    pub(crate) fn enable_diagnostic(&self, reference: Diagnostic) {
+        self.inner
+            .lock()
+            .expect("stage2 observer lock poisoned")
+            .diagnostic = Some(reference);
+    }
+
+    pub(crate) fn on_isolation(&self, host: Option<HostId>, at_ns: u64) {
+        let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
+        state.isolated = host;
+        state.record_diagnostics_locked(at_ns);
     }
 
     #[cfg(test)]

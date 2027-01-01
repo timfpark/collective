@@ -21,6 +21,10 @@ durable copies (`k_target`, default 3), discovery, and scheduling.
   pull intent, verification and staging, not actual remote holdings or
   durability. The [repair experiment](../../../collective-sim-cli/docs/external/repair-experiment.md)
   checks those separately.
+- Only the simulator requests the non-default `replication-trial` feature.
+  Its [absence diagnostic](../../../collective-sim-cli/docs/external/absence-experiment.md)
+  can defer one automatic pull on an empty disk. This is not a failure
+  detector. Ordinary hosts install no deferral.
 
 Whole-DAG replication remains the Stage 2 default. For opt-in full-copy shard
 replication, see [shard admission and replication](./shard.md).

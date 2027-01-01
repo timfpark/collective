@@ -70,6 +70,8 @@ and `durable_byte_ns` with [all storage](./storage-experiment.md).
 Surplus byte-hours charge each extra copy only while above target.
 Surplus is not permission to delete. To isolate the effect of a slower
 link or a different timeout, run the [matched sensitivity trials](./sensitivity-experiment.md).
+To measure the effect of knowing why a peer went away without changing
+placement, run the [absence experiment](./absence-experiment.md).
 For the small fault and timing fixtures, run:
 
 ```sh

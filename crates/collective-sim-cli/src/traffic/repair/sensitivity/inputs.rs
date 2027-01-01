@@ -33,6 +33,39 @@ pub(super) struct Trial {
     pub fixed: Json,
 }
 
+pub(in crate::traffic::repair) fn freeze_demand(
+    manifest: &mut ScenarioManifest,
+    seed: u64,
+    spacing: u64,
+) -> Result<Vec<Json>, Error> {
+    let mut requests = seeded_requests(manifest, seed);
+    let mut demand = Vec::new();
+    let warm = manifest.windows.t_warm_ns();
+    for request in &mut requests {
+        let ReadTarget::DagLeaf { leaf_index } = request.target else {
+            return Err("expected a DAG read".into());
+        };
+        if !manifest.windows.is_read_eligible(request.at_ns) {
+            return Err("sensitivity requires eligible reads".into());
+        }
+        request.at_ns = warm + (request.at_ns - warm) * spacing;
+        if !manifest.windows.is_read_eligible(request.at_ns) {
+            return Err("spaced read outside measurement".into());
+        }
+        demand.push(Json::Array(vec![
+            Json::uint(request.at_ns),
+            count(request.reader_host),
+            count(leaf_index),
+        ]));
+    }
+    manifest.workload = Some(WorkloadSpec {
+        requests,
+        periodic: None,
+        random: None,
+    });
+    Ok(demand)
+}
+
 impl Trial {
     pub fn new(source: &LoadedScenario, case: &str, seed: u64) -> Result<Self, Error> {
         let mut manifest = source.manifest.clone();
@@ -52,26 +85,7 @@ impl Trial {
             return Err("expected one retained edition initially at target".into());
         }
 
-        let requests = seeded_requests(&manifest, seed);
-        let mut demand = Vec::new();
-        for request in &requests {
-            let ReadTarget::DagLeaf { leaf_index } = request.target else {
-                return Err("expected a DAG read".into());
-            };
-            if !manifest.windows.is_read_eligible(request.at_ns) {
-                return Err("sensitivity requires eligible reads".into());
-            }
-            demand.push(Json::Array(vec![
-                Json::uint(request.at_ns),
-                count(request.reader_host),
-                count(leaf_index),
-            ]));
-        }
-        manifest.workload = Some(WorkloadSpec {
-            requests,
-            periodic: None,
-            random: None,
-        });
+        let demand = freeze_demand(&mut manifest, seed, 1)?;
 
         let end = manifest.windows.t_end_ns();
         let second = 1_000_000_000;

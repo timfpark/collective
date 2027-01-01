@@ -12,7 +12,7 @@
 //!   output for `run`, `smoke`, `full`, `holdout`, `shard-experiment`, `recovery-experiment`,
 //!   `library-replay`, `filesystem-read`, `filesystem-corpus`, `membership-experiment`, `filesystem-experiment`, `directory-experiment`,
 //!   `filesystem-benchmark`, `compression-experiment`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
-//!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`, `hosting-experiment`, `repair-experiment`, `sensitivity-experiment`, `fairness-experiment`,
+//!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`, `hosting-experiment`, `repair-experiment`, `absence-experiment`, `sensitivity-experiment`, `fairness-experiment`,
 //!   `publication-experiment`, `catch-up-experiment`, `recipient-experiment`, `content-encryption-experiment`, `dpc-experiment`,
 //!   `calendar-experiment`, `population-experiment`, `compare`, `product-evidence`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
@@ -240,6 +240,15 @@ fn main() -> ExitCode {
         Ok(CliCommand::RepairExperiment { seeds, output }) => {
             finish_experiment(traffic::repair::execute(&seeds, output.as_deref()))
         }
+        Ok(CliCommand::AbsenceExperiment {
+            seeds,
+            run_dir,
+            output,
+        }) => finish_experiment(traffic::repair::absence::execute(
+            seeds,
+            run_dir.as_deref(),
+            output.as_deref(),
+        )),
         Ok(CliCommand::SensitivityExperiment(args)) => finish_experiment(args.execute()),
         Ok(CliCommand::FairnessExperiment { seeds, output }) => {
             finish_experiment(stage2::fairness::execute(&seeds, output.as_deref()))

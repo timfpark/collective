@@ -76,3 +76,20 @@ pub enum ReplicationEvent {
 /// Synchronous, output-only diagnostics: tracked root, object and local event.
 /// Do not block or reenter the host. No callback result can direct replication.
 pub type ReplicationObserver = dyn Fn(&Cid, &Cid, ReplicationEvent) + Send + Sync;
+
+/// Experiment only. Observe successful root replies, including negatives.
+/// After all ordinary probes, an empty, non-volunteering destination may
+/// defer one automatic pull until its next normal pass. This cannot supply
+/// a holder, change a claim, wake a host or mark a root healthy.
+#[cfg(feature = "replication-trial")]
+pub trait DiagnosticDeferral: Send + Sync {
+    fn reply(&self, root: &Cid, peer: &collective_transport::PeerId, complete: bool);
+
+    fn defer(
+        &self,
+        root: &Cid,
+        present: &[collective_transport::PeerId],
+        complete: usize,
+        target: usize,
+    ) -> bool;
+}
