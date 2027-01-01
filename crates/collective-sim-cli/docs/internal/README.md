@@ -57,6 +57,8 @@ The optional [traffic](../external/traffic-experiment.md),
 path and check the result against an unmetered replay.
 The [90-day calendar](./stage2.md#replay-a-synthetic-calendar) uses the
 same simulator and lifecycle actions outside the scorecard suites.
+The [population trial](./stage2.md#compare-correlated-availability)
+uses those actions to separate local uptime from verified service.
 
 ## Read a library citation
 

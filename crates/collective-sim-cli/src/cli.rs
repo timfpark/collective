@@ -134,6 +134,10 @@ pub enum CliCommand {
         output: Option<PathBuf>,
     },
     CalendarExperiment(calendar::Args),
+    PopulationExperiment {
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
     ShardExperiment(Box<ExperimentArgs>),
     Compare(CompareArgs),
     ProductEvidence(product::Args),
@@ -300,6 +304,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli recipient-experiment [--seeds <list> | --benchmark <mlkem768|xwing>] [--output <json>]\n  \
      collective-sim-cli content-encryption-experiment [--local] [--output <json>]\n  \
      collective-sim-cli calendar-experiment --run-dir <dir> [--seeds <list>] [--partition <I/N> | --check]\n  \
+     collective-sim-cli population-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli shard-experiment <smoke|full|holdout> --vary <factor> --output <json> [--jobs <n>] [--target-bytes <n>] [--scenario <name>]... [--seeds <list>] [--shape <deep|wide>]\n  \
      collective-sim-cli recovery-experiment <smoke|full|holdout> --output <json> [--k <sources>] [--m <parity>] [--hot-replicas <n>] [--boundary-tier <off|coded|full>] [--jobs <n>] [--scenario <name>]... [--seeds <list>]\n  \
      collective-sim-cli compare --baseline <path> --candidate <path> --thresholds <path> [--markdown-out <path>] [--json-out <path>] [--allow-rebaseline-audit]\n  \
@@ -362,6 +367,7 @@ pub fn usage_text() -> &'static str {
        traffic-experiment         Attribute Stage 2 smoke traffic by initiating work and charged interface\n  \
        repair-experiment          Match whole-DAG repair decisions to durable copies and wire costs\n  \
        fairness-experiment        Measure per-host capacity and sender load on the Stage 2 smoke control\n  \
+       population-experiment      Replay 90 days of correlated availability, contact observations and capacity\n  \
        publication-experiment     Compare separate and public-only blog histories (fixed 20 pairs; no --seeds)\n  \
        catch-up-experiment        Compare fixed, following and every-release blog reads (fixed 20 pairs; no --seeds)\n  \
        recipient-experiment       With --features recipient-trial: compare synthetic offline grants; --benchmark measures one profile locally instead\n  \
@@ -496,6 +502,7 @@ where
         | "traffic-experiment"
         | "repair-experiment"
         | "fairness-experiment"
+        | "population-experiment"
         | "publication-experiment"
         | "catch-up-experiment"
         | "content-encryption-experiment"
@@ -506,7 +513,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'repair-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'filesystem-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'repair-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -737,6 +744,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
         "traffic-experiment" => CliCommand::TrafficExperiment { seeds, output },
         "repair-experiment" => CliCommand::RepairExperiment { seeds, output },
         "fairness-experiment" => CliCommand::FairnessExperiment { seeds, output },
+        "population-experiment" => CliCommand::PopulationExperiment { seeds, output },
         "reconnect-experiment" => CliCommand::ReconnectExperiment {
             seeds,
             output,

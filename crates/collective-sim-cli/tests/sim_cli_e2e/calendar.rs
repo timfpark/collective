@@ -129,3 +129,137 @@ fn calendar_partitions_resume_only_replayed_pairs_and_match_an_independent_run()
     fs::remove_file(tor).unwrap();
     reject(&[], "incomplete");
 }
+
+#[test]
+#[ignore = "explicit paired population trial outside PR Smoke"]
+fn population_replays_matched_cases_with_frozen_learning_and_physical_capacity() {
+    let temp = TempTestDir::new("population");
+    let run = |file| {
+        let path = temp.path(file);
+        let output = Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args(["population-experiment", "--seeds=1000", "--output"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_compare_succeeded("population experiment", &output);
+        fs::read_to_string(path).unwrap()
+    };
+    let bytes = run("first.json");
+    assert_eq!(bytes, run("replay.json"));
+    let json = TestJson::parse_and_assert_canonical_key_order(&bytes);
+    let runs = json.obj()["runs"].arr();
+    assert_eq!(runs.len(), 20);
+    let periods = |case: &str, profile: &str| {
+        let row = runs
+            .iter()
+            .map(TestJson::obj)
+            .find(|row| row["case"].as_str() == case && row["profile"].as_str() == profile)
+            .unwrap();
+        row["result"].obj()["periods"].obj()
+    };
+    for [direct, tor] in runs.as_chunks::<2>().0 {
+        let (direct, tor) = (direct.obj(), tor.obj());
+        assert_eq!(direct["case"], tor["case"]);
+        assert_eq!(direct["schedule_sha256"], tor["schedule_sha256"]);
+        assert_ne!(
+            direct["result"].obj()["trace_sha256"],
+            tor["result"].obj()["trace_sha256"]
+        );
+        for row in [direct, tor] {
+            assert_eq!(row["demand_sha256"], runs[0].obj()["demand_sha256"]);
+            let result = row["result"].obj();
+            let windows = result["periods"].obj();
+            let learning = windows["learning"].obj();
+            let scoring = windows["scoring"].obj();
+            assert_eq!(learning["days"].as_u64(), 28);
+            assert_eq!(scoring["start_day"].as_u64(), 28);
+            assert_eq!(scoring["days"].as_u64(), 62);
+            if row["case"].as_str() != "no_outage" {
+                let reference = periods("normal", row["profile"].as_str());
+                assert_eq!(windows["learning"], reference["learning"]);
+            }
+            for key in ["tx_bytes", "rx_bytes"] {
+                let cold = windows["cold_start"].obj()["observations"].obj()[key].as_u64();
+                let learn = learning["observations"].obj()[key].as_u64();
+                assert!(cold > 0 && learn > cold);
+                assert_eq!(
+                    learn + scoring["observations"].obj()[key].as_u64(),
+                    result[&format!("total_{key}")].as_u64()
+                );
+            }
+
+            let c = scoring["cohorts"].obj();
+            let home = c["home_server"].obj();
+            let office = c["weekday_desktop"].obj();
+            let disks = scoring["reachable_disk_minutes"].as_u64();
+            assert_eq!(
+                scoring["reachable_contact_minutes"].as_u64(),
+                disks + home["reachable_minutes"].as_u64()
+            );
+            assert_eq!(
+                disks,
+                scoring["reachable_domain_minutes"].as_u64()
+                    + home["reachable_overlap_minutes"].obj()["laptop"].as_u64()
+                    + office["reachable_overlap_minutes"].obj()["matched_desktop"].as_u64()
+            );
+            let rural = c["rural_host"].obj();
+            assert_eq!(
+                rural["available_upload_bytes"].as_u64(),
+                rural["reachable_minutes"].as_u64() * 60 * 512_000 / 8
+            );
+            let late = c["irregular_volunteer"].obj();
+            assert_eq!(late["unlisted"].as_u64(), 7 * 4);
+            assert_eq!(late["no_history"], late["observed"]);
+            let phone = c["phone"].obj();
+            assert!(phone["unsampled"].as_u64() > phone["observed"].as_u64());
+            let observed: u64 = c.values().map(|s| s.obj()["observed"].as_u64()).sum();
+            let totals = scoring["observations"].obj();
+            assert_eq!(
+                observed,
+                totals["verified"].as_u64()
+                    + totals["unreachable"].as_u64()
+                    + totals["timed_out"].as_u64()
+            );
+        }
+    }
+
+    let score = |case: &str| periods(case, "tor")["scoring"].obj()["cohorts"].obj();
+    let normal = score("normal");
+    let rural = normal["rural_host"].obj();
+    let no_outage = score("no_outage")["rural_host"].obj();
+    assert_eq!(rural["awake_minutes"], no_outage["awake_minutes"]);
+    assert!(rural["route_transitions"].as_u64() > no_outage["route_transitions"].as_u64());
+    assert!(rural["spare_byte_minutes"].as_u64() < no_outage["spare_byte_minutes"].as_u64());
+    let twin = normal["matched_desktop"].obj();
+    let holiday = score("holiday")["matched_desktop"].obj();
+    assert_eq!(
+        twin["awake_minutes"].as_u64() - holiday["awake_minutes"].as_u64(),
+        5 * 9 * 60
+    );
+    let changed = score("changed_routine")["matched_desktop"].obj();
+    assert_eq!(twin["awake_minutes"], changed["awake_minutes"]);
+    assert_eq!(
+        twin["awake_overlap_minutes"].obj()["weekday_desktop"],
+        twin["awake_minutes"]
+    );
+    assert_eq!(
+        changed["awake_overlap_minutes"].obj()["weekday_desktop"].as_u64(),
+        0
+    );
+    assert!(changed["correct_predictions"].as_u64() < twin["correct_predictions"].as_u64());
+    let home = normal["home_server"].obj();
+    let power = score("household_outage")["home_server"].obj();
+    let isp = score("isp_outage")["home_server"].obj();
+    assert_eq!(home["awake_minutes"], isp["awake_minutes"]);
+    assert_eq!(
+        home["awake_minutes"].as_u64() - power["awake_minutes"].as_u64(),
+        48 * 60
+    );
+    assert_eq!(power["reachable_minutes"], isp["reachable_minutes"]);
+    let lost = score("silent_loss")["institutional_server"].obj();
+    let withdrawn = score("explicit_withdrawal")["institutional_server"].obj();
+    assert_eq!(lost["verified"], withdrawn["verified"]);
+    assert!(lost["observed"].as_u64() > withdrawn["observed"].as_u64());
+    assert!(lost["held_minutes"].as_u64() < withdrawn["held_minutes"].as_u64());
+}

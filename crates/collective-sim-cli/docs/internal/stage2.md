@@ -32,6 +32,29 @@ For [blog catch-up](../external/catch-up-experiment.md), `during_absence`
 expands one away window through the return instant. Include the wake
 at day 90 without extending the ordinary calendar's scoring period.
 
+## Compare correlated availability
+
+The [population recipe](../../src/runner/lifecycle/calendar/population/fixture.rs)
+uses the same half-open windows and link cuts. Keep the clock, contact
+order and profile-specific aliases on separate random streams. The
+[driver](../../src/runner/lifecycle/calendar/population/mod.rs) hashes the
+offered order before filtering contacts. Resolve aliases below the reader
+to one simulated disk. Close a period before applying actions at its end;
+apply all actions before probing at that minute.
+
+Only [the scorer](../../src/runner/lifecycle/calendar/population/score.rs)
+joins actual power, both directions of each route, headroom and shared
+failure domains. [History](../../src/runner/lifecycle/calendar/population/history.rs)
+gets only the calendar's `Observation`, never a missing sample, outage
+cause, group or next transition. See the [paired cases and replay](../external/population-experiment.md)
+and run the [microcases](../../src/runner/lifecycle/calendar/population/tests.rs)
+and [process tests](../../tests/sim_cli_e2e/calendar.rs) together:
+
+```sh
+cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
+  --test sim_cli_e2e calendar -- --include-ignored
+```
+
 ## Count storage and surviving data
 
 - [`SamplingLocalStore`](../../src/stage2/observer.rs) wraps `SimLocalStore`

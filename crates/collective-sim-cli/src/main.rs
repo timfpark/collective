@@ -14,7 +14,7 @@
 //!   `filesystem-benchmark`, `compression-experiment`, `filesystem-shard-experiment`, `bootstrap-experiment`, `reconnect-experiment`,
 //!   `transfer-experiment`, `replica-experiment`, `storage-experiment`, `traffic-experiment`, `repair-experiment`, `fairness-experiment`,
 //!   `publication-experiment`, `catch-up-experiment`, `recipient-experiment`, `content-encryption-experiment`, `dpc-experiment`,
-//!   `calendar-experiment`, `compare`, `product-evidence`, `record`, and `history`.
+//!   `calendar-experiment`, `population-experiment`, `compare`, `product-evidence`, `record`, and `history`.
 //! - `bootstrap`: paired first-peer searches and verified library reads after churn.
 //! - `reconnect`: verified returns to a known service with and without scoped updates.
 //! - `milestone` (`src/milestone/`): ADR 0008 milestone snapshot recording
@@ -252,6 +252,9 @@ fn main() -> ExitCode {
             filesystem::corpus::content::execute(local, output.as_deref()),
         ),
         Ok(CliCommand::CalendarExperiment(args)) => finish_experiment(args.execute()),
+        Ok(CliCommand::PopulationExperiment { seeds, output }) => finish_experiment(
+            runner::calendar::population::execute(&seeds, output.as_deref()),
+        ),
         Ok(CliCommand::ShardExperiment(args)) => finish_experiment(experiment::execute(&args)),
         Ok(CliCommand::Compare(args)) => execute_compare(&args),
         Ok(CliCommand::ProductEvidence(args)) => finish_experiment(args.execute()),
