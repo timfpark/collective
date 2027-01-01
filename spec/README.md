@@ -16,8 +16,8 @@ and produce identical bytes
 - [`vectors/`](./vectors/README.md) — raw binary fixtures and structured hex
   **test vectors** (example inputs paired with exact expected bytes and content
   identifiers).
-- [`verifiers/`](./verifiers/) — independent readers that check the published
-  examples without using Collective's Rust implementation.
+- [`verifiers/`](./verifiers/) — independent readers and candidate fixture
+  checks that run without using Collective's Rust implementation.
 
 ## Check the frozen public formats
 
@@ -33,6 +33,25 @@ It checks the frozen mappings, verifies the original bytes before parsing,
 reconstructs the objects from their fields and checks history walks and
 the first failure of each negative example. No package install, Rust build
 or network access is needed. [The full check](../tools/check) runs both suites.
+
+## Check the candidate public filesystem
+
+The [candidate](./formats/candidate-public-filesystem-v1.md) specifies
+[ADR 0046](../docs/adrs/0046-adaptive-public-filesystem.md)'s layout on
+the frozen object framing. Its [offline examples](./vectors/candidate-public-filesystem-v1/README.md)
+use a test namespace only. They do not change the preview or authorize
+durable filesystem writes.
+
+```sh
+node --test spec/verifiers/candidate-public-filesystem.test.mjs
+```
+
+`./tools/check-spec-conformance` includes these checks. They exercise
+canonical cuts, directory proofs, byte ranges and exact reachable bytes
+after edits. They share fixture helpers and are **not** independent
+qualification. The implementation (#351), separate verification (#352)
+and [review of final bytes](../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers)
+remain required.
 
 ## Check public object reads
 
