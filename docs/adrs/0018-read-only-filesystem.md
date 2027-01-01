@@ -17,6 +17,9 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amended 2027-01-01 by
+[ADR 0046](./0046-adaptive-public-filesystem.md)
+
 **Resolve names from one chosen directory in one immutable edition.**
 A directory maps names to files and directories. A file gives its byte
 length and either holds the bytes itself or orders references to data
@@ -35,7 +38,9 @@ code. The draft limits do not select a durable layout, file chunking
 algorithm or large directory index. Writable overlays and native mounts
 are separate decisions.
 
-Status: Accepted
+*ADR 0046 selects the layout for durable public editions. It extends
+lookup to verified page proofs without certifying unvisited pages.
+The single-object limits and examples below still describe the draft.*
 
 ## What identifies a path?
 

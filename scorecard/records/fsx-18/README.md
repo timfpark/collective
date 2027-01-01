@@ -12,12 +12,12 @@ both serial limits. The qualifying layout keeps each directory and file
 manifest flat until it outgrows that format.
 
 This [protected experiment](https://github.com/timfpark/collective/issues/589)
-informs a [separate human decision on adoption (#218)](https://github.com/timfpark/collective/issues/218).
-That decision still needs [the user trial](https://github.com/timfpark/collective/issues/209)
-and real small-machine and cold-storage checks.
-[Durable specification work](https://github.com/timfpark/collective/issues/350)
-remains gated. Keep the preview, whole-DAG replication and scorecard
-unchanged.
+and the separate [FSX-19 hardware measurements](https://github.com/timfpark/collective/issues/218#issuecomment-8289377247)
+informed [ADR 0046](../../../docs/adrs/0046-adaptive-public-filesystem.md).
+[ADR 0044](../../../docs/adrs/0044-defer-newcomer-trial-from-filesystem-gate.md)
+deferred [the user trial](https://github.com/timfpark/collective/issues/209).
+[Specification](https://github.com/timfpark/collective/issues/350)
+is separate. Keep the preview, whole-DAG replication and scorecard unchanged.
 
 ## Serial layouts first
 
