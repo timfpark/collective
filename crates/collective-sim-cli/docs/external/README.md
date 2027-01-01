@@ -53,6 +53,7 @@ To inspect a measure before it has a floor, use the separate
 [`product-evidence` commands](./reports.md#opt-in-product-evidence).
 Choose the synthetic example, [upload fairness by cohort](./fairness-experiment.md#score-fairness-by-cohort),
 [retained access after revocation](./reports.md#retained-access-and-revocation),
+[simulated reader linkability](./reports.md#simulated-reader-linkability),
 [snapshot switching](./membership-experiment.md#compare-revisions) or the
 installed public CLI walkthrough. None runs a scorecard suite.
 

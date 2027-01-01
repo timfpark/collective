@@ -98,6 +98,16 @@ impl Connector {
         scope: ContactScope,
         channels: &Arc<Channels>,
     ) -> Result<Self, Error> {
+        Self::with_reader_proof(ctx, clock, scope, channels, false)
+    }
+
+    pub(super) fn with_reader_proof(
+        ctx: &HostContext,
+        clock: Arc<dyn Clock>,
+        scope: ContactScope,
+        channels: &Arc<Channels>,
+        prove_reader: bool,
+    ) -> Result<Self, Error> {
         let kind = transport(scope);
         let router = TransportRouter::new(
             RoutingPolicy::new([kind]),
@@ -108,7 +118,8 @@ impl Connector {
         let tickets = channels.clone();
         ctx.transport()
             .register_session_dialer(&router, kind, move |binding| {
-                (matches!(scope, ContactScope::Private(_))
+                (prove_reader
+                    || matches!(scope, ContactScope::Private(_))
                     || binding.client.role == ClientRole::Publisher)
                     .then(|| tickets.prove(ProofDirection::ClientToServer, binding))
             })?;

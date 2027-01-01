@@ -8,6 +8,7 @@ mod fairness;
 mod membership;
 mod plan;
 mod preview;
+mod reader;
 mod report;
 mod synthetic;
 #[cfg(test)]
@@ -38,7 +39,7 @@ fn profile(name: &str) -> Result<&'static str, Error> {
         "direct" => include_str!("../../../../../scenarios/profiles/direct.json"),
         "tor" => include_str!("../../../../../scenarios/profiles/tor.json"),
         "dual" => include_str!("../../../../../scenarios/profiles/dual.json"),
-        _ => return Err("unregistered evidence profile".into()),
+        _ => return Err("unregistered product evidence profile".into()),
     })
 }
 

@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use super::plan::Metric;
 use super::report::{Report, Row, in_units, raw};
-use super::{Error, Json, object, sha256_hex};
+use super::{Error, Json, object, reader, sha256_hex};
 use crate::compare::exact::build_exact_paired_deltas;
 use crate::compare::{
     DEFAULT_BOOTSTRAP_RESAMPLES, DEFAULT_BOOTSTRAP_SEED, DecimalBound, FULL_ADR_MIN_SEEDS,
@@ -169,9 +169,20 @@ fn describe(row: &Row<'_>) -> String {
             fmt(s.p75),
             fmt(s.worst)
         ));
+        if let Some([low, high]) = s.median_ci95 {
+            text.push_str(&format!(
+                "; median 95% CI [{}, {}], n={}",
+                m.unit.format_value(low),
+                m.unit.format_value(high),
+                s.values.len()
+            ));
+        }
     }
     if let Some(verdict) = row.verdict() {
         text.push_str(&format!(" {verdict}"));
+    }
+    if let Some(c) = &row.calibration {
+        text.push_str(&format!("; calibration: {}/{} false", c.wrong, c.predicted));
     }
     if row.breach_warning() {
         text.push_str(" (over 10% of seeds breached the floor)");
@@ -192,6 +203,9 @@ pub(super) fn summary(report: &Report<'_>) -> Result<String, Error> {
     writeln!(text, "| --- | --- | --- |")?;
     for row in &report.rows {
         writeln!(text, "| {} | {} |", label(row.metric), describe(row))?;
+    }
+    if report.plan.id == reader::ID {
+        writeln!(text, "\n{}", reader::LIMITATIONS)?;
     }
     Ok(text)
 }
@@ -274,6 +288,9 @@ pub(super) fn compare(before: &Report<'_>, after: &Report<'_>) -> Result<(String
             ),
         ]))
     };
+    if plan.id == reader::ID {
+        writeln!(text, "\n{}", reader::LIMITATIONS)?;
+    }
     let json = object([
         ("report_kind", Json::string("product_evidence_comparison")),
         ("schema_version", Json::uint(1)),

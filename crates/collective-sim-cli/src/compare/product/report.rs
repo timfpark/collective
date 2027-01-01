@@ -3,12 +3,15 @@
 //! result, qualification, safety verdict or total.
 
 use super::plan::{Metric, Plan, Schedule};
-use super::{Error, Json, access, digest, fairness, membership, object, preview};
+use super::{Error, Json, access, digest, fairness, membership, object, preview, reader};
 use crate::compare::json_helpers::{
     reject_unknown_keys, require_array, require_bool, require_field, require_object,
     require_sha256_hex, require_str, require_u64,
 };
-use crate::compare::{MetricDirection, MetricStatus, MetricUnit, RawMetricKind, RawPerSeedValues};
+use crate::compare::{
+    DEFAULT_BOOTSTRAP_RESAMPLES, DEFAULT_BOOTSTRAP_SEED, MetricDirection, MetricStatus, MetricUnit,
+    RawMetricKind, RawPerSeedValues,
+};
 use crate::evidence::MAX_RECORD_BYTES;
 use crate::scorecard::{
     RatioPair, is_percentile_censored, nanos_to_ms, nanos_to_secs, nearest_rank_index,
@@ -89,6 +92,7 @@ impl Outcome {
 /// for absolute changes and floor decisions even above 2^53.
 pub(super) struct Summary {
     pub values: Vec<RatioPair>,
+    pub median_ci95: Option<[f64; 2]>,
     pub median: RatioPair,
     pub p25: RatioPair,
     pub p75: RatioPair,
@@ -102,6 +106,7 @@ impl Summary {
         let at = |p| sorted[nearest_rank_index(sorted.len(), p)];
         Self {
             median: at(50),
+            median_ci95: None,
             p25: at(25),
             p75: at(75),
             worst: sorted[if metric.direction == MetricDirection::HigherIsBetter {
@@ -114,12 +119,25 @@ impl Summary {
     }
 
     pub fn json(&self, unit: MetricUnit) -> Json {
-        object([
+        let mut summary = object([
             ("median", value(unit, self.median)),
             ("p25", value(unit, self.p25)),
             ("p75", value(unit, self.p75)),
             ("worst", value(unit, self.worst)),
-        ])
+        ]);
+        if let (Some([low, high]), Json::Object(fields)) = (self.median_ci95, &mut summary) {
+            fields.insert(
+                "median_ci95".into(),
+                object([
+                    ("n", Json::uint(self.values.len() as u64)),
+                    ("bootstrap_seed", Json::uint(DEFAULT_BOOTSTRAP_SEED)),
+                    ("resamples", Json::uint(DEFAULT_BOOTSTRAP_RESAMPLES as u64)),
+                    ("low", Json::float(low)),
+                    ("high", Json::float(high)),
+                ]),
+            );
+        }
+        summary
     }
 }
 
@@ -285,6 +303,7 @@ pub(super) struct Row<'a> {
     pub metric: &'a Metric,
     pub outcome: Outcome,
     pub summary: Option<Summary>,
+    pub calibration: Option<reader::Calibration>,
     status: Option<MetricStatus>,
     observations: Vec<Json>,
     totals: Totals,
@@ -294,10 +313,27 @@ fn observation_input(plan: &Plan) -> &'static str {
     match plan.id {
         preview::ID => "walkthrough",
         access::ID => "access",
+        reader::ID => "reader",
         membership::ID => "membership",
         fairness::ID => "fairness",
         _ => "sample",
     }
+}
+
+// Only the primary row carries the aggregate fixture. Project its siblings
+// from that exact population, never from separately supplied observations.
+fn reader_samples(rows: &[Row<'_>], metric: &Metric) -> Result<Vec<Json>, Error> {
+    let primary = rows
+        .iter()
+        .find(|row| row.metric.source == metric.source && reader::primary(row.metric))
+        .ok_or("missing primary reader evidence")?;
+    primary
+        .observations
+        .iter()
+        .map(|obs| {
+            Ok(require_field(require_object(obs, reader::ID)?, "reader", reader::ID)?.clone())
+        })
+        .collect()
 }
 
 impl<'a> Row<'a> {
@@ -312,11 +348,23 @@ impl<'a> Row<'a> {
         if build.control
             && matches!(
                 plan.id,
-                preview::ID | access::ID | membership::ID | fairness::ID
+                preview::ID | access::ID | reader::ID | membership::ID | fairness::ID
             )
         {
             return Err("this case has no synthetic control".into());
         }
+        let reader_inputs = (plan.id == reader::ID)
+            .then(|| {
+                ids.iter()
+                    .enumerate()
+                    .map(|(i, &id)| input(i, id))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        let calibration = (plan.id == reader::ID && reader::primary(metric))
+            .then(|| reader::validate(plan, metric, reader_inputs.as_deref().unwrap_or(&[])))
+            .transpose()?;
+        let mut reader_iter = reader_inputs.map(Vec::into_iter);
         let mut outcome = match metric.schedule {
             Schedule::Unsupported(why) => Outcome::Unsupported(why),
             Schedule::NotScheduled(why) => Outcome::NotScheduled(why),
@@ -331,10 +379,14 @@ impl<'a> Row<'a> {
                 let (sample, evidence) = runs.project(metric, id, || input(index, id))?;
                 (sample, Some(evidence))
             } else {
-                let sample = input(index, id)?;
+                let sample = match reader_iter.as_mut() {
+                    Some(iter) => iter.next().ok_or("missing reader sample")?,
+                    None => input(index, id)?,
+                };
                 match plan.id {
                     preview::ID => (preview::measure(metric, &sample)?, Some(sample)),
                     access::ID => (access::measure(metric, &sample)?, Some(sample)),
+                    reader::ID => (reader::measure(metric, id, &sample)?, Some(sample)),
                     membership::ID => (membership::measure(metric, &sample)?, Some(sample)),
                     _ => (sample, None),
                 }
@@ -384,12 +436,19 @@ impl<'a> Row<'a> {
                 ("replay_sha256", replay),
                 ("sample", sample),
             ]);
-            if let (Some(input), Json::Object(fields)) = (evidence, &mut observation) {
+            if let (Some(input), Json::Object(fields)) = (evidence, &mut observation)
+                && (plan.id != reader::ID || reader::primary(metric))
+            {
                 fields.insert(observation_input(plan).into(), input);
             }
             observations.push(observation);
         }
-        let summary = (outcome == Outcome::Measured).then(|| Summary::new(metric, values));
+        let mut summary = (outcome == Outcome::Measured).then(|| Summary::new(metric, values));
+        if plan.id == reader::ID
+            && let Some(s) = &mut summary
+        {
+            s.median_ci95 = Some(reader::median_interval(metric, &s.values)?);
+        }
         let status = metric
             .limits
             .filter(|_| !ids.is_empty())
@@ -410,6 +469,7 @@ impl<'a> Row<'a> {
             metric,
             outcome,
             summary,
+            calibration,
             status,
             observations,
             totals,
@@ -440,7 +500,7 @@ impl<'a> Row<'a> {
     }
 
     pub fn result(&self) -> Json {
-        object([
+        let mut result = object([
             ("outcome", Json::string(self.outcome.label())),
             (
                 "reason",
@@ -455,7 +515,11 @@ impl<'a> Row<'a> {
             ),
             ("verdict", self.verdict().map_or(Json::Null, Json::string)),
             ("seed_breach_warning", Json::Bool(self.breach_warning())),
-        ])
+        ]);
+        if let (Some(calibration), Json::Object(fields)) = (&self.calibration, &mut result) {
+            fields.insert("calibration".into(), calibration.json());
+        }
+        result
     }
 
     fn json(&self) -> Json {
@@ -486,6 +550,20 @@ impl<'a> Report<'a> {
         let mut rows = Vec::new();
         let mut runs = fairness::Runs::default();
         for metric in &plan.metrics {
+            if plan.id == reader::ID {
+                let samples = if reader::primary(metric) {
+                    reader::collect(plan, metric, build.control)?
+                } else {
+                    reader_samples(&rows, metric)?
+                };
+                rows.push(Row::reduce(plan, metric, &build, &mut runs, |i, _| {
+                    samples
+                        .get(i)
+                        .cloned()
+                        .ok_or_else(|| "missing reader sample".into())
+                })?);
+                continue;
+            }
             let row = Row::reduce(plan, metric, &build, &mut runs, |_, id| {
                 let observe = || (plan.observe)(metric, id, build.control);
                 let first = observe()?;
@@ -555,7 +633,16 @@ impl<'a> Report<'a> {
                 return Err(format!("{}: unexpected observation count", metric.name).into());
             }
             let input = observation_input(plan);
+            let cached = (plan.id == reader::ID && !reader::primary(metric))
+                .then(|| reader_samples(&rows, metric))
+                .transpose()?;
             let checked = Row::reduce(plan, metric, &build, &mut runs, |i, _| {
+                if let Some(samples) = &cached {
+                    return samples
+                        .get(i)
+                        .cloned()
+                        .ok_or_else(|| "missing reader sample".into());
+                }
                 let saved = require_field(require_object(&observations[i], ctx)?, input, ctx)?;
                 if plan.id == fairness::ID {
                     return Ok(require_field(require_object(saved, input)?, "run", input)?.clone());
