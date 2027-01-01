@@ -111,6 +111,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`membership-experiment`](./membership-experiment.md) compares eight
   slots with a temporary catalog under idle, concurrent and faulted reads.
   Use `full` for 20 seeds through 10,000 verified joins.
+- [`share-experiment`](./share-experiment.md) compares one owner with
+  isolated owners of the same snapshots. Add `--loopback` for real
+  memory costs and withdrawal times with stalled readers.
 - [`filesystem-corpus`](./filesystem-corpus.md) generates public archives,
   edit histories and expected answers. Use [`--memberships`](./filesystem-corpus.md#many-snapshots-few-active-reads)
   for many independent snapshots, not many names in one directory.

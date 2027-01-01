@@ -22,6 +22,7 @@ required-features = ["mount-trial"]
 
 [features]
 mount-trial = ["dep:collective-mount", "collective-mount/linux-fuse", "nix/resource"]
+share-trial = ["futures-util/io", "nix/resource", "dep:swift-bridge", "dep:swift-bridge-build"]
 
 [dependencies]
 collective-fs = { path = "../collective-fs" }
@@ -45,6 +46,12 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 zeroize.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+swift-bridge = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+swift-bridge-build = { workspace = true, optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 rustix = { workspace = true, features = ["net"] }

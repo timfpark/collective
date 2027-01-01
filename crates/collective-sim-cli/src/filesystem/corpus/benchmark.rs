@@ -1,7 +1,7 @@
 //! FSX-12: one public layout per process. Reuse the simulation's control
 //! and oracle, but never put real observations into a replay fingerprint.
 
-mod cancel;
+pub(super) mod cancel;
 mod cold;
 pub(super) mod disk;
 mod files;
