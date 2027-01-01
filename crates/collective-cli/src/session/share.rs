@@ -7,7 +7,6 @@ mod tree;
 
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::ExitCode;
 
 use collective_http::LoopbackTcpListener;
 use collective_object::Cid;
@@ -134,12 +133,13 @@ fn show(frozen: &Frozen, name: &str, owner: Owner, verbose: bool) -> io::Result<
     let mode = if owner == Owner::Host {
         "Attached to host"
     } else {
-        "Standalone serve"
+        "Standalone share"
     };
-    writeln!(err, "Snapshot: {path:?} | Link name: {name} | {mode}")?;
     writeln!(
         err,
-        "Root: {}\nActual folder. Ignore files and save exclusions do not apply.",
+        "Snapshot: {path:?} | Link name: {name} | {mode}\n\
+         Actual folder, not a saved edition. Working-folder exclusions and ignore rules do not apply.\n\
+         Root: {}",
         tree.root()
     )?;
     let mut files = 0;
@@ -173,13 +173,13 @@ fn show(frozen: &Frozen, name: &str, owner: Owner, verbose: bool) -> io::Result<
         )?;
         write!(
             err,
-            "Share until 'collective unserve' or the foreground host exits? [y/N] "
+            "Share until 'collective unshare' or the foreground host exits? [y/N] "
         )?;
     } else {
         writeln!(err, "Capture and review expire after 5 minutes.")?;
         write!(
             err,
-            "Share until 'collective unserve', Ctrl-C here or this terminal closes? [y/N] "
+            "Share until 'collective unshare', Ctrl-C here or this terminal closes? [y/N] "
         )?;
     }
     err.flush()
@@ -238,7 +238,7 @@ impl Pending {
 fn output(link: &PublicLink) -> io::Result<Vec<u8>> {
     writeln!(
         io::stderr(),
-        "Serving {}. No live updates. To withdraw: collective unserve",
+        "Serving {}. No live updates. To withdraw: collective unshare",
         link.available_alias(&[])
     )?;
     Ok(format!("{link}\n").into_bytes())
@@ -266,10 +266,7 @@ impl<F: Handlers> Sessions<F> {
         drop(entries);
         slot.stage(&consent.0, tree)?;
         let grant = slot.activate(consent, LoopbackTcpListener::bind).await?;
-        if crate::write_output(&output(&grant.link)?)? != ExitCode::SUCCESS {
-            return Err(Error::Output);
-        }
-        Ok(())
+        crate::write_stdout(&output(&grant.link)?).map_err(|_| Error::Output)
     }
 
     pub(super) async fn accept_share(&self, mut confirm: Confirmation<'_>) -> io::Result<Reply> {

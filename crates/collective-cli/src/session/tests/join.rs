@@ -216,7 +216,7 @@ fn check_notice(notice: &str, root: &Cid, attached: bool, serving: bool) {
     if serving {
         check_existing_share(notice, attached);
     } else {
-        assert!(!notice.contains("confirmed") && !notice.contains("unserve"));
+        assert!(!notice.contains("confirmed") && !notice.contains("unshare"));
     }
     assert_eq!(notice.contains("No listener. Sharing nothing."), !serving);
     for hidden in ["archive", "1890", "fixture", "127.0.0.1", "collective://"] {
@@ -228,14 +228,14 @@ pub(super) fn check_existing_share(notice: &str, attached: bool) {
     let (owner, prefix) = if attached {
         ("the same foreground host", "collective ")
     } else {
-        ("'collective serve' in another terminal", "")
+        ("'collective share' in another terminal", "")
     };
     for field in [
         "Separate confirmed share for anyone on this machine.",
         &format!("It may differ; check '{prefix}status'."),
         &format!("Share owner: {owner}."),
         "Leaving does not withdraw it.",
-        "Ends on owner exit or 'collective unserve' in a shell",
+        "Ends on owner exit or 'collective unshare' in a shell",
     ] {
         assert!(notice.contains(field), "{notice}");
     }
@@ -321,7 +321,7 @@ async fn prompt_help_and_usage_are_local_and_recoverable() {
         }
         assert!(!help.contains("exit 2"));
         let expanded = reader.at_prompt("help --verbose");
-        assert!(expanded.contains("shell") && expanded.contains("collective unserve"));
+        assert!(expanded.contains("shell") && expanded.contains("collective unshare"));
         assert!(expanded.contains("collective stop"));
         for (command, hint) in [
             ("open", "Usage: open <path>"),
@@ -389,7 +389,7 @@ async fn attached_join_returns_to_the_shell_and_does_not_replace_a_share_or_read
         let status = dir.ok("status");
         assert!(status.contains(ONE_READER) && status.contains("never served"));
         assert!(
-            status.contains("Serving: 1 snapshot until 'collective unserve' or the host exits.")
+            status.contains("Serving: 1 snapshot until 'collective unshare' or the host exits.")
         );
         dir.ok("leave town");
         let status = dir.ok("status");
@@ -425,7 +425,7 @@ async fn joining_does_not_confirm_a_pending_share_or_treat_a_lost_owner_as_absen
                 dir.wait_status("Foreground host");
             }
             fs::create_dir(dir.0.join("not-for-display")).unwrap();
-            let mut offer = dir.spawn("serve not-for-display");
+            let mut offer = dir.spawn("share not-for-display");
             offer.notice(b"[y/N] ");
             let mut client = dir.spawn(&command);
             drop(client.0.as_mut().unwrap().stdin.take());
@@ -434,7 +434,7 @@ async fn joining_does_not_confirm_a_pending_share_or_treat_a_lost_owner_as_absen
             assert!(notice.contains("Donated: 0 B") && notice.contains("root verified"));
             for report in [notice, dir.ok("status")] {
                 assert!(
-                    report.contains("Peer listener: none | Serving: pending (separate 'serve'")
+                    report.contains("Peer listener: none | Serving: pending (separate 'share'")
                 );
                 assert!(!report.contains("confirmed") && !report.contains("Serving: nothing"));
             }
@@ -446,7 +446,9 @@ async fn joining_does_not_confirm_a_pending_share_or_treat_a_lost_owner_as_absen
             }
             let role = if attached { "host" } else { "share" };
             assert!(dir.0.join("a").join(role).join("control.sock").exists());
-            unknown(dir.spawn("status"));
+            for probe in ["status", "share town", "serve town", "unshare", "unserve"] {
+                unknown(dir.spawn(probe));
+            }
             unknown(dir.spawn(&command));
         }
     })
@@ -685,9 +687,9 @@ async fn eof_interrupt_and_stop_close_an_idle_prompt_without_another_line() {
             assert!(out.is_empty());
             if end != "stop" {
                 assert!(log.contains(
-                    "Standalone reader ended. Still serving 1 snapshot in the serve terminal."
+                    "Standalone reader ended. Still serving 1 snapshot in the share terminal."
                 ));
-                assert!(log.contains("collective unserve"));
+                assert!(log.contains("collective unshare"));
                 assert_eq!(log.contains("Sessions discarded: 1"), end == "interrupt");
                 assert!(!share.exited());
                 let status = dir.ok("status");

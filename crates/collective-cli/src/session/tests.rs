@@ -290,6 +290,7 @@ fn unknown(client: Running) {
     let (stdout, stderr) = client.finish(1);
     assert!(stdout.is_empty());
     assert!(stderr.starts_with("UNKNOWN: check the owning terminal"));
+    assert!(stderr.contains("collective status"));
     assert!(!stderr.contains("Stopped") && !stderr.contains("Sharing nothing"));
     assert!(!stderr.contains("No sessions running"));
 }
@@ -340,7 +341,7 @@ fn attached_roles_outlive_clients_and_stop_drains_the_owner_before_success() {
         dir.spawn("serve missing")
             .finish(1)
             .1
-            .contains("Cannot serve")
+            .contains("Cannot share")
     );
     assert!(
         dir.spawn("failed-join")
@@ -723,7 +724,10 @@ fn stale_unsafe_and_missing_leased_endpoints_never_imply_absence() {
             "leave fixture",
             "stop",
             "reader",
-            "serve fixture",
+            "share town",
+            "serve town",
+            "unshare",
+            "unserve",
         ] {
             unknown(dir.spawn(command));
         }

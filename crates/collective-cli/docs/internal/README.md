@@ -11,7 +11,7 @@ or saves an edition.
 | [Join a reader](#joining-and-dispatch) | [`Readers::prepare`](../../src/session/readers.rs) stages the [verified root](../../src/session/reader.rs) before `Readers::commit` binds a new alias. | [Standalone and attached joins](../../src/session/tests/join.rs) |
 | [Leave one reader](#session-lifetime) | [`Sessions::dispatch`](../../src/session/readers.rs) calls `Readers::leave` unless the last reader ends the standalone session. | [Cancellation and alias reuse](../../src/session/tests/multi.rs), [share stays active](../../src/session/tests/serve.rs) |
 | [List a directory or open a file](#joining-and-dispatch) | [`Joined::list`](../../src/session/reader.rs) and [`open::read`](../../src/session/open.rs) | [Listings](../../src/session/tests/join.rs), [joined and one-shot reads](../../src/session/tests/open.rs) |
-| [Share a snapshot (`serve`)](#sharing-and-withdrawal) | [`share::review`](../../src/session/share.rs) checks the [frozen directory](../../src/session/share/tree.rs) before the [catalog](../../src/session/share/catalog.rs) can activate a listener. | [Import limits](../../src/import/tests.rs), [consent and withdrawal](../../src/session/tests/serve.rs), [grant isolation](../../src/session/share/catalog/tests.rs) |
+| [Share a snapshot](#sharing-and-withdrawal) | [`share::review`](../../src/session/share.rs) checks the [frozen directory](../../src/session/share/tree.rs) before the [catalog](../../src/session/share/catalog.rs) can activate a [peer listener](../../src/session/share/peer.rs). | [Import limits](../../src/import/tests.rs), [consent and withdrawal](../../src/session/tests/serve.rs), [grant isolation](../../src/session/share/catalog/tests.rs) |
 | [Choose or stop the session owner](#account-only-control) | [`registry::select`](../../src/session/registry.rs) and [private control](../../src/control.rs) | [Ownership and shutdown](../../src/session/tests.rs), [socket safety](../../src/control/tests.rs) |
 | [Prepare or check protected storage](#protected-storage) | [`storage::run`](../../src/session/storage/mod.rs) | [Consent, locking and reopening](../../src/session/storage/tests.rs) |
 | [Review a working folder (internal only)](#reviewing-the-whole-folder) | [`Base::read`](../../src/working_folder/review/base.rs), then [`ReviewFolder::review` and `Review::revalidate`](../../src/working_folder/review.rs) | [Offline base, exclusions and changed files](../../src/working_folder/tests/review.rs) |
@@ -114,7 +114,7 @@ opens namespaced draft commits and their filesystem roots offline.
   For every bare CID return `local.fetch_object_bytes(cid).await?.raw_bytes`.
   The filesystem checks each reference, codec, schema and required link.
   A fetch failure is not an absent name or a reason to try a newer edition.
-- `serve --edition <n>`: use the same source to verify **every** reachable
+- `share --edition <n>`: use the same source to verify **every** reachable
   directory, file and data part before offering confirmation. Stop on any
   error without opening a listener. Share only the verified data tree,
   never the commit, notes, parents or working files.
@@ -126,7 +126,7 @@ names and exact bytes to the [snapshot builder](../../../collective-fs/src/draft
 Include hidden entries and empty directories. Leave out the source
 directory's own name, timestamps, permissions and other OS metadata.
 The caller uses the verified input names and lengths for the consent
-prompt, never a separate listing of the live tree. `serve <directory>`
+prompt, never a separate listing of the live tree. `share <directory>`
 still captures all entries, without working-folder exclusions.
 
 - Use the [shared open helpers](../../../collective-working-folder/src/handles.rs)
@@ -259,27 +259,34 @@ release.
 
 ## Sharing and withdrawal
 
-- Keep the **one-share command limit** in [selection](../../src/session/registry.rs)
-  and [`reserve_share`](../../src/session/share.rs) until named controls ship.
+- [Parse](../../src/main.rs) `share` and `serve` as the same operation,
+  likewise `unshare` and `unserve`. Keep the **one-share command limit**
+  and bare withdrawal in [selection](../../src/session/registry.rs) and
+  [`reserve_share`](../../src/session/share.rs)
+  [until named controls ship](../../../../docs/adrs/0039-independent-snapshot-shares.md#compatibility-and-verification).
   The [catalog](../../src/session/share/catalog.rs) implements the
   [four-slot bounds](../../../../docs/adrs/0039-independent-snapshot-shares.md#limits-for-one-account).
   Reserve a case-insensitive name and the one 128 MiB preparation budget
   before scanning. Never hold the catalog lock across an await.
-- Only the caller reads the directory and asks for consent. The
+- Only the caller reads the directory and asks for consent. Show the
+  root and unfiltered scope even without `--verbose`. The
   [private exchange](../../src/control/offer.rs) binds the owner instance
   and generation through review (five minutes), transfer (30 seconds),
   `COMMIT` and receipt. Rebuild from frozen names and bytes, never a path.
   [Verify](../../src/session/share/tree.rs) every child against the review.
+  A failed link write does not undo consent in an attached host. Check
+  `status`.
 - The [peer loop](../../src/session/share/peer.rs) accepts on a distinct
-  numeric loopback listener per active grant. Each request checks the
-  same generation and can only `GetObject` from its own sorted index.
-  Pool identical bytes within 16 MiB, but charge each grant's index
-  separately within 4 MiB. Never consult the reader cache.
-- `unserve` selects once. Revocation closes admission and interrupts
-  delivery, including writes on reused connections. The last worker
-  releases the claims and name before acknowledgement, even if the
-  waiting client disconnects. Standalone shutdown also releases control.
-  See the [catalog races](../../src/session/share/catalog/tests.rs) and
+  numeric loopback listener per active grant only after confirmation. Each
+  request checks the same generation and can only `GetObject` from its own
+  sorted index. Pool identical bytes within 16 MiB, but charge each grant's
+  index separately within 4 MiB. Never consult the reader cache.
+- `unshare` refuses ambiguous owners and selects once. Revocation closes
+  admission and interrupts delivery, including writes on reused
+  connections. The last worker releases the claims and name before
+  acknowledgement, even if the waiting client disconnects. Only standalone
+  `share` also releases its control endpoint. See the
+  [catalog races](../../src/session/share/catalog/tests.rs) and
   [process tests](../../src/session/tests/serve.rs).
 
 ## Joining and dispatch
@@ -342,7 +349,7 @@ text, local paths and addresses out of the collector's private handoff.
 On assertion failure keep the attempted actions, not a shorter success.
 
 Run the same preview task at `0e98bd6b7b23` (measurement only, unchanged
-CLI) and at this change. From each checkout:
+CLI) and `9ea1469` (shorter notices). From each checkout:
 
 ```sh
 cargo test --locked -p collective-cli --test walkthrough \
@@ -352,9 +359,10 @@ cargo test --locked -p collective-cli --test walkthrough \
 The installed-binary test counts the same
 **four visitor actions** in both runs: install, transfer one link, join,
 open. With synthetic files provided, the publisher separately installs,
-runs `serve` and confirms. Help and status come after the first verified
-page. Count stdout for reports, stderr for notices and reader help,
-including the next `reader>` prompt. Check the five file bytes separately.
+runs `serve` (the v1 spelling of `share`) and confirms. Help and status
+come after the first verified page. Count stdout for reports, stderr for
+notices and reader help, including the next `reader>` prompt. Check the
+five file bytes separately.
 
 | Default output on macOS | Before (lines / bytes) | After (lines / bytes) |
 | --- | --- | --- |

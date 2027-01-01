@@ -204,9 +204,9 @@ impl Status {
         let owner = match (self.host, readers.occupied(), self.share != 0) {
             (true, false, false) if !self.storage => "Foreground host (idle)",
             (true, _, _) => "Foreground host",
-            (false, true, true) => "Standalone reader and serve (separate terminals)",
+            (false, true, true) => "Standalone reader and share (separate terminals)",
             (false, true, false) => "Standalone reader (join terminal)",
-            (false, false, true) => "Standalone serve",
+            (false, false, true) => "Standalone share",
             (false, false, false) if self.storage => "Standalone storage",
             (false, false, false) => {
                 return format!(
@@ -230,9 +230,9 @@ impl Status {
             ));
         }
         if let Some(link) = &self.link {
-            let owner = if self.host { "host" } else { "serve terminal" };
+            let owner = if self.host { "host" } else { "share terminal" };
             status.push_str(&format!(
-                "Serving: 1 snapshot until 'collective unserve' or the {owner} exits.\n\
+                "Serving: 1 snapshot until 'collective unshare' or the {owner} exits.\n\
                  Snapshot: {} at {}\nPeer listener: {} (anyone on this machine)\n",
                 link.available_alias(&[]),
                 link.root(),
@@ -311,9 +311,9 @@ impl Status {
             1 => {
                 remaining.push_str("Still serving 1 snapshot");
                 if !self.host {
-                    remaining.push_str(" in the serve terminal");
+                    remaining.push_str(" in the share terminal");
                 }
-                remaining.push_str(". To withdraw: collective unserve.");
+                remaining.push_str(". To withdraw: collective unshare.");
             }
             state => remaining.push_str(sharing(state)),
         }
@@ -329,7 +329,7 @@ pub(super) fn sharing(state: u8) -> &'static str {
     match state {
         0 => "Peer listener: none | Serving: nothing",
         1 => "Serving: 1 snapshot (separately confirmed)",
-        2 => "Peer listener: none | Serving: pending (separate 'serve' request)",
+        2 => "Peer listener: none | Serving: pending (separate 'share' request)",
         _ => Error::Unknown.diagnostic().1,
     }
 }

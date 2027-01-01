@@ -251,7 +251,7 @@ pub(super) fn report<'a>(
     writeln!(err, "{} | Donated: 0 B", status::DIRECT)?;
     if sharing == 1 {
         let owner = if standalone_share.is_some() {
-            "'collective serve' in another terminal"
+            "'collective share' in another terminal"
         } else {
             "the same foreground host"
         };
@@ -259,7 +259,7 @@ pub(super) fn report<'a>(
             err,
             "Separate confirmed share for anyone on this machine. It may differ; check '{prefix}status'.\n\
              Share owner: {owner}. Leaving does not withdraw it.\n\
-             Ends on owner exit or 'collective unserve' in a shell."
+             Ends on owner exit or 'collective unshare' in a shell."
         )?;
     } else if sharing == 0 {
         writeln!(err, "No listener. Sharing nothing.")?;
