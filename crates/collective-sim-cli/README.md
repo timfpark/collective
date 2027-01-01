@@ -59,6 +59,8 @@ The [archive experiment](./docs/external/filesystem-experiment.md) measures
 those reads before and after browsing and with the data retained. Its
 [personal web cases](./docs/external/filesystem-experiment.md#personal-web)
 replay blog edits, album browsing, music playback and video seeks. The
+[mount companion](./docs/external/mount-benchmark.md) exports those
+questions and checks a separate trial report without linking a driver. The
 [compression trial](./docs/external/compression-experiment.md) replays
 those cases and generated encoded media with three adaptive writers
 and an uncompressed control. The

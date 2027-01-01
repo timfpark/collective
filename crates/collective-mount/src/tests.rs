@@ -9,6 +9,7 @@ use collective_fs::draft::file::MAX_DATA_BYTES;
 use collective_fs::draft::snapshot::{SnapshotEntry, SnapshotLimits, build_snapshot};
 
 use super::*;
+use benchmark::{Answer, Fault, MatchedReader, Query};
 
 const UID: u32 = 123;
 const PART: usize = MAX_DATA_BYTES;
@@ -364,6 +365,128 @@ fn a_bad_second_part_releases_no_first_part_or_cache_claim() {
         view.status().counters.source_requests,
         after.counters.source_requests + 1
     );
+}
+
+#[test]
+fn trial_faults_match_on_the_reader_and_adapter_without_polluting_the_source() {
+    let mut data = vec![7; PART];
+    data.extend_from_slice(b"tail");
+    let source = page(&data);
+    let tail = source
+        .objects
+        .iter()
+        .find(|(_, b)| b.ends_with(b"tail"))
+        .unwrap()
+        .0
+        .clone();
+    let limits = Limits {
+        cold: true,
+        read_ahead: false,
+        ..Limits::default()
+    };
+    for (fault, result) in [
+        (Fault::Missing(tail.clone()), Err(Error::Unavailable)),
+        (Fault::Corrupt(tail.clone()), Err(Error::Corrupt)),
+        (Fault::DropOnce(tail.clone()), Ok(vec![7, b't'])),
+    ] {
+        let mut reader = MatchedReader::new(page(&data), limits, Some(fault.clone())).unwrap();
+        let view = View::trial(UID, vec![("web", page(&data))], limits, Some(fault)).unwrap();
+        assert_eq!(reader.status().counters.evictions, 1);
+        assert_eq!(view.status().cache_bytes, 0);
+        let fd = file(&view, "web");
+        let offset = PART as u64 - 1;
+        let range = || Query::Range(offset..offset + 2);
+        assert_eq!(
+            reader.query("page", range(), || {}),
+            result.clone().map(Answer::Bytes)
+        );
+        assert_eq!(read(&view, fd, offset, 2), result);
+        let (a, b) = (reader.status(), view.status());
+        assert_eq!(a.requested, b.requested);
+        assert_eq!(a.counters.reply_bytes, b.counters.reply_bytes);
+        for status in [a, b] {
+            let count = 4 + u64::from(result.is_ok());
+            assert_eq!(status.counters.request_bytes, count * 36);
+            assert_eq!(status.counters.source_requests, count);
+            assert_eq!(status.counters.retries, u64::from(result.is_ok()));
+            assert_eq!(status.counters.source_failures, 1);
+            assert_eq!(status.resident.contains(&tail), result.is_ok());
+            assert_eq!(
+                status.counters.delivered_bytes,
+                if result.is_ok() { 2 } else { 0 }
+            );
+        }
+        if result.is_ok() {
+            reader.query("page", range(), || {}).unwrap();
+            read(&view, fd, offset, 2).unwrap();
+            assert_eq!(reader.status().counters.source_requests, 5);
+            assert_eq!(view.status().counters.source_requests, 5);
+        }
+    }
+}
+
+#[test]
+fn trial_drop_cannot_bypass_the_budget_or_offline_mode() {
+    for offline in [false, true] {
+        let source = page(b"post");
+        let fault = Fault::DropOnce(source.root().clone());
+        let limits = Limits {
+            offline,
+            cold: true,
+            wire_bytes_per_second: 36,
+            ..Limits::default()
+        };
+        let mut reader = MatchedReader::new(source, limits, Some(fault)).unwrap();
+        let error = reader.query("page", Query::Read, || {}).unwrap_err();
+        assert_eq!(
+            error,
+            if offline {
+                Error::Unavailable
+            } else {
+                Error::Busy
+            }
+        );
+        let status = reader.status();
+        assert_eq!(status.cache_bytes, 0);
+        assert_eq!(status.counters.request_bytes, if offline { 0 } else { 36 });
+        assert_eq!(status.counters.retries, 0);
+    }
+}
+
+#[test]
+fn a_withheld_parent_is_never_a_miss_and_background_costs_are_in_the_totals() {
+    let source = page(b"present");
+    let fault = Fault::Missing(source.root().clone());
+    let limits = Limits {
+        cold: true,
+        ..Limits::default()
+    };
+    let mut reader = MatchedReader::new(page(b"present"), limits, Some(fault.clone())).unwrap();
+    assert_eq!(
+        reader.query("absent", Query::Lookup, || {}),
+        Err(Error::Unavailable)
+    );
+    let view = View::trial(UID, vec![("web", source)], limits, Some(fault)).unwrap();
+    let result = view.dispatch_from(
+        UID,
+        1,
+        true,
+        Operation::Lookup {
+            parent: ROOT,
+            name: b"web",
+        },
+        |r| r,
+    );
+    assert_eq!(result.unwrap_err(), Error::Unavailable);
+    let status = view.status();
+    assert_eq!(status.requested, reader.status().requested);
+    assert_eq!(status.counters.source_requests, 1);
+    assert_eq!(status.counters.background_source_requests, 1);
+    assert_eq!(
+        status.counters.background_wire_bytes,
+        status.counters.request_bytes
+    );
+    assert!(status.resident.is_empty() && reader.status().resident.is_empty());
 }
 
 #[test]

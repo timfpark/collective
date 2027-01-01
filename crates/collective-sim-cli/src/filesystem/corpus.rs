@@ -2,6 +2,7 @@
 //! The flat control, history checks and edit measurements are local, not scorecards.
 
 pub(crate) mod benchmark;
+pub(crate) mod browsing;
 mod catalogs;
 mod chunks;
 mod combined;

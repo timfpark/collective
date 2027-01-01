@@ -261,6 +261,15 @@ verified window. Check the whole result against the oracle before giving
 credit. A Gear part straddling two playback windows should produce a
 local hit, not a second transfer. Local hits need no simulated time estimate.
 
+The [mount plan](../../src/filesystem/corpus/browsing.rs) shares that
+gate, `reads::targets`, path proofs and fault CIDs. Send declarative
+inputs, never draft objects, to the [separate example](../../../collective-cli/examples/browsing/mod.rs).
+The [ledger](../../src/filesystem/corpus/browsing/ledger.rs) reconstructs
+the encoded bill from the original graph and checks cache transitions.
+[Score](../../src/filesystem/corpus/browsing/score.rs) only after
+matching the freshly generated plan. Keep the [paired limits](../../src/filesystem/corpus/browsing/metrics.rs)
+out of scorecard comparisons. See [driver-free verification](../external/mount-benchmark.md#check-without-a-driver).
+
 With `compression-trial`, [DPC-2](../external/compression-experiment.md)
 hashes the original fixture before appending [encoded samples](../../src/filesystem/corpus/compression/media.rs).
 Keep [codec selection and bounds](../../src/filesystem/corpus/compression/codec.rs)

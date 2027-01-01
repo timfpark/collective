@@ -21,7 +21,7 @@ name = "mount-trial"
 required-features = ["mount-trial"]
 
 [features]
-mount-trial = ["dep:collective-mount", "collective-mount/linux-fuse"]
+mount-trial = ["dep:collective-mount", "collective-mount/linux-fuse", "nix/resource"]
 
 [dependencies]
 collective-fs = { path = "../collective-fs" }

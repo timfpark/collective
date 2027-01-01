@@ -1,14 +1,37 @@
 //! Non-shipping ADR 0042 synthetic snapshot trial. Not a `collective` command.
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod browsing;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let limits = trial::options(std::env::args_os().skip(1))?;
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if matches!(
+        args.first().and_then(|s| s.to_str()),
+        Some("--check-reader" | "--run-approved-benchmark")
+    ) {
+        return browsing::run(&args);
+    }
+    interactive(args)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn interactive(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn std::error::Error>> {
+    let limits = trial::options(args.into_iter())?;
     let (web, photos, replacement) = trial::fixtures()?;
     collective_mount::run(web, photos, replacement, limits)?;
     Ok(())
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    not(all(target_os = "linux", target_arch = "x86_64"))
+))]
+fn interactive(_: Vec<std::ffi::OsString>) -> Result<(), Box<dyn std::error::Error>> {
+    Err("Unsupported: this trial requires an approved Ubuntu 24.04 x86-64 desktop.".into())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn main() -> Result<(), &'static str> {
     Err("Unsupported: this trial requires an approved Ubuntu 24.04 x86-64 desktop.")
 }

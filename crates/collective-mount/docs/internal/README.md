@@ -14,6 +14,11 @@ The trial owner stands in for a foreground session, not a new service.
   hits, misses and claims together. Only a successful, authorized request
   can change cache contents or recency. The example checks the modeled
   request cost against the host encoder without a sibling dependency.
+- [Paired control](../../src/benchmark.rs): use the ordinary path reader
+  directly with the same `Attempt` and cache. Only trial views record
+  ordered CID traces and inject a missing, corrupted or once-dropped
+  object. Charge both attempts on a drop. A cache hit never triggers a
+  fault. Do not infer real traffic from the source ledger.
 - [Control](../../src/control.rs): hold the view lock through the reply,
   not across verification, waits or kernel notifications. Serialize name
   changes through revocation, drain and invalidation. Cancel by request
@@ -28,7 +33,9 @@ The trial owner stands in for a foreground session, not a new service.
   pass the existing FUSE 3 helper's descriptor to `Session::from_fd`.
   Do not let a library drop guard unmount by pathname. Check the
   [mount receipt](../../src/receipt.rs) before normal unmount and verify
-  removal before deleting the original empty directory.
+  removal before deleting the original empty directory. `run_trial` lends
+  a `TrialSession` only to one callback after the same terminal review.
+  Return the receipt only after verified cleanup. Never reuse consent.
 
 ## Driver-free checks
 

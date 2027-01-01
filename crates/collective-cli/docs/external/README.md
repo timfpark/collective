@@ -16,6 +16,8 @@ They never save a preview snapshot.
 `share` doesn't apply working-folder exclusions or Git ignore rules.
 There is no mount command. The [separate Linux trial](../../../collective-mount/docs/external/README.md)
 cannot open a link or your own files and awaits human verification.
+Its [benchmark](../../../collective-sim-cli/docs/external/mount-benchmark.md)
+uses only a fixed synthetic plan, never a preview session.
 
 The single-file install below is for the **preview**. For a controlled
 package use the [reader handout](../../../../docs/prototype-packages.md#reader-handout)

@@ -72,7 +72,13 @@ impl Adapter {
         let Some(uid) = req.uid() else {
             return deliver(Err(Error::Denied));
         };
-        self.view.dispatch(uid, req.request_id().0, op, deliver);
+        self.view.dispatch_from(
+            uid,
+            req.request_id().0,
+            req.pid() != std::process::id(),
+            op,
+            deliver,
+        );
     }
 
     fn attr(&self, attr: Attributes) -> FileAttr {
@@ -172,6 +178,9 @@ impl Filesystem for Adapter {
         }
         if self.view.limits.read_ahead && ahead < 4096 {
             return Err(io::Error::other("kernel declined read-ahead"));
+        }
+        if let Some(trace) = &mut self.view.lock().trace {
+            trace.negotiated_read_ahead = Some(ahead);
         }
         writeln!(
             io::stderr(),
