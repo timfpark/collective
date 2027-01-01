@@ -81,12 +81,8 @@ pub(crate) fn execute(seeds: &[u64], output: Option<&Path>) -> Result<(), RunErr
                 .hosting_cost
                 .as_ref()
                 .ok_or_else(|| RunError::new(format!("{id}: missing hosting cost")))?;
-            score
-                .reconcile_storage_windows(
-                    timeline,
-                    report.warmup.integrals(),
-                    report.measurement.integrals(),
-                )
+            report
+                .checked_windows(&baseline)
                 .map_err(|err| RunError::new(format!("{id}: {err}")))?;
             let ratio = score.storage_gb_per_useful_gb();
             let bill = &report.measurement.aggregate;

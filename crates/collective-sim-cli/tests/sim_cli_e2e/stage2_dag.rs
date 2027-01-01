@@ -168,6 +168,116 @@ fn replica_experiment_replays_the_control_and_reconciles_sparse_holder_changes()
 }
 
 #[test]
+fn repair_experiment_joins_the_same_attempts_and_durable_windows_as_the_standalone_reports() {
+    let dir = TempTestDir::new("repair-experiment");
+    let run = |command: &str| {
+        let path = dir.path("report.json");
+        let output = Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args([command, "--seeds=1000", "--output"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_compare_succeeded(command, &output);
+        fs::read_to_string(path).unwrap()
+    };
+    let raw = run("repair-experiment");
+    assert!(raw == run("repair-experiment"));
+    assert!(!raw.contains("oak-central") && !raw.contains("\"cid\""));
+    let repair = TestJson::parse_and_assert_canonical_key_order(&raw);
+    let upstream = [
+        "traffic-experiment",
+        "replica-experiment",
+        "storage-experiment",
+    ]
+    .map(|name| TestJson::parse_and_assert_canonical_key_order(&run(name)));
+    let report = repair.obj();
+    assert_eq!(report["runs"].arr().len(), 2);
+    for (index, run) in report["runs"].arr().iter().enumerate() {
+        let run = run.obj();
+        let [traffic, replicas, storage] = upstream.each_ref().map(|source| {
+            assert_eq!(
+                report["scenario_manifest_sha256"],
+                source.obj()["scenario_manifest_sha256"]
+            );
+            let matched = source.obj()["runs"].arr()[index].obj();
+            for key in ["profile", "seed", "link_profile_sha256"] {
+                assert_eq!(run[key], matched[key]);
+            }
+            let trace = matched.get("control").map_or(matched, TestJson::obj);
+            assert_eq!(run["trace_fingerprint"], trace["trace_fingerprint"]);
+            matched
+        });
+        let traffic = traffic["traffic"].obj();
+        let repair = run["repair"].obj();
+        for period in ["warmup", "measurement"] {
+            let window = repair[period].obj();
+            for field in ["surplus_byte_ns", "deficit_byte_ns"] {
+                assert_eq!(window[field], replicas[period].obj()["actual"].obj()[field]);
+            }
+            assert_eq!(
+                window["durable_byte_ns"],
+                storage[period].obj()["aggregate"].obj()["durable_byte_ns"]
+            );
+            for plane in ["payload", "control"] {
+                let key = format!("{plane}_bytes");
+                assert_eq!(
+                    window["wire"].obj()[&key],
+                    traffic[period].obj()["by_plane"].obj()[plane].obj()["honest_interface_bytes"]
+                );
+                assert_eq!(
+                    window["wire"].obj()[&key].as_u64(),
+                    window["pull_wire"].obj()[&key].as_u64()
+                        + window["other_wire"].obj()[&key].as_u64()
+                );
+            }
+        }
+        let attempts = traffic["attempts"].arr();
+        let mut bytes = vec![0u64; attempts.len()];
+        for interval in traffic["intervals"].arr() {
+            for charge in interval.obj()["charges"].arr() {
+                let row = charge.arr();
+                bytes[row[0].as_u64() as usize] +=
+                    row[1..].iter().map(TestJson::as_u64).sum::<u64>();
+            }
+        }
+        let mut linked = std::collections::BTreeSet::new();
+        let pulls = repair["pulls"].arr();
+        assert!(!pulls.is_empty());
+        for pull in pulls {
+            let pull = pull.obj();
+            for (plane, calls) in [
+                ("payload", pull["transfers"].arr()),
+                ("control", pull["observation"].obj()["probes"].arr()),
+            ] {
+                let mut charged = 0;
+                for call in calls {
+                    let call = call.arr();
+                    let id = call[0].as_u64() as usize;
+                    assert!(linked.insert(id));
+                    let original = attempts[id].arr();
+                    assert_eq!(original[2], pull["host"]);
+                    assert_eq!(original[7].as_str(), plane);
+                    assert_eq!(original[13], call[4]);
+                    assert_eq!(original[14..16], call[2..4]);
+                    charged += bytes[id];
+                }
+                assert_eq!(
+                    pull["wire"].obj()[&format!("{plane}_bytes")].as_u64(),
+                    charged
+                );
+            }
+        }
+    }
+    assert_eq!(
+        run_cli(&["repair-experiment", "--seeds=90000"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
 fn fairness_experiment_joins_measured_sender_totals_and_preserves_departed_hosts() {
     let dir = TempTestDir::new("fairness-experiment");
     let run = |cmd: &str| {

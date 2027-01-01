@@ -14,6 +14,9 @@ trace, scores and safety. This measures the ordinary whole-graph request
 protocol, not a shard trial, a live network or a new scorecard. Do not
 pass the report to `compare`.
 
+Use the [repair experiment](./repair-experiment.md) to see which calls
+belong to one decision and whether the new copy survived a flush.
+
 ## Two ways to count
 
 In `traffic_experiment` JSON (schema 1), read `runs[].traffic` separately

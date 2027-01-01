@@ -186,6 +186,11 @@ pub(crate) enum Experiment<'a> {
     Replicas(&'a mut replicas::Report),
     Storage(&'a mut storage::Report),
     Traffic(&'a Probe),
+    Repairs {
+        traffic: &'a Probe,
+        replicas: &'a mut replicas::Report,
+        storage: &'a mut storage::Report,
+    },
     Fairness(&'a mut Option<fairness::Report>),
 }
 
@@ -202,6 +207,11 @@ pub(super) fn run_single_seed_inner(
         Some(Experiment::Replicas(report)) => (None, Some(report), None, None, None),
         Some(Experiment::Storage(report)) => (None, None, Some(report), None, None),
         Some(Experiment::Traffic(probe)) => (None, None, None, Some(probe), None),
+        Some(Experiment::Repairs {
+            traffic,
+            replicas,
+            storage,
+        }) => (None, Some(replicas), Some(storage), Some(traffic), None),
         Some(Experiment::Fairness(report)) => (None, None, None, None, Some(report)),
         None => (None, None, None, None, None),
     };
@@ -411,7 +421,13 @@ pub(super) fn run_single_seed_inner(
             Arc::clone(&scoped_transport),
             sampled_store,
         );
-        let host = Host::new(host_cfg, caps);
+        let mut host = Host::new(host_cfg, caps);
+        if let Some(probe) = traffic
+            && let Some(sink) = probe.replication_sink(ctx.host_id(), ctx.clock().clone())
+            && !host.observe_replication(sink)
+        {
+            return Err(RunError::new("replication started before observation"));
+        }
         let (host, handler) = if let Some(trial) = trial {
             trial.wire_host(host, ctx.store(), scoped_transport)
         } else {

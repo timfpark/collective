@@ -15,7 +15,7 @@ use crate::wire::HAS_OBJECT_RESPONSE_BYTES;
 use super::partial_holdings::EnsurePartialHoldingLocked;
 use super::{
     CompletenessCheckError, PassWork, ReplicationCancel, ReplicationEngine, ReplicationError,
-    evaluate_durable_completeness,
+    ReplicationEvent, evaluate_durable_completeness,
 };
 
 pub(super) struct ObjectProbeSummary {
@@ -41,8 +41,9 @@ pub(super) enum StorePullOutcome {
     RootStale,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FetchStoreIntent {
+/// Why the reconciler decided to fetch an object, before any retries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FetchStoreIntent {
     InspectLinksOnly,
     RepairCorruptInPlace,
     StoreVolunteered,
@@ -61,6 +62,7 @@ impl ReplicationEngine {
         tainted_peers: &mut BTreeSet<PeerId>,
         cancel: &ReplicationCancel,
     ) -> Result<Option<ObjectProbeSummary>, ReplicationError> {
+        self.observe(root_cid, cid, ReplicationEvent::Probing);
         let mut present_holders = Vec::new();
         let mut complete_copy_count = 0usize;
 
@@ -124,6 +126,14 @@ impl ReplicationEngine {
         }
 
         let present_count = present_holders.len();
+        self.observe(
+            root_cid,
+            cid,
+            ReplicationEvent::Probed {
+                present: present_count,
+                complete: complete_copy_count,
+            },
+        );
         Ok(Some(ObjectProbeSummary {
             present_holders,
             present_count,

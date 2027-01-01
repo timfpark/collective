@@ -43,7 +43,7 @@ fn categories<T: Copy + Default>(totals: &BTreeMap<&str, T>, render: impl Fn(T) 
 }
 
 impl Origin {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Read { .. } => "user_read",
             Self::Initial => "initial_placement",
@@ -55,7 +55,7 @@ impl Origin {
 }
 
 impl Outcome {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::InFlight => "in_flight",
             Self::Ok => "ok",

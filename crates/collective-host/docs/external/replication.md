@@ -16,6 +16,11 @@ durable copies (`k_target`, default 3), discovery, and scheduling.
   `last_replication_error` exposes failures. `protocol_state_diagnostics`
   reports canonical state bytes and index entries for
   [hosting cost](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md).
+- Before starting the loop, `observe_replication` can attach a synchronous
+  [local event sink](../../src/replication/mod.rs). It reports probe claims,
+  pull intent, verification and staging, not actual remote holdings or
+  durability. The [repair experiment](../../../collective-sim-cli/docs/external/repair-experiment.md)
+  checks those separately.
 
 Whole-DAG replication remains the Stage 2 default. For opt-in full-copy shard
 replication, see [shard admission and replication](./shard.md).

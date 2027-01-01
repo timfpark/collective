@@ -2,6 +2,7 @@
 //! knows the work that initiated a request. The network knows the charge.
 //! Join them here, never in a peer header, handler or placement decision.
 
+pub(crate) mod repair;
 mod report;
 #[cfg(test)]
 mod tests;
@@ -66,6 +67,7 @@ struct Attempt {
     caller: HostId,
     op: OperationId,
     origin: Origin,
+    background: bool,
     start_ns: u64,
     end_ns: Option<u64>,
     retry_of: Option<usize>,
@@ -89,6 +91,7 @@ struct Charge {
 
 #[derive(Default)]
 struct Ledger {
+    repairs: Option<repair::Log>,
     targets: BTreeMap<Cid, (Origin, u64)>,
     first_get: BTreeMap<(HostId, Cid), usize>,
     previous_get: BTreeMap<(HostId, Option<Origin>), (Cid, PeerId, usize)>,
@@ -271,11 +274,19 @@ impl Monitor {
                 .previous_get
                 .insert(lane, (key.clone(), peer.clone(), id));
         }
+        let background = self.replicating && task.is_none();
+        if background
+            && let Some(log) = &mut ledger.repairs
+            && let Some(cid) = &cid
+        {
+            log.call(id, peer, cid);
+        }
         ledger.meters.insert(id, meter);
         ledger.attempts.push(Attempt {
             caller,
             op: op.clone(),
             origin,
+            background,
             start_ns,
             end_ns: None,
             retry_of,
