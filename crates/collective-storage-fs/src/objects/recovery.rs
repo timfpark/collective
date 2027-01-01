@@ -105,7 +105,7 @@ pub(super) fn recover(
     owner: &AccountLock,
 ) -> Result<(Database, Head, Arc<[u8]>, Index)> {
     owner.check()?;
-    let source = Files::existing(dir.clone())?;
+    let source = Files::existing(dir.clone(), head.layout.active.name())?;
     let lengths @ (data_len, wal_len) = source.lengths()?;
     if wal_len >= 32 {
         // SQLite validates salts, frame checksums and the commit boundary.
@@ -128,7 +128,7 @@ pub(super) fn recover(
         discard(&dir, name)?;
     }
     capacity::reserve_replay(
-        &dir,
+        &source,
         head.decision.disk,
         head.decision.max_pages(),
         data_len,

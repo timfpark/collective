@@ -51,6 +51,24 @@ pub enum Point {
     VacuumPage,
     // Last: the caller has actually received success.
     Acknowledged,
+    // Owner lifecycle tests use a multi-item provider, not the single
+    // disposable item of the public parity harness.
+    #[cfg(test)]
+    BeforeKeyCreation,
+    #[cfg(test)]
+    AfterKeyCreation,
+    #[cfg(test)]
+    BeforeGenerationSwitch,
+    #[cfg(test)]
+    AfterGenerationSwitch,
+    #[cfg(test)]
+    BeforeKeyDeletion,
+    #[cfg(test)]
+    AfterKeyDeletion,
+    #[cfg(test)]
+    RetirementStarted,
+    #[cfg(test)]
+    FinalKeyOnly,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

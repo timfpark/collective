@@ -123,6 +123,12 @@ impl SodiumProtection {
         save: impl FnOnce(StoreIdentity, &GenerationKey<'_>) -> Result<(), ProtectionError>,
         access: impl Fn() -> Result<(), ProtectionError> + Send + Sync + 'static,
     ) -> Result<Self> {
+        Self::provision_at(Self::fresh_identity(previous)?, save, access)
+    }
+
+    // A rotating owner must durably record the selector *before* the
+    // provider can create an item, including on a lost creation reply.
+    pub(crate) fn fresh_identity(previous: Option<StoreIdentity>) -> Result<StoreIdentity> {
         let mut identity = StoreIdentity {
             format_version: VERSION,
             store: [0; 16],
@@ -140,6 +146,14 @@ impl SodiumProtection {
         if previous == Some(identity) {
             return Err(ProtectionError::EntropyUnavailable.into());
         }
+        Ok(identity)
+    }
+
+    pub(crate) fn provision_at(
+        identity: StoreIdentity,
+        save: impl FnOnce(StoreIdentity, &GenerationKey<'_>) -> Result<(), ProtectionError>,
+        access: impl Fn() -> Result<(), ProtectionError> + Send + Sync + 'static,
+    ) -> Result<Self> {
         Self::unlock(
             identity,
             |id, key| {

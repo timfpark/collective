@@ -18,10 +18,12 @@ mod decision;
 #[cfg(test)]
 mod fault;
 mod gc;
+mod generation;
 mod index;
 #[cfg(feature = "parity-harness")]
 pub mod parity_harness;
 mod recovery;
+mod retirement;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -34,7 +36,7 @@ use collective_object::{Cid, FormatPolicy, ObjectBounds, verify_and_decode_envel
 use collective_runtime::CancellationToken;
 use collective_storage::{
     LocalStoreError, MetadataNamespace, ProtectionError, RecordKey, SealedInventory, StorageUsage,
-    StoreKeyProvider, StoreProtection, VerifiedGeneration, validate_delete_allowed,
+    StoreIdentity, StoreKeyProvider, StoreProtection, VerifiedGeneration, validate_delete_allowed,
 };
 use rustix::fs::{AtFlags, unlinkat};
 use zeroize::Zeroize;
@@ -46,6 +48,7 @@ use capacity::PendingPages;
 use database::{Database, read};
 use decision::{Decision, Head};
 pub use gc::RetentionSource;
+pub use generation::{PendingRotation, Rotation};
 use index::{Index, Value};
 
 const STORE: &str = "store";
@@ -58,6 +61,20 @@ pub(crate) trait Custody: StoreKeyProvider {}
 impl Custody for crate::keychain::MacKeychain {}
 #[cfg(any(target_os = "linux", test))]
 impl Custody for crate::secret_service::LinuxSecretService {}
+
+/// Additional owner-only operations for the two OS providers. In
+/// particular, checking absence never authorizes deleting a found item.
+pub(crate) trait GenerationProvider: Custody {
+    fn authorize_change(&self) -> Result<()> {
+        Ok(())
+    }
+    fn require_absent(&self, id: StoreIdentity) -> Result<()>;
+    fn create_item(&self, id: StoreIdentity) -> Result<Box<dyn StoreProtection>>;
+    fn confirm_absent(&self, id: StoreIdentity) -> Result<()> {
+        self.require_absent(id)
+    }
+    fn bind_receipt(&self, _digest: &mut sha2::Sha256) {}
+}
 
 fn corrupt() -> LocalStoreError {
     LocalStoreError::CorruptLocalData("invalid account inventory".into())
@@ -124,6 +141,7 @@ fn check_cid(cid: &Cid) -> Result<()> {
 
 struct AccountLock {
     file: File,
+    account: PrivateDirectory,
     cancel: CancellationToken,
 }
 
@@ -154,6 +172,7 @@ fn lock(account: &PrivateDirectory) -> Result<AccountLock> {
     })?;
     let owner = AccountLock {
         file,
+        account: account.clone(),
         cancel: CancellationToken::new(),
     };
     account.recheck().map_err(io_error)?;
@@ -206,7 +225,7 @@ impl ObjectStore {
         }
         provider.verify_uninitialized()?;
         // Schema, incremental-vacuum pointer map and the empty kv tree.
-        capacity::reserve(account, limits.disk, 3, true)?;
+        capacity::reserve(account, limits.disk, 3, None)?;
         owner.check()?;
         let lease = provider.provision(None)?;
         owner.check()?;
@@ -217,7 +236,7 @@ impl ObjectStore {
         cut!(AfterCreateDirectory);
         sync_dir(&dir)?;
         sync(&owner.file)?;
-        let db = Database::create(dir.clone(), &root)?;
+        let (db, root) = Database::create(dir.clone(), database::DATA.into(), 3, |_| Ok(root))?;
         let pages = database::page_count(&db.conn)?;
         db.barrier(pages)?;
         db.close()?;
@@ -227,12 +246,12 @@ impl ObjectStore {
         // before publishing its selector.
         owner.check()?;
         let lease = provider.unlock(identity)?;
-        let db = Database::open(database::Files::existing(dir)?)?;
+        let db = Database::open(database::Files::existing(dir, database::DATA.into())?)?;
         if read(&db.conn, &[])?.as_ref() != Some(&root) || lease.identity() != identity {
             return Err(ProtectionError::CannotVerifyStore.into());
         }
         let index = Index::open(&db.conn, lease.as_ref(), &root, &owner)?;
-        let decision = Decision::initial(limits.disk, &root, pages);
+        let decision = Decision::stable(limits.disk, 0, &root, pages);
         db.check()?;
         owner.check()?;
         let head = Head::install(&db.files.dir, lease.as_ref(), None, decision)?;
@@ -249,6 +268,9 @@ impl ObjectStore {
         provider: &impl Custody,
     ) -> Result<Self> {
         owner.check()?;
+        if retirement::pending(account)? {
+            return Err(LocalStoreError::OutcomeUnknown);
+        }
         let dir = account.open_dir(STORE).map_err(io_error)?;
         let (head, lease) = Head::open(&dir, provider)?;
         let (db, head, root, index) = recovery::recover(dir, head, lease.as_ref(), &owner)?;
@@ -461,6 +483,8 @@ impl Session {
         self.db.check()?;
         self.head.check(&self.db.files.dir)?;
         if self.head.decision.pending()
+            || self.head.layout.active.id != self.lease.identity()
+            || self.head.layout.active.name() != self.db.files.name
             || self.db.files.lengths()?
                 != (self.head.decision.base_pages() * capacity::PAGE_SIZE, 0)
             || read(&self.db.conn, &[])?.as_ref() != Some(&self.root)

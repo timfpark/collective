@@ -13,7 +13,7 @@ or saves an edition.
 | [List a directory or open a file](#joining-and-dispatch) | [`Joined::list`](../../src/session/reader.rs) and [`open::read`](../../src/session/open.rs) | [Listings](../../src/session/tests/join.rs), [joined and one-shot reads](../../src/session/tests/open.rs) |
 | [Share a snapshot](#sharing-and-withdrawal) | [`share::review`](../../src/session/share.rs) checks the [frozen directory](../../src/session/share/tree.rs) before the [catalog](../../src/session/share/catalog.rs) can activate a [peer listener](../../src/session/share/peer.rs). | [Import limits](../../src/import/tests.rs), [consent and withdrawal](../../src/session/tests/serve.rs), [grant isolation](../../src/session/share/catalog/tests.rs) |
 | [Choose or stop the session owner](#account-only-control) | [`registry::select`](../../src/session/registry.rs) and [private control](../../src/control.rs) | [Ownership and shutdown](../../src/session/tests.rs), [socket safety](../../src/control/tests.rs) |
-| [Prepare or check protected storage](#protected-storage) | [`storage::run`](../../src/session/storage/mod.rs) | [Consent, locking and reopening](../../src/session/storage/tests.rs) |
+| [Manage protected storage](#protected-storage) | [`storage::run`](../../src/session/storage/mod.rs) | [Consent, locking, rotation and retirement](../../src/session/storage/tests.rs) |
 | [Review a working folder (internal only)](#reviewing-the-whole-folder) | [`Base::read`](../../src/working_folder/review/base.rs), then [`ReviewFolder::review` and `Review::revalidate`](../../src/working_folder/review.rs) | [Offline base, exclusions and changed files](../../src/working_folder/tests/review.rs) |
 | [Check the walkthrough](#walkthrough-evidence) | [Action counter](../../tests/walkthrough/task/mod.rs) and [recorder](../../tests/walkthrough/evidence.rs) | [Synthetic traces](../../tests/walkthrough/task/tests.rs), [installed binary](../../tests/walkthrough.rs) |
 
@@ -204,9 +204,10 @@ Other platforms have no control channel or network fallback.
   to the caller. Discover without creating, keep the selected connection
   or recheck standalone ownership under the gate **after** consent.
   Never hold that gate across review, key service calls or storage I/O.
-- [Storage control](../../src/control/storage.rs) extends the private
-  exchange for review and one vault question. Only the bounded operation,
-  reviewed settings, confirmation and a closed result cross the socket.
+- [Storage control](../../src/control/storage.rs) keeps one private
+  exchange across review and up to two distinct vault confirmations.
+  Only the bounded operation, reviewed settings, location identity,
+  confirmations and a closed result cross the socket.
   Reject lost replies without trying another owner. Map failures to
   [safe guidance](../../src/session/storage/failure.rs) before sending.
 - The [owner](../../src/session/storage/owner.rs) moves the handle and
@@ -216,6 +217,11 @@ Other platforms have no control channel or network fallback.
   before opening a provider. Recheck [Linux settings](../../src/session/storage/enrollment.rs)
   and the clean authenticated inventory on reuse. Do not bind the store
   to the preview engine.
+- Bind rotation and retirement review to the same directory and retirement
+  state under that lock. Create each change's vault callback for the
+  current caller, even on a warm host. [Pending rotation](../../../collective-storage-fs/docs/internal/README.md#account-store)
+  allows use but changes `rotate` into cleanup only. Finishing retirement
+  releases only the store slot, not the host.
 - [Tests](../../src/session/storage/tests.rs) use a scripted provider,
   protected memory, real directory locks and Unix sockets. Keep disposable
   disk tests in [parity](../../../collective-parity/docs/external/storage-parity.md).

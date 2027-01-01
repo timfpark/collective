@@ -8,6 +8,7 @@ use collective_storage::{
     LocalStoreError, ProtectionError, StoreIdentity, StoreKeyProvider, StoreProtection,
 };
 
+use crate::objects::GenerationProvider;
 use crate::{GenerationKey, Result, SodiumProtection};
 
 #[cfg(target_os = "macos")]
@@ -150,13 +151,7 @@ impl StoreKeyProvider for MacKeychain {
         } else {
             self.verify_uninitialized()?;
         }
-        // Never undo a successful add on a subsequent failure. The owner
-        // must recover the one-sided state, not silently replace the key.
-        self.bind(SodiumProtection::provision(
-            previous,
-            |id, key| access(self.0.add(&account(id), key)),
-            self.session(),
-        )?)
+        self.create_item(SodiumProtection::fresh_identity(previous)?)
     }
 
     fn unlock(&self, identity: StoreIdentity) -> Result<Box<dyn StoreProtection>> {
@@ -179,5 +174,25 @@ impl StoreKeyProvider for MacKeychain {
             return Err(LocalStoreError::OutcomeUnknown);
         }
         Ok(())
+    }
+}
+
+impl GenerationProvider for MacKeychain {
+    fn require_absent(&self, id: StoreIdentity) -> Result<()> {
+        match access(self.0.probe(Some(&account(id)))) {
+            Err(ProtectionError::MissingKey) => Ok(()),
+            Ok(()) => Err(ProtectionError::IncompleteCreation.into()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn create_item(&self, id: StoreIdentity) -> Result<Box<dyn StoreProtection>> {
+        // Never undo a successful add on a subsequent failure. The owner
+        // must recover the one-sided state, not silently replace the key.
+        self.bind(SodiumProtection::provision_at(
+            id,
+            |id, key| access(self.0.add(&account(id), key)),
+            self.session(),
+        )?)
     }
 }

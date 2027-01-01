@@ -53,6 +53,10 @@ unsupported. The socket must belong to the user inside a user-owned
   from disk** after each change, including a retried deletion. Cancel if
   unsure. Secret Service cannot prove a disk save. The adapter checks the
   result over a new connection, not the session that made the change.
+  [Rotation](../../../collective-cli/docs/external/storage.md#change-the-storage-key)
+  asks once for the new item and separately for deletion of the obsolete
+  item. Retiring a store with unfinished cleanup can require two deletion
+  confirmations. Keep the enrollment and the vault itself.
 - `unattended` only reads previously provisioned items. KeePassXC stores
   per-client item authorizations only in memory per D-Bus connection
   unique name and discards them on disconnect, so a fresh `unattended`

@@ -9,23 +9,31 @@ use collective_runtime::CancellationToken;
 use collective_storage_fs::PrivateLocation;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
-use super::{Action, Failure, Job, Outcome, Report, Target, Terminal, disk::Disk};
-use crate::control::{Confirmation, Rejection, Reply};
+use super::{Action, Change, Failure, Job, Outcome, Report, Target, Terminal, disk::Disk};
+use crate::control::{Confirmation, Rejection, Reply, VaultQuestion};
+
+pub(super) enum Opened {
+    Absent,
+    Ready(Box<dyn Handle>),
+    RetirementFinished,
+}
 
 pub(super) trait AccountStoreBackend: Send + Sync {
     fn inspect(&self, path: &Path) -> io::Result<PrivateLocation>;
 
-    /// `None` requires verified absence, never a failed open.
-    fn open(&self, job: &Job, work: &Work) -> Result<Option<Box<dyn Handle>>, Failure>;
+    /// `Absent` requires verified absence, never a failed open.
+    fn open(&self, job: &Job, work: &Work) -> Result<Opened, Failure>;
 }
 
 pub(super) trait Handle: Send {
-    fn verify(&self, target: &Target) -> Result<(), Failure>;
+    fn verify(&self, target: &Target) -> Outcome;
+    fn rotate(&self, job: &Job, work: &Work) -> Outcome;
+    fn retire(self: Box<Self>, job: &Job, work: &Work) -> Result<(), Failure>;
 }
 
 pub(super) struct Work {
     pub cancel: CancellationToken,
-    question: mpsc::Sender<oneshot::Sender<bool>>,
+    question: mpsc::Sender<(VaultQuestion, oneshot::Sender<bool>)>,
 }
 
 impl Work {
@@ -37,18 +45,19 @@ impl Work {
     }
 
     #[cfg(any(target_os = "linux", test))]
-    pub fn confirmation(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+    pub fn confirmation(&self) -> impl Fn(VaultQuestion) -> bool + Send + Sync + 'static {
         let question = self.question.clone();
-        move || {
+        move |change| {
             let (reply, answer) = oneshot::channel();
-            question.blocking_send(reply).is_ok() && matches!(answer.blocking_recv(), Ok(true))
+            question.blocking_send((change, reply)).is_ok()
+                && matches!(answer.blocking_recv(), Ok(true))
         }
     }
 }
 
 pub(super) trait Dialog {
     async fn wait<T>(&mut self, work: impl Future<Output = T>) -> io::Result<T>;
-    async fn confirm(&mut self) -> io::Result<bool>;
+    async fn confirm(&mut self, change: VaultQuestion) -> io::Result<bool>;
 }
 
 impl<T: Terminal> Dialog for T {
@@ -56,8 +65,8 @@ impl<T: Terminal> Dialog for T {
         Ok(work.await)
     }
 
-    async fn confirm(&mut self) -> io::Result<bool> {
-        self.saved().await
+    async fn confirm(&mut self, change: VaultQuestion) -> io::Result<bool> {
+        self.saved(change).await
     }
 }
 
@@ -66,8 +75,8 @@ impl Dialog for Confirmation<'_> {
         self.while_connected(work).await
     }
 
-    async fn confirm(&mut self) -> io::Result<bool> {
-        self.vault_reopened().await
+    async fn confirm(&mut self, change: VaultQuestion) -> io::Result<bool> {
+        self.vault_reopened(change).await
     }
 }
 
@@ -132,6 +141,7 @@ impl Account {
             return Ok(Err(Failure::Busy));
         }
         let preparing = matches!(job.action, Action::Prepare(_));
+        let mut review = job.action.questions();
         if let Action::Prepare(approval) = &job.action
             && !approval.limits.valid()
         {
@@ -152,13 +162,14 @@ impl Account {
             // Drop the handle before releasing the gate on a cancelled task.
             (result, slot)
         });
-        if let Some(reply) = caller.wait(questions.recv()).await? {
-            if !preparing || already {
+        while let Some((change, reply)) = caller.wait(questions.recv()).await? {
+            if preparing && already {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            let answer = caller.confirm().await?;
+            review.check(change)?;
+            review.declined = !caller.confirm(change).await?;
             reply
-                .send(answer)
+                .send(!review.declined)
                 .map_err(|_| io::ErrorKind::ConnectionAborted)?;
         }
         let (result, mut slot) = caller
@@ -167,16 +178,15 @@ impl Account {
             .map_err(|_| io::ErrorKind::Other)?;
         let _ = guard.disarm();
         Ok(match result {
-            Ok(Some(active)) => {
-                *slot = Some(active);
-                match (preparing, already) {
-                    (true, true) => Err(Failure::Already),
-                    (true, false) => Ok(Report::Prepared),
-                    (false, _) => Ok(Report::Verified),
+            Ok((report, active)) if !review.declined => {
+                *slot = active;
+                if preparing && already {
+                    Err(Failure::Already)
+                } else {
+                    Ok(report)
                 }
             }
-            Ok(None) if preparing => Err(Failure::Missing),
-            Ok(None) => Ok(Report::Absent),
+            Ok(_) => Err(Failure::Cancelled),
             Err(error) => Err(error),
         })
     }
@@ -193,23 +203,39 @@ fn access(
     backend: &dyn AccountStoreBackend,
     job: Job,
     work: &Work,
-) -> Result<Option<Active>, Failure> {
+) -> Result<(Report, Option<Active>), Failure> {
     work.check()?;
     let active = match current {
         Some(active) => active,
         None => {
-            let Some(handle) = backend.open(&job, work)? else {
-                return Ok(None);
+            let handle = match backend.open(&job, work)? {
+                Opened::Ready(handle) => handle,
+                Opened::Absent if matches!(job.action, Action::Verify { .. }) => {
+                    return Ok((Report::Absent, None));
+                }
+                Opened::Absent => return Err(Failure::Missing),
+                Opened::RetirementFinished => return Ok((Report::Retired, None)),
             };
             Active {
-                target: job.target,
+                target: job.target.clone(),
                 handle,
                 cancel: work.cancel.clone(),
             }
         }
     };
     work.check()?;
-    active.handle.verify(&active.target)?;
+    let verified = active.handle.verify(&active.target)?;
+    job.check_review(backend)?;
     work.check()?;
-    Ok(Some(active))
+    let report = match job.action {
+        Action::Prepare(_) => Report::Prepared,
+        Action::Verify { .. } => verified,
+        Action::Change(Change::Rotate, _) => active.handle.rotate(&job, work)?,
+        Action::Change(Change::Retire, _) => {
+            active.handle.retire(&job, work)?;
+            return Ok((Report::Retired, None));
+        }
+    };
+    work.check()?;
+    Ok((report, Some(active)))
 }

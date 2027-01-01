@@ -32,7 +32,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 pub(super) use endpoint::{Endpoint, Lease, Server, directory, occupied, probe};
 pub(super) use file::FileRead;
 pub(super) use offer::{OfferId, REVIEW};
-pub(super) use storage::StorageClient;
+pub(super) use storage::{StorageClient, VaultQuestion};
 
 const VERSION: u8 = 1;
 const STAGED: u8 = 2;

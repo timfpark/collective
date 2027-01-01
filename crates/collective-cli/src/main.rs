@@ -33,6 +33,8 @@ Read or share a frozen public snapshot on Linux or macOS:
   host                      Keep readers and a share in this foreground host
   storage init              Review protected local storage in a terminal
   storage status            Verify local storage without setting it up
+  storage rotate            Change the local storage key or finish pending cleanup
+  storage retire            Permanently remove this account store and its keys
   status                    See what's running and who owns it
   leave <alias>             Close one reader, not a share
   unshare                   Withdraw the share, not readers or the host
@@ -73,7 +75,8 @@ under the directory reported by '/usr/bin/getconf DARWIN_USER_TEMP_DIR'.
 Storage is separate from the preview. To override the account directory,
 repeat --store-dir <absolute-directory> on each storage command.
 Check with storage status --non-interactive to
-forbid prompts. Setup always needs a terminal. Optional init limits:
+forbid prompts. Setup, rotation and retirement always need a terminal.
+Stopping or uninstalling never retires storage. Optional init limits:
 --logical-limit <bytes|MiB|GiB> and --disk-limit <bytes|MiB|GiB> (1 and 6 GiB).
 macOS requires the signed app and Data Protection Keychain. Linux requires
 KeePassXC: --keepassxc-bin, --secret-collection-path, --secret-collection-label,
