@@ -324,6 +324,11 @@ Resolve `--arm` against the same matrix, one local process per ID.
 `measure_arm` drops the inputs and archive before the disk proxy allocates
 its buffers. Keep both phases under the same process memory limit.
 
+The [DPC-6a tests](../../src/filesystem/corpus/dpc/interop.rs) use the
+same leaf and grant writers. Only CIDs and raw objects cross into the
+[Node](../../tests/dpc/brotli.mjs) and [Go](../../tests/dpc/recipient.go)
+checks. Keep Go [opt-in](../external/dpc-implementation-path.md#repeat-on-each-host).
+
 The [history case](../../src/filesystem/corpus/history.rs) derives required
 pairs from the workload, not successful builds. Give the fresh writer only
 the final rows and the editor only the prior graph and operation. Check every

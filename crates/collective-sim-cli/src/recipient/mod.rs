@@ -271,7 +271,7 @@ pub(crate) fn execute(mode: Mode, output: Option<&Path>) -> Result<()> {
             Json::Array(vec![
                 Json::string("recipient anonymity of complete envelope not established"),
                 Json::string("independent review of exact profiles missing"),
-                Json::string("independent envelope interoperability missing"),
+                Json::string("full cross-language envelope conformance not established"),
             ]),
         ),
         (
@@ -299,7 +299,7 @@ pub(crate) fn execute(mode: Mode, output: Option<&Path>) -> Result<()> {
     if let Some(path) = output {
         crate::evidence::save(path, &report)?;
         println!(
-            "DPC-4 {kind}: NO-GO (recipient anonymity, independent review and interoperability unconfirmed)"
+            "DPC-4 {kind}: NO-GO (recipient anonymity, independent review and full cross-language conformance unconfirmed)"
         );
     } else {
         io::stdout().write_all(report.as_bytes())?;

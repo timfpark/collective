@@ -1,0 +1,189 @@
+# Can another implementation read the private trial bytes?
+
+**No-go for the combination. Veto Orion CTX for selection.** In DPC-6a
+([#637](https://github.com/timfpark/collective/issues/637)), Node.js
+read a Rust Brotli leaf and Go opened both kinds of recipient envelope.
+Rust read their replies. Recovering the right key does **not** let either
+reader decrypt the protected file. We found no maintained independent
+decoder for the exact CTX bytes.
+
+**Screen a replacement before [human review (#638)](https://github.com/timfpark/collective/issues/638).**
+Require a reviewed, key-committing authenticated cipher and implementation
+that support writer-chosen associated data, a maintained Linux and macOS
+path and a matching second-language reader. Reconsider CTX only with
+equivalent evidence. Repeat the combined trial for any replacement.
+Keep Brotli and ML-KEM-768 for testing, X-Wing for comparison. This
+does not pass [ADR 0040 gate 4](../../../../docs/adrs/0040-provisional-algorithm-selection.md#what-would-allow-qualification-to-start),
+establish recipient anonymity or start qualification. No new identifiers,
+durable writes or changes to public v1, the preview or the scorecard.
+
+## Platform evidence
+
+2027-01-01, [base `7678e7f`](https://github.com/timfpark/collective/commit/7678e7f15d58a8b45d9f87a1bd3bfb9245a12e2b)
+plus the [test-only probes](../../src/filesystem/corpus/dpc/interop.rs).
+`Cargo.lock` SHA-256:
+`4682d70afb5aced1c6fb47c7828f2d717eb3ae7bc7b6f85c615aadfff03f859c`.
+The two CI results are for the **base**, not runs of the new probes.
+
+| Environment | Observed | Not verified |
+| --- | --- | --- |
+| Local macOS 26.7.5 (25G450), arm64, Rust 1.100.0 (`0ef1bc386`), Cargo 1.100.0 (`3acc79c0c`) | Locked `dpc-trial` debug build and all 26 selected tests passed, including CTX, both recipient mechanisms, Node.js 26.15.1 (Brotli 1.2.1) and Go 1.27.5 `darwin/arm64`. | Intel Mac, other OS/toolchain versions, independent CTX open. |
+| [Linux CI](https://github.com/timfpark/collective/actions/runs/53166864668/job/164639771423), `ubuntu-latest` | [Repository checks](../../../../.github/workflows/ci.yml) passed in the [Bookworm container](../../../../.devcontainer/Dockerfile) configured for Rust 1.100.0 and Node 24. [Check plan](../../../../tools/check) runs all-feature Clippy for this crate, including Brotli and HPKE. Default `cargo test --locked` exercises CTX. | No `dpc-trial` execution in that job. Runner architecture, exact OS and Node patch not observed. The Go helper cross-built for `linux/amd64` on the Mac; no native Linux interop run. |
+| [macOS CI](https://github.com/timfpark/collective/actions/runs/53166864610/job/164639771469), `macos-15` | [Bridge checks](../../../../.github/workflows/macos.yml) passed with `macos-cold-io`. | The selected benchmark and preflight tests do not exercise the DPC matrix. No inference about runner architecture or exact OS patch. |
+
+Upstream test configurations are maintenance evidence, not results for
+our [locked features](../../../../Cargo.toml). [Brotli 9.1.6](https://docs.rs/crate/brotli/9.1.6)
+with `brotli-decompressor` 6.4.2 has [Ubuntu CI](https://github.com/dropbox/rust-brotli/blob/master/.github/workflows/ci.yml).
+[Orion's daily Ubuntu tests](https://github.com/orion-rs/orion/blob/master/.github/workflows/daily_tests.yml)
+include experimental features. [HPKE CI](https://github.com/rozbb/rust-hpke/blob/main/.github/workflows/ci.yml)
+tests on Ubuntu and macOS, including ML-KEM and all features. RustCrypto
+tests [ML-KEM](https://github.com/RustCrypto/KEMs/blob/master/.github/workflows/ml-kem.yml)
+on Ubuntu including Arm and [X-Wing](https://github.com/RustCrypto/KEMs/blob/master/.github/workflows/x-wing.yml)
+on Ubuntu. None guarantees long-term decoding or an independent audit.
+
+## Repeat on each host
+
+From the repository root, record OS release, architecture and versions.
+Use the [existing trial features](../../Cargo.toml), not default tests
+alone. The first command group needs Rust and Node, not Go.
+
+```sh
+uname -srm
+rustc -Vv
+cargo -V
+node -p '[process.version, process.versions.brotli]'
+cargo test --locked -p collective-sim-cli --features dpc-trial \
+  --bin collective-sim-cli -- --nocapture filesystem::corpus::dpc:: \
+  filesystem::corpus::compression:: filesystem::corpus::content:: \
+  recipient::tests::
+```
+
+**Optional Go check, outside `./tools/check`.** Use Go 1.27.5 on `PATH`.
+Only the standard library is needed. The ignored test runs the helper
+once per profile and fails if either direction fails.
+
+```sh
+go version
+go vet crates/collective-sim-cli/tests/dpc/recipient.go
+cargo test --locked -p collective-sim-cli --features dpc-trial \
+  --bin collective-sim-cli -- --ignored --nocapture \
+  filesystem::corpus::dpc::interop::recipient_envelopes_with_go
+```
+
+For the build-only check run `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build`
+with `-o "$TMPDIR/recipient-linux-amd64"` and the same Go file.
+
+## What crossed the language boundary?
+
+Each pipe carries a 35-byte draft SHA-256 content identifier (CID)
+followed by one raw object. Check the CID **before** parsing. The sizes
+below exclude that leading CID. Match these SHA-256 digests of the
+deterministic Rust objects, not the fresh randomized Go ciphertexts.
+
+```text
+Brotli     60 B  a7ffda94efd33839ec00feeda57642873e5b7c63a207ec7abfdc7793fd0b0082
+ML-KEM   2463 B  9e6a3d57097cc870aae27200cd7539fd5f6b5dcb1f49da695fece41e2ca647a8
+X-Wing   2527 B  2d4517a22e15121e3c31379648ce51bf8119e500486143e15538cc7cfd1d7024
+```
+
+**Brotli.** The [adaptive writer](../../src/filesystem/corpus/compression/codec.rs)
+compressed 8,192 copies of byte 42 as one [draft data entity](../../../../spec/formats/draft-file-v0.md)
+(8,216 bytes). [Node's independent check](../../tests/dpc/brotli.mjs)
+checked framing, window bits 20, full input consumption and exact bounded
+output. Its quality-4, window-20 reply matched all 60 bytes, including
+the 50-byte stream. One example does not establish reproducible encoder
+output across files, platforms or upgrades.
+
+**Recipient envelopes.** The [DPC-5 writer](../../src/filesystem/corpus/dpc/codec.rs)
+also encrypted that leaf with CTX. For each arm the [DPC-4 wrapping code](../../src/recipient/envelope.rs)
+granted two synthetic readers the same keyed reference. Both languages
+derive test key pairs from 64 repetitions of byte 1 or 2. The profile
+is supplied separately, never inferred from the wire.
+
+| `hpke` 0.15.3 arm | [Go `crypto/hpke`](https://pkg.go.dev/crypto/hpke@go1.27.5) | Encapsulation | Slot including two-byte length |
+| --- | --- | ---: | ---: |
+| `MlKem768` (`ml-kem` 0.3.8) | `MLKEM768` | 1,088 B | 1,175 B |
+| `XWing` (`x-wing` 0.1.1, same ML-KEM, `x25519-dalek` 3.0.0) | `MLKEM768X25519` | 1,120 B | 1,207 B |
+
+The [Go probe](../../tests/dpc/recipient.go) reconstructs the entire
+[draft envelope](../../../../spec/formats/draft-namespaced-access-envelope-v0.md)
+byte for byte, including the visible link, repeated target, ordered
+slots and empty subgroup and roster fields. Each slot uses single-shot
+HPKE Base, HKDF-SHA256, ChaCha20-Poly1305, the exact info string
+`Collective DPC-4 synthetic access grant` and the binary target CID as
+associated data. Use `NewRecipient` and `NewSender`: Go's one-call
+helpers omit associated data.
+
+Each reader opened exactly one distinct slot. Both yielded the same
+69 bytes (keyed tag, target CID, length and 32-byte key). Removing
+associated data in a fresh context failed. Go wrapped the recovered
+grant again, sorted the slots and returned its own envelope and CID.
+Rust scanned both slots per reader and matched the original capability,
+including the key. This checks real grants, not all sizes, failure
+cases, key backups or subgroups. Only Rust opened the CTX leaf.
+
+## Which X-Wing bytes match?
+
+**Resolved for the tested bytes.** [`hpke` cites revision 10](https://docs.rs/crate/hpke/0.15.3)
+and [`x-wing` cites 06](https://docs.rs/x-wing/0.1.1/x_wing/).
+Appendix C in [06](https://www.ietf.org/archive/id/draft-connolly-cfrg-xwing-kem-06.txt)
+and [10](https://www.ietf.org/archive/id/draft-connolly-cfrg-xwing-kem-10.txt)
+is byte-identical after decoding the hex. The change to SHAKE256 output
+lengths in bits rather than bytes still requests 96 expansion bytes.
+This is not a claim about every revision, invalid input or HPKE key
+derivation rule.
+
+The Rust known-answer test reproduces all three sets of
+`seed || sk || pk || eseed || ct || ss` (32, 32, 1,216, 64, 1,120
+and 32 bytes). The input pairs are the first 288 bytes of SHAKE128
+on empty input. Import `sk` directly; do not derive another key from it.
+Supply `eseed` for encapsulation and check decapsulation too. The full
+7,488-byte transcript hashed to
+`d8927a530f1621bfaaae93b831dbc1606fa537c8845aeef99e21789a6933d30f`.
+Independently compare both published transcripts and reproduce the
+expected hash without running Rust:
+
+```sh
+node --input-type=module <<'JS'
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+const url = 'https://www.ietf.org/archive/id/draft-connolly-cfrg-xwing-kem';
+const fields = /^(?:seed|sk|pk|eseed|ct|ss)?[ \t]+([a-f0-9]+)\s*$/gm;
+const drafts = [];
+for (const rev of ['06', '10']) {
+  const response = await fetch(`${url}-${rev}.txt`);
+  assert.ok(response.ok);
+  const text = (await response.text()).split(/^Appendix C\./m)[1]
+    .split(/^Appendix D\./m)[0];
+  const hex = Array.from(text.matchAll(fields), m => m[1]).join('');
+  const bytes = Buffer.from(hex, 'hex');
+  assert.equal(bytes.length, 7488);
+  drafts.push(bytes);
+  console.log(rev, createHash('sha256').update(bytes).digest('hex'));
+}
+assert.ok(drafts[0].equals(drafts[1]));
+JS
+```
+
+## Why veto CTX?
+
+The [Rust adapter](../../src/filesystem/corpus/content/codec.rs) passes
+the original envelope, links and codec header as associated data.
+[Orion 0.18.2](https://docs.rs/crate/orion/0.18.2) marks its
+[XChaCha20-Poly1305-BLAKE2b-256 CTX](https://docs.rs/orion/0.18.2/orion/hazardous/cae/xchacha20poly1305blake2b/)
+experimental, permits breaking changes in patch releases and reports no
+third-party audit. The 24-byte nonce precedes ciphertext and **one**
+32-byte commitment **instead of** the original authentication tag.
+
+- [libsodium](https://doc.libsodium.org/secret-key_cryptography/aead)
+  and [Go `NewX`](https://pkg.go.dev/golang.org/x/crypto/chacha20poly1305@v0.62.0)
+  offer ordinary XChaCha20-Poly1305 with a 16-byte tag, not CTX.
+- The [C# vector generator](https://github.com/brycx/CTXTestVectors/blob/2b79633733fddf359a97ebb21c661dc1e5a3f3e8/CTXTestVectors/CTX.cs)
+  records both tags and supplies no decoder. The [Go CTX comparison](https://github.com/gosuda/pqc/blob/97ee93484d1d1e69ff9b340ef43137b4370e84e3/internal/boxaead/boxaead.go)
+  retains 16 bytes and appends another 32. Neither accepts Orion framing.
+
+Do not invent a tag adapter, substitute ordinary encryption or fall
+back to plaintext. AEGIS-256's guarantee under writer-controlled links
+did not clear the [implementation screen](./content-encryption-experiment.md#implementation-screen).
+The [separate review and qualification gates](../../../../docs/adrs/0040-provisional-algorithm-selection.md#qualification-rollout-and-retirement)
+still apply even if a replacement passes these probes.
