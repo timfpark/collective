@@ -57,10 +57,10 @@ from a portable implementation.
   use HPKE PQ vectors `6433c8f` and hybrid vectors `defafa2`. Locally we
   round-trip serialized cards, slots and recovery keys in the same library.
   The extensions are drafts: `hpke` cites X-Wing revision 10 but `x-wing`
-  describes revision 06. Verify exact bytes rather than assuming agreement.
-  [Go 1.27.5](https://pkg.go.dev/crypto/hpke@go1.27.5) exposes both KEMs
-  and contexts with associated data. No independent implementation has
-  verified these complete envelopes here.
+  describes revision 06. [DPC-6a](./dpc-implementation-path.md#which-x-wing-bytes-match)
+  matched all three published vectors and exchanged complete two-reader
+  envelopes with [Go 1.27.5](https://pkg.go.dev/crypto/hpke@go1.27.5)
+  in both arms. That separate check does not qualify the whole profile.
 - **Review:** `hpke` cites [Cloudflare's internal review](https://blog.cloudflare.com/using-hpke-to-encrypt-request-payloads/)
   of **0.8**, not this version. Both RustCrypto KEM packages above warn
   that they lack independent audits. Neither standardization of ML-KEM

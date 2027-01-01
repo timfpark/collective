@@ -5,6 +5,8 @@ mod codec;
 mod evidence;
 mod fixture;
 mod grants;
+#[cfg(test)]
+mod interop;
 mod local;
 mod network;
 mod reads;

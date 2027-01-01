@@ -44,6 +44,10 @@ profile selection (DPC-6, #545) and durable freeze (DPC-7d, #546).
 
 ## Implementation screen
 
+[DPC-6a vetoed Orion CTX for selection](./dpc-implementation-path.md#why-veto-ctx).
+The other interfaces checked do not read its single 32-byte commitment.
+Screen a reviewed replacement before independent review of the combination.
+
 The [DPC-3 screen](https://github.com/timfpark/collective/issues/543)
 on 2026-12-30 found no qualifying Rust library for Linux and macOS.
 Keep that gate for durable use: require a published, independently

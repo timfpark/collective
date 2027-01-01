@@ -18,6 +18,10 @@ for durable use**. [Starting qualification (#639)](https://github.com/timfpark/c
 requires a new, human-approved ADR based on fresh evidence. No protected
 run or independent review took place.
 
+The [DPC-6a implementation check](./dpc-implementation-path.md) found
+matching Brotli and recipient examples but no maintained second-language
+CTX decoder. Screen a replacement before reviewing the combination.
+
 ### Isolated local measurements
 
 **All 21 isolated local runs passed the resource gate.** The largest
