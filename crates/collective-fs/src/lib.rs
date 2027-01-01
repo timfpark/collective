@@ -8,6 +8,8 @@ use std::fmt;
 
 use collective_object::{Cid, FaultAttribution, ObjectError, ObjectRef};
 
+#[cfg(test)]
+mod candidate;
 pub mod draft;
 
 pub use collective_object::Schema;

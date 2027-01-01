@@ -151,7 +151,7 @@ pub(super) fn check_collision(names: &mut BTreeSet<String>, name: &str) -> Resul
     Ok(())
 }
 
-pub(super) fn validate_entries(entries: &[DirectoryEntry]) -> Result<(), ObjectError> {
+pub(crate) fn validate_entries(entries: &[DirectoryEntry]) -> Result<(), ObjectError> {
     let mut names = BTreeSet::new();
     let mut children = BTreeMap::new();
     for entry in entries {

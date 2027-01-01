@@ -44,13 +44,16 @@ durable filesystem writes.
 
 ```sh
 node --test spec/verifiers/candidate-public-filesystem.test.mjs
+cargo test --locked -p collective-fs --lib candidate
 ```
 
-`./tools/check-spec-conformance` includes these checks. They exercise
-canonical cuts, directory proofs, byte ranges and exact reachable bytes
-after edits. They share fixture helpers and are **not** independent
-qualification. The implementation (#351), separate verification (#352)
-and [review of final bytes](../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers)
+`./tools/check-spec-conformance` runs the Node.js fixture checks.
+`./tools/check` also runs the [test-only Rust implementation](../crates/collective-fs/docs/external/README.md#offline-public-filesystem-candidate)
+against the same objects, builds, proofs and edit histories. It compares
+every reachable byte after each edit with a clean import and the committed
+graph. The Node.js checks share fixture helpers and are **not** independent
+qualification. Separate verification (#352) and
+[review of final bytes](../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers)
 remain required.
 
 ## Check public object reads
