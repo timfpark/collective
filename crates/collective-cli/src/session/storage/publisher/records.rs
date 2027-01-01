@@ -152,10 +152,8 @@ impl Source {
     }
 }
 
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Binding {
-    pub scope: Scope,
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) struct Roster {
     pub publisher: Key,
     pub governor: Key,
     pub offline: Key,
@@ -163,36 +161,34 @@ pub(super) struct Binding {
 
 /// One authoritative row per collection. Check the inverse in the same
 /// flushed inventory, under the owner's gate, without a second index.
+/// Authority keys live only in `POLICIES`, never duplicated here.
 pub(super) async fn binding(
     store: &dyn LocalStore,
     scope: &Scope,
     id: Option<&CollectionId>,
-) -> Result<Option<Binding>> {
-    let mut selected = None;
+) -> Result<bool> {
+    let mut active = false;
     let mut seen = BTreeSet::new();
     for key in store.list_metadata_keys(&BINDINGS).await? {
         let other = decode_collection_id(&key, DurableOnly).map_err(|_| Failure::Corrupt)?;
-        let row: Binding = get(store, &BINDINGS, &other)
+        let row: Scope = get(store, &BINDINGS, &other)
             .await?
             .ok_or(Failure::Corrupt)?;
-        if row.scope.store != scope.store
-            || !valid_selection(&row.scope.subtree)
-            || store
-                .get_metadata(&FOLDERS, &row.scope.folder)
-                .await?
-                .is_none()
-            || !seen.insert(row.scope.clone())
+        if row.store != scope.store
+            || !valid_selection(&row.subtree)
+            || store.get_metadata(&FOLDERS, &row.folder).await?.is_none()
+            || !seen.insert(row.clone())
         {
             return Err(Failure::Corrupt);
         }
-        if (row.scope == *scope) != (Some(&other) == id) {
+        if (row == *scope) != (Some(&other) == id) {
             return Err(Failure::PublisherConflict);
         }
-        if row.scope == *scope {
-            selected = Some(row);
+        if row == *scope {
+            active = true;
         }
     }
-    Ok(selected)
+    Ok(active)
 }
 
 pub(super) async fn lookup(

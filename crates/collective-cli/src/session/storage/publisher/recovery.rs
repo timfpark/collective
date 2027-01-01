@@ -8,7 +8,7 @@ use collective_storage_fs::signing::{DailyKey, Role, SigningProvider};
 use serde::{Deserialize, Serialize};
 
 use super::policy::Verified;
-use super::records::{BINDINGS, POLICIES, REPLACEMENTS, get, lookup, put, reserve_key, stage};
+use super::records::{POLICIES, REPLACEMENTS, get, lookup, put, reserve_key, stage};
 use super::{Approval, Decision, Destination, Failure, Owner, Request, Result, State, Successor};
 
 #[derive(Deserialize, PartialEq, Eq, Serialize)]
@@ -49,7 +49,7 @@ impl<P: SigningProvider> Owner<'_, P> {
                 let key = DailyKey::generate(Role::Publisher)?;
                 let publisher = key.public();
                 let (authority, policy) = state.verified.replacement(publisher)?;
-                self.confirm(request, &authority, &state.binding, true, Some(publisher))?;
+                self.confirm(request, &authority, &state.roster, true, Some(publisher))?;
                 self.recheck(request, &state).await?;
                 if self
                     .store
@@ -80,7 +80,7 @@ impl<P: SigningProvider> Owner<'_, P> {
 
     async fn check_replacement(&self, pending: &Replacement, state: &State) -> Result<Authority> {
         let (authority, raw) = state.verified.replacement(pending.publisher)?;
-        if pending.policy != raw || pending.publisher == state.binding.publisher {
+        if pending.policy != raw || pending.publisher == state.roster.publisher {
             return Err(Failure::Recovery);
         }
         let id = lookup(self.store, Role::Publisher, &pending.publisher)
@@ -94,7 +94,7 @@ impl<P: SigningProvider> Owner<'_, P> {
     async fn install_replacement(
         &self,
         request: &Request,
-        mut state: State,
+        state: State,
         pending: Replacement,
         approval: &Approval,
     ) -> Result<Decision> {
@@ -105,7 +105,7 @@ impl<P: SigningProvider> Owner<'_, P> {
         self.confirm(
             request,
             &authority,
-            &state.binding,
+            &state.roster,
             true,
             Some(pending.publisher),
         )?;
@@ -119,7 +119,7 @@ impl<P: SigningProvider> Owner<'_, P> {
         self.work.check()?;
         let certificate = match approval {
             Approval::Daily => self.keys.with_key(&state.governor, |key| {
-                key.endorse(&state.binding.governor, authority)
+                key.endorse(&state.roster.governor, authority)
             })?,
             Approval::Detached(raw) => {
                 Endorsement::decode(raw, DurableOnly).map_err(|_| Failure::Recovery)?
@@ -129,10 +129,8 @@ impl<P: SigningProvider> Owner<'_, P> {
             .encode(DurableOnly)
             .map_err(|_| Failure::Recovery)?;
         let verified = pending.verify(&state, &raw)?;
-        state.binding.publisher = pending.publisher;
         self.work.check()?;
         stage(self.store, put(POLICIES, id, &verified.proof)?).await?;
-        stage(self.store, put(BINDINGS, id, &state.binding)?).await?;
         self.store
             .delete_metadata(&REPLACEMENTS, id.as_canonical_bytes())
             .await?;

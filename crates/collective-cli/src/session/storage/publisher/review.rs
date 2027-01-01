@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::super::{Terminal, args::valid_path, prompt};
 use super::{
-    Approval, Binding, Destination, Failure, Owner, Request, Result, Status, Target,
+    Approval, Destination, Failure, Owner, Request, Result, Roster, Status, Target,
     records::valid_selection,
 };
 
@@ -174,7 +174,7 @@ impl<P: SigningProvider> Owner<'_, P> {
         &self,
         request: &Request,
         authority: &Authority,
-        binding: &Binding,
+        roster: &Roster,
         active: bool,
         replacement: Option<Key>,
     ) -> Result<()> {
@@ -187,9 +187,9 @@ impl<P: SigningProvider> Owner<'_, P> {
             collection: authority.collection.to_text(),
             epoch: authority.epoch,
             policy: authority.policy.to_text(),
-            publisher: fingerprint(&binding.publisher),
-            governor: fingerprint(&binding.governor),
-            offline: fingerprint(&binding.offline),
+            publisher: fingerprint(&roster.publisher),
+            governor: fingerprint(&roster.governor),
+            offline: fingerprint(&roster.offline),
             replacement: replacement.as_ref().map(fingerprint),
         };
         review

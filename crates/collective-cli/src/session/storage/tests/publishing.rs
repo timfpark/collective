@@ -544,6 +544,242 @@ async fn either_previous_governor_can_replace_only_the_lost_publisher() {
     }
 }
 
+fn rotate_offline(
+    id: &CollectionId,
+    proof: &Proof,
+    governor: &DailyKey,
+    old_offline: Key,
+    new_offline: Key,
+) -> Proof {
+    let (previous, mut policy) =
+        v1::Policy::decode_genesis(id, &proof.genesis, DurableOnly).unwrap();
+    policy.epoch = 1;
+    policy.minimum = 1;
+    policy.linkage = v1::Linkage::Successor {
+        collection: id.clone(),
+        previous,
+    };
+    let daily = policy
+        .governance
+        .keys
+        .into_iter()
+        .find(|key| *key != old_offline)
+        .unwrap();
+    let mut keys = vec![daily, new_offline];
+    keys.sort_unstable();
+    policy.governance.keys = keys;
+    let encoded = policy.encode(DurableOnly).unwrap();
+    let authority = Authority {
+        collection: id.clone(),
+        epoch: 1,
+        policy: encoded.cid().clone(),
+    };
+    let endorsement = governor.endorse(&governor.public(), authority).unwrap();
+    let mut next = proof.clone();
+    next.epochs.push(vec![Successor {
+        policy: encoded.raw_bytes().to_vec(),
+        endorsement: endorsement.encode(DurableOnly).unwrap(),
+    }]);
+    next
+}
+
+#[tokio::test]
+async fn reopening_with_rotated_offline_governor_advances_policy_and_keeps_recovery_working() {
+    let lab = Lab::new().await;
+    let id = lab.install().await;
+    let genesis = lab.proof(&id).await;
+    let next_offline = DailyKey::generate(Role::Governance).unwrap();
+    let rotated = rotate_offline(
+        &id,
+        &genesis,
+        &lab.offline,
+        lab.offline.public(),
+        next_offline.public(),
+    );
+    let old_fp = format!("{:x}", Sha256::digest(lab.offline.public()));
+    let new_fp = format!("{:x}", Sha256::digest(next_offline.public()));
+
+    let mut request = lab.reopen(&id);
+    request.evidence = Some(rotated);
+    let (status, first) = lab.approve(request).await;
+    assert_eq!(status, Status::Reopened);
+    assert!(first.contains("Epoch 1"));
+    assert!(first.contains(&new_fp));
+    assert!(!first.contains(&old_fp));
+
+    let (status, again) = lab.approve(lab.reopen(&id)).await;
+    assert_eq!(status, Status::Reopened);
+    assert!(again.contains("Epoch 1"));
+    assert!(again.contains(&new_fp));
+
+    let mut stale = lab.reopen(&id);
+    stale.evidence = Some(genesis);
+    lab.refuse(stale, Failure::Rollback).await;
+
+    lab.lose_publisher();
+    let (status, notice) = lab
+        .approve(lab.request(Destination::PrepareReplacement {
+            collection: id.to_text(),
+        }))
+        .await;
+    assert_eq!(status, Status::AwaitingEndorsement);
+    let target = proposal(&notice, 2);
+    let old_cert = lab
+        .offline
+        .endorse(&lab.offline.public(), target.clone())
+        .unwrap()
+        .encode(DurableOnly)
+        .unwrap();
+    lab.refuse(
+        lab.request(Destination::Recover {
+            collection: id.to_text(),
+            endorsement: Approval::Detached(old_cert),
+        }),
+        Failure::Recovery,
+    )
+    .await;
+    let new_cert = next_offline
+        .endorse(&next_offline.public(), target.clone())
+        .unwrap()
+        .encode(DurableOnly)
+        .unwrap();
+    let (status, _) = lab
+        .approve(lab.request(Destination::Recover {
+            collection: id.to_text(),
+            endorsement: Approval::Detached(new_cert),
+        }))
+        .await;
+    assert_eq!(status, Status::Recovered);
+    let (status, reopened) = lab.approve(lab.reopen(&id)).await;
+    assert_eq!(status, Status::Reopened);
+    assert!(reopened.contains("Epoch 2"));
+    assert!(reopened.contains(&new_fp));
+    assert_eq!(proposal(&reopened, 2), target);
+}
+
+#[tokio::test]
+async fn externally_endorsed_replacement_chain_does_not_wedge_reopen_or_future_recovery() {
+    for via_recover in [false, true] {
+        let lab = Lab::new().await;
+        let id = lab.install().await;
+        let genesis = lab.proof(&id).await;
+        lab.lose_publisher();
+        let (status, notice) = lab
+            .approve(lab.request(Destination::PrepareReplacement {
+                collection: id.to_text(),
+            }))
+            .await;
+        assert_eq!(status, Status::AwaitingEndorsement);
+        let prepared = lab
+            .keys()
+            .values()
+            .find(|key| key.role() == Role::Publisher)
+            .unwrap()
+            .public();
+        let step = successor(&id, &genesis, &lab.offline, prepared, 1);
+        let mut endorsed = genesis.clone();
+        endorsed.epochs.push(vec![step.clone()]);
+        let prepared_fp = format!("{:x}", Sha256::digest(prepared));
+
+        if via_recover {
+            let mut recover = lab.request(Destination::Recover {
+                collection: id.to_text(),
+                endorsement: Approval::Detached(step.endorsement),
+            });
+            recover.evidence = Some(endorsed);
+            lab.refuse(recover, Failure::Recovery).await;
+        } else {
+            let mut reopen = lab.reopen(&id);
+            reopen.evidence = Some(endorsed);
+            let (status, text) = lab.approve(reopen).await;
+            assert_eq!(status, Status::Reopened);
+            assert!(text.contains("Epoch 1"));
+            assert!(text.contains(&prepared_fp));
+            assert_eq!(proposal(&text, 1), proposal(&notice, 1));
+        }
+
+        let (status, reopened) = lab.approve(lab.reopen(&id)).await;
+        assert_eq!(status, Status::Reopened);
+        assert!(reopened.contains("Epoch 1"));
+        assert!(reopened.contains(&prepared_fp));
+        assert_eq!(proposal(&reopened, 1), proposal(&notice, 1));
+
+        // Satisfied pending replacement was cleared, so a later loss recovers at epoch 2.
+        lab.lose_publisher();
+        let (status, second) = lab
+            .approve(lab.request(Destination::PrepareReplacement {
+                collection: id.to_text(),
+            }))
+            .await;
+        assert_eq!(status, Status::AwaitingEndorsement);
+        let (status, _) = lab
+            .approve(lab.request(Destination::Recover {
+                collection: id.to_text(),
+                endorsement: Approval::Daily,
+            }))
+            .await;
+        assert_eq!(status, Status::Recovered);
+        let (status, final_open) = lab.approve(lab.reopen(&id)).await;
+        assert_eq!(status, Status::Reopened);
+        assert!(final_open.contains("Epoch 2"));
+        assert_eq!(proposal(&final_open, 2), proposal(&second, 2));
+    }
+
+    // Rotating the offline governor while a replacement is pending supersedes that
+    // stale epoch-1 replacement so recovery can be prepared cleanly at epoch 2.
+    let lab = Lab::new().await;
+    let id = lab.install().await;
+    let genesis = lab.proof(&id).await;
+    lab.lose_publisher();
+    assert_eq!(
+        lab.approve(lab.request(Destination::PrepareReplacement {
+            collection: id.to_text(),
+        }))
+        .await
+        .0,
+        Status::AwaitingEndorsement
+    );
+    let next_offline = DailyKey::generate(Role::Governance).unwrap();
+    let rotated = rotate_offline(
+        &id,
+        &genesis,
+        &lab.offline,
+        lab.offline.public(),
+        next_offline.public(),
+    );
+    let mut recover = lab.request(Destination::Recover {
+        collection: id.to_text(),
+        endorsement: Approval::Daily,
+    });
+    recover.evidence = Some(rotated);
+    lab.refuse(recover, Failure::Recovery).await;
+
+    let (status, notice) = lab
+        .approve(lab.request(Destination::PrepareReplacement {
+            collection: id.to_text(),
+        }))
+        .await;
+    assert_eq!(status, Status::AwaitingEndorsement);
+    let cert = next_offline
+        .endorse(&next_offline.public(), proposal(&notice, 2))
+        .unwrap()
+        .encode(DurableOnly)
+        .unwrap();
+    assert_eq!(
+        lab.approve(lab.request(Destination::Recover {
+            collection: id.to_text(),
+            endorsement: Approval::Detached(cert),
+        }))
+        .await
+        .0,
+        Status::Recovered
+    );
+    let (status, reopened) = lab.approve(lab.reopen(&id)).await;
+    assert_eq!(status, Status::Reopened);
+    assert!(reopened.contains("Epoch 2"));
+    assert_eq!(proposal(&reopened, 2), proposal(&notice, 2));
+}
+
 fn successor(
     id: &CollectionId,
     proof: &Proof,

@@ -21,8 +21,8 @@ use super::{Failure, Target, owner::Work};
 use policy::Verified;
 pub(crate) use policy::{Proof, Successor};
 use records::{
-    BINDINGS, Binding, DISPUTES, HEADS, POLICIES, Source, binding, get, lookup, put, reserve_key,
-    stage, vacant,
+    BINDINGS, DISPUTES, HEADS, POLICIES, REPLACEMENTS, Roster, Scope, Source, binding, get, lookup,
+    put, reserve_key, stage, vacant,
 };
 pub(super) use review::Review;
 
@@ -104,7 +104,7 @@ pub(super) struct Owner<'a, P> {
 struct State {
     source: Source,
     verified: Verified,
-    binding: Binding,
+    roster: Roster,
     publisher: Lookup,
     governor: Lookup,
     active: bool,
@@ -197,8 +197,13 @@ impl<P: SigningProvider> Owner<'_, P> {
         if prior.is_some_and(|old| old != &verified.proof) {
             // Learning a higher verified floor must revoke the old signer
             // even if the binding review fails or is subsequently declined.
+            // Any pending replacement prepared for an earlier epoch is now
+            // either satisfied or superseded and must be cleared atomically.
             self.work.check()?;
             stage(self.store, put(POLICIES, id, &verified.proof)?).await?;
+            if prior.is_some_and(|old| verified.proof.epochs.len() > old.epochs.len()) {
+                self.store.delete_metadata(&REPLACEMENTS, name).await?;
+            }
             self.store.flush().await?;
         }
         if prior.is_some_and(|old| evidence.epochs.len() < old.epochs.len()) {
@@ -216,8 +221,7 @@ impl<P: SigningProvider> Owner<'_, P> {
         id: &CollectionId,
         offered: Option<&Proof>,
     ) -> Result<State> {
-        let saved = binding(self.store, &source.scope, Some(id)).await?;
-        let active = saved.is_some();
+        let active = binding(self.store, &source.scope, Some(id)).await?;
         if !active
             && (matches!(request.destination, Destination::Reopen { .. })
                 || request.destination.recovery())
@@ -234,15 +238,11 @@ impl<P: SigningProvider> Owner<'_, P> {
             (None, Some(key)) => (second, key, first),
             _ => return Err(Failure::Authority),
         };
-        let binding = Binding {
-            scope: source.scope.clone(),
+        let roster = Roster {
             publisher,
             governor,
             offline,
         };
-        if saved.as_ref().is_some_and(|old| old != &binding) {
-            return Err(Failure::Authority);
-        }
         let signer = lookup(self.store, Role::Publisher, &publisher)
             .await?
             .ok_or(Failure::Authority)?;
@@ -262,7 +262,7 @@ impl<P: SigningProvider> Owner<'_, P> {
         Ok(State {
             source,
             verified,
-            binding,
+            roster,
             publisher: signer,
             governor: daily,
             active,
@@ -270,14 +270,11 @@ impl<P: SigningProvider> Owner<'_, P> {
         })
     }
 
-    async fn require_new(&self, id: &CollectionId, proposal: &Binding) -> Result<()> {
-        if binding(self.store, &proposal.scope, Some(id))
-            .await?
-            .is_some()
-        {
+    async fn require_new(&self, id: &CollectionId, scope: &Scope, roster: &Roster) -> Result<()> {
+        if binding(self.store, scope, Some(id)).await? {
             return Err(Failure::PublisherConflict);
         }
-        for ns in [POLICIES, DISPUTES, HEADS, records::REPLACEMENTS] {
+        for ns in [POLICIES, DISPUTES, HEADS, REPLACEMENTS] {
             if self
                 .store
                 .get_metadata(&ns, id.as_canonical_bytes())
@@ -287,7 +284,7 @@ impl<P: SigningProvider> Owner<'_, P> {
                 return Err(Failure::PublisherConflict);
             }
         }
-        for key in [&proposal.offline, &proposal.governor, &proposal.publisher] {
+        for key in [&roster.offline, &roster.governor, &roster.publisher] {
             vacant(self.store, key).await?;
         }
         Ok(())
@@ -307,18 +304,17 @@ impl<P: SigningProvider> Owner<'_, P> {
         let governor = DailyKey::generate(Role::Governance)?;
         let verified = Proof::genesis(publisher.public(), governor.public(), offline)?;
         let id = &verified.authority.collection;
-        let binding_record = Binding {
-            scope: source.scope.clone(),
+        let roster = Roster {
             publisher: publisher.public(),
             governor: governor.public(),
             offline,
         };
-        self.require_new(id, &binding_record).await?;
-        self.confirm(request, &verified.authority, &binding_record, false, None)?;
+        self.require_new(id, &source.scope, &roster).await?;
+        self.confirm(request, &verified.authority, &roster, false, None)?;
         if self.source(request).await? != source {
             return Err(Failure::ReviewChanged);
         }
-        self.require_new(id, &binding_record).await?;
+        self.require_new(id, &source.scope, &roster).await?;
         // Journal only the unbound credentials and public evidence before
         // non-replacing provider writes. A one-sided change is recoverable
         // by exact identifier, never by generating a substitute.
@@ -330,7 +326,7 @@ impl<P: SigningProvider> Owner<'_, P> {
         let state = State {
             source,
             verified,
-            binding: binding_record,
+            roster,
             publisher: publisher.lookup(),
             governor: governor.lookup(),
             active: false,
@@ -359,7 +355,7 @@ impl<P: SigningProvider> Owner<'_, P> {
         self.confirm(
             request,
             &state.verified.authority,
-            &state.binding,
+            &state.roster,
             state.active,
             None,
         )?;
@@ -392,7 +388,7 @@ impl<P: SigningProvider> Owner<'_, P> {
             binding: if state.active {
                 None
             } else {
-                Some(put(BINDINGS, id, &state.binding)?)
+                Some(put(BINDINGS, id, &state.source.scope)?)
             },
             policy: put(POLICIES, id, &state.verified.proof)?,
             authority: state.verified.authority,
