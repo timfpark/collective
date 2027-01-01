@@ -153,15 +153,17 @@ You can [install and remove the experimental `collective` command](./crates/coll
 without administrator access. On Linux and macOS,
 [open a page in four steps](./crates/collective-cli/docs/external/README.md#four-step-quickstart)
 using one public link.
-`collective serve <directory>` asks before sharing one frozen public snapshot
-with anyone on this machine, and `collective unserve` withdraws it.
+`collective share <directory>` asks before sharing one frozen public snapshot
+with anyone on this machine. Review every file, including hidden ones.
+`collective unshare` withdraws it without closing readers or the host.
+`serve` and `unserve` still work as aliases.
 `collective open <link> <path>` reads one verified file from a public snapshot
 on this machine. For repeated browsing and reads, `collective join <link>`
 verifies the snapshot's root directory over loopback. Keep up to eight
 readers in memory at one `reader>` prompt or in an explicitly started
 foreground `collective host`. Use `collective ls <alias>` to list a
 directory without fetching its files and `collective open <alias>/<path>`
-to read from that snapshot. `join` and `serve` stay in the foreground
+to read from that snapshot. `join` and `share` stay in the foreground
 unless you already started `collective host`. `collective status` shows
 who owns each session and what others can fetch.
 `collective leave <alias>` closes just that reader, even if

@@ -11,7 +11,7 @@ or saves an edition.
 | [Join a reader](#joining-and-dispatch) | [`Readers::prepare`](../../src/session/readers.rs) stages the [verified root](../../src/session/reader.rs) before `Readers::commit` binds a new alias. | [Standalone and attached joins](../../src/session/tests/join.rs) |
 | [Leave one reader](#session-lifetime) | [`Sessions::dispatch`](../../src/session/readers.rs) calls `Readers::leave` unless the last reader ends the standalone session. | [Cancellation and alias reuse](../../src/session/tests/multi.rs), [share stays active](../../src/session/tests/serve.rs) |
 | [List a directory or open a file](#joining-and-dispatch) | [`Joined::list`](../../src/session/reader.rs) and [`open::read`](../../src/session/open.rs) | [Listings](../../src/session/tests/join.rs), [joined and one-shot reads](../../src/session/tests/open.rs) |
-| [Share a snapshot (`serve`)](#sharing-and-withdrawal) | [`import::capture`](../../src/import.rs) freezes the directory. [`share::review`](../../src/session/share.rs) requires consent before `Ready::listen` starts the [peer listener](../../src/session/share/peer.rs). | [Import limits](../../src/import/tests.rs), [consent and withdrawal](../../src/session/tests/serve.rs) |
+| [Share a snapshot](#sharing-and-withdrawal) | [`import::capture`](../../src/import.rs) freezes the directory. [`share::review`](../../src/session/share.rs) requires consent before `Ready::listen` starts the [peer listener](../../src/session/share/peer.rs). | [Import limits](../../src/import/tests.rs), [consent and withdrawal](../../src/session/tests/serve.rs) |
 | [Choose or stop the session owner](#account-only-control) | [`registry::select`](../../src/session/registry.rs) and [private control](../../src/control.rs) | [Ownership and shutdown](../../src/session/tests.rs), [socket safety](../../src/control/tests.rs) |
 | [Prepare or check protected storage](#protected-storage) | [`storage::run`](../../src/session/storage/mod.rs) | [Consent, locking and reopening](../../src/session/storage/tests.rs) |
 | [Review a working folder (internal only)](#reviewing-the-whole-folder) | [`Base::read`](../../src/working_folder/review/base.rs), then [`ReviewFolder::review` and `Review::revalidate`](../../src/working_folder/review.rs) | [Offline base, exclusions and changed files](../../src/working_folder/tests/review.rs) |
@@ -114,7 +114,7 @@ opens namespaced draft commits and their filesystem roots offline.
   For every bare CID return `local.fetch_object_bytes(cid).await?.raw_bytes`.
   The filesystem checks each reference, codec, schema and required link.
   A fetch failure is not an absent name or a reason to try a newer edition.
-- `serve --edition <n>`: use the same source to verify **every** reachable
+- `share --edition <n>`: use the same source to verify **every** reachable
   directory, file and data part before offering confirmation. Stop on any
   error without opening a listener. Share only the verified data tree,
   never the commit, notes, parents or working files.
@@ -126,7 +126,7 @@ names and exact bytes to the [snapshot builder](../../../collective-fs/src/draft
 Include hidden entries and empty directories. Leave out the source
 directory's own name, timestamps, permissions and other OS metadata.
 The caller uses the verified input names and lengths for the consent
-prompt, never a separate listing of the live tree. `serve <directory>`
+prompt, never a separate listing of the live tree. `share <directory>`
 still captures all entries, without working-folder exclusions.
 
 - Use the [shared open helpers](../../../collective-working-folder/src/handles.rs)
@@ -259,17 +259,22 @@ release.
 
 ## Sharing and withdrawal
 
+- [Parse](../../src/main.rs) `share` and `serve` as the same operation,
+  likewise `unshare` and `unserve`. Keep one slot and bare withdrawal
+  [until named controls ship](../../../../docs/adrs/0039-independent-snapshot-shares.md#compatibility-and-verification).
 - [Sharing](../../src/session/share.rs) reserves one role before review.
-  Only the caller reads the filesystem or asks for consent. The
+  Only the caller reads the filesystem or asks for consent. Show the
+  root and unfiltered scope even without `--verbose`. The
   [interactive offer](../../src/control/offer.rs) keeps the selected
   private stream while the user reviews (five minutes), then transfers
   bounded relative names and bytes (30 seconds). Rebuild the public
-  snapshot and match its root before accepting the final commit.
+  snapshot and match its root before accepting the final commit. A failed
+  link write does not undo consent in an attached host. Check `status`.
 - The [peer listener](../../src/session/share/peer.rs) starts only after
   confirmation. Allow `GetObject` only against the isolated snapshot
   store. One task owns the listener and all in-flight HTTP connections.
-  `unserve` drains that role before replying; only standalone `serve`
-  also releases its control endpoint.
+  `unshare` refuses ambiguous owners and drains just that role before
+  replying. Only standalone `share` also releases its control endpoint.
 - [Process tests](../../src/session/tests/serve.rs) fetch objects with an
   independent protocol client and check consent, cache isolation and teardown.
 
@@ -333,7 +338,7 @@ text, local paths and addresses out of the collector's private handoff.
 On assertion failure keep the attempted actions, not a shorter success.
 
 Run the same preview task at `0e98bd6b7b23` (measurement only, unchanged
-CLI) and at this change. From each checkout:
+CLI) and `9ea1469` (shorter notices). From each checkout:
 
 ```sh
 cargo test --locked -p collective-cli --test walkthrough \
@@ -343,9 +348,10 @@ cargo test --locked -p collective-cli --test walkthrough \
 The installed-binary test counts the same
 **four visitor actions** in both runs: install, transfer one link, join,
 open. With synthetic files provided, the publisher separately installs,
-runs `serve` and confirms. Help and status come after the first verified
-page. Count stdout for reports, stderr for notices and reader help,
-including the next `reader>` prompt. Check the five file bytes separately.
+runs `serve` (the v1 spelling of `share`) and confirms. Help and status
+come after the first verified page. Count stdout for reports, stderr for
+notices and reader help, including the next `reader>` prompt. Check the
+five file bytes separately.
 
 | Default output on macOS | Before (lines / bytes) | After (lines / bytes) |
 | --- | --- | --- |

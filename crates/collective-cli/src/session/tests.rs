@@ -142,7 +142,7 @@ fn process_entry() {
                 false,
             )
         }
-        "share" => (
+        "fixture-share" => (
             Operation::Start(Owner::Standalone(Role::Share), PRIVATE),
             false,
         ),
@@ -363,6 +363,7 @@ fn unknown(client: Running) {
     let (stdout, stderr) = client.finish(1);
     assert!(stdout.is_empty());
     assert!(stderr.starts_with("UNKNOWN: check the owning terminal"));
+    assert!(stderr.contains("collective status"));
     assert!(!stderr.contains("Stopped") && !stderr.contains("Sharing nothing"));
     assert!(!stderr.contains("No sessions running"));
 }
@@ -370,7 +371,7 @@ fn unknown(client: Running) {
 #[test]
 fn withdrawal_never_reports_an_all_clear_for_an_unchecked_reader() {
     let dir = PrivateDir::new();
-    let share = dir.spawn("share");
+    let share = dir.spawn("fixture-share");
     dir.wait_status("Serving: 1 snapshot");
     let reader = dir.0.join("a/reader");
     crate::control::directory(&reader, true).unwrap().unwrap();
@@ -419,7 +420,7 @@ fn attached_roles_outlive_clients_and_stop_drains_the_owner_before_success() {
     let mut connection = TcpStream::connect(address).unwrap();
     connection.set_read_timeout(Some(WAIT)).unwrap();
     connection.read_exact(&mut [0]).unwrap();
-    dir.conflict("share");
+    dir.conflict("fixture-share");
     let status = dir.ok("status");
     assert!(status.contains(ONE_READER));
     assert!(status.contains("Serving: 1 snapshot"));
@@ -458,12 +459,12 @@ fn interrupting_a_client_drops_only_its_pending_operation() {
     dir.ok("reader");
     let client = dir.spawn("wait");
     dir.wait_status("Serving: pending");
-    dir.conflict("share");
+    dir.conflict("fixture-share");
     client.signal(Signal::INT);
     client.finish(130);
     dir.wait_status("Serving: nothing");
     assert!(dir.ok("status").contains(ONE_READER));
-    dir.ok("share");
+    dir.ok("fixture-share");
     host.signal(Signal::INT);
     let (_, log) = host.finish(130);
     assert!(log.contains("Sessions discarded: 2"));
@@ -497,14 +498,14 @@ fn standalone_owners_have_separate_lifetimes_and_stop_reaches_both() {
     let other = PrivateDir::new();
     let separate = other.spawn("host");
     other.wait_status("Foreground host");
-    let mut share = dir.spawn("share");
+    let mut share = dir.spawn("fixture-share");
     dir.wait_status("Standalone");
     for signal in [Signal::INT, Signal::TERM, Signal::HUP] {
         let reader = dir.spawn("reader");
         dir.wait_status(ONE_READER);
         dir.conflict("host");
         dir.conflict("reader");
-        dir.conflict("share");
+        dir.conflict("fixture-share");
         reader.signal(signal);
         reader.finish(130);
         assert!(!share.exited());
@@ -569,7 +570,7 @@ async fn leave_cancels_pending_reads_only_for_the_selected_account() {
 
 #[test]
 fn racing_starts_get_one_owner_and_one_conflict() {
-    for operation in ["host", "reader", "share"] {
+    for operation in ["host", "reader", "fixture-share"] {
         let dir = PrivateDir::new();
         let mut first = dir.spawn(operation);
         let mut second = dir.spawn(operation);
@@ -746,7 +747,7 @@ fn stop_sweeps_the_stale_reader_and_live_share_even_after_an_unsafe_host() {
         let dir = PrivateDir::new();
         let reader = dir.spawn("reader");
         dir.wait_status(ONE_READER);
-        let share = dir.spawn("share");
+        let share = dir.spawn("fixture-share");
         dir.wait_status("Serving: 1 snapshot");
         reader.crash();
         let host = dir.0.join("a/host");
@@ -789,7 +790,10 @@ fn stale_unsafe_and_missing_leased_endpoints_never_imply_absence() {
             "leave fixture",
             "stop",
             "reader",
-            "share",
+            "share town",
+            "serve town",
+            "unshare",
+            "unserve",
         ] {
             unknown(dir.spawn(command));
         }
