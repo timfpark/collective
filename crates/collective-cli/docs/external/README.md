@@ -14,6 +14,11 @@ The separate [storage commands](./storage.md) can prepare and check an
 empty protected account store. They never save a preview snapshot.
 `share` doesn't apply working-folder exclusions or Git ignore rules.
 
+The single-file install below is for the **preview**. For a controlled
+package use the [reader handout](../../../../docs/prototype-packages.md#reader-handout)
+only after verification. Keep the whole Mac app intact, including on
+upgrade and removal. Neither target has lab approval.
+
 **DRAFT PUBLIC** means the [preview](../../../../docs/adrs/0019-cli-sessions-and-hosting-consent.md)
 keeps snapshots and the temporary reader cache in memory only. Reading
 donates 0 B and shares nothing. No command starts a background service.

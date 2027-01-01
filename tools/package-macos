@@ -54,11 +54,50 @@ function checkProfile(profile, bundle, identity) {
   throw new PackagingError("signing certificate not authorized by this profile");
 }
 
+function validIdentity(version, bundle, identity) {
+  return /^\d{1,4}\.\d{1,2}\.\d{1,2}$/.test(version) &&
+    /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(bundle) && /^[a-fA-F0-9]{40}$/.test(identity);
+}
+
+function scope(app, version, bundle, identity, execute) {
+  if (!validIdentity(version, bundle, identity)) {
+    throw new PackagingError("expected numeric version, explicit bundle ID and certificate fingerprint");
+  }
+  const embedded = path.join(app, "Contents/embedded.provisionprofile");
+  const decoded = execute("security", ["cms", "-D", "-i", embedded]);
+  const team = checkProfile(decoded, bundle, identity);
+  const render = (name) => fs.readFileSync(path.join(__dirname, "../platform/macos", name), "utf8")
+    .replaceAll("@TEAM_ID@", team).replaceAll("@BUNDLE_ID@", bundle).replaceAll("@VERSION@", version);
+  return { team, info: render("Info.plist"), entitlements: render("Collective.entitlements") };
+}
+
+function verifyBundle(app, version, bundle, identity, execute = run) {
+  for (const dir of [app, path.join(app, "Contents"), path.join(app, "Contents/MacOS")]) {
+    if (!fs.lstatSync(dir).isDirectory()) throw new PackagingError("expected an intact Mac app");
+  }
+  const { team, info, entitlements } = scope(app, version, bundle, identity, execute);
+  const requirement = `anchor apple generic and identifier "${bundle}" and ` +
+    `certificate leaf[subject.OU] = "${team}" and certificate leaf = H"${identity}"`;
+  execute("codesign", ["--verify", "--strict", "--all-architectures", `-R=${requirement}`, app]);
+  const actual = fs.readFileSync(path.join(app, "Contents/Info.plist"));
+  if (!isDeepStrictEqual(plistToJson(actual), plistToJson(info))) {
+    throw new PackagingError("unexpected bundle identity, executable or version");
+  }
+  const signed = execute("codesign", ["--display", "--entitlements", "-", "--xml", app]);
+  if (!isDeepStrictEqual(plistToJson(signed), plistToJson(entitlements))) {
+    throw new PackagingError("signed entitlements differ from the private application scope");
+  }
+  return {
+    code_signature: "verified",
+    bundle_version: version, bundle_id: bundle, team_id: team, certificate_sha1: identity.toLowerCase(),
+    keychain_access_group: `${team}.${bundle}.storage`,
+    entitlements_sha256: createHash("sha256").update(entitlements).digest("hex"),
+  };
+}
+
 function pack(args, execute = run) {
   const [binary, version, bundle, identity, profile, destination] = args;
-  if (args.length !== 6 || !/^\d{1,4}\.\d{1,2}\.\d{1,2}$/.test(version) ||
-      !/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(bundle) ||
-      !/^[a-fA-F0-9]{40}$/.test(identity) || !destination.endsWith(".app")) {
+  if (args.length !== 6 || !validIdentity(version, bundle, identity) || !destination.endsWith(".app")) {
     throw new PackagingError("usage: tools/package-macos BINARY VERSION BUNDLE_ID CERT_SHA1 PROFILE OUTPUT.app");
   }
   if (fs.lstatSync(destination, { throwIfNoEntry: false })) {
@@ -73,12 +112,9 @@ function pack(args, execute = run) {
     const entitlements = path.join(work, "Collective.entitlements");
     fs.mkdirSync(path.dirname(executable), { recursive: true });
     fs.copyFileSync(profile, embedded);
-    const decoded = execute("security", ["cms", "-D", "-i", embedded]);
-    const team = checkProfile(decoded, bundle, identity);
-    const template = (name) => fs.readFileSync(path.join(__dirname, "../platform/macos", name), "utf8")
-      .replaceAll("@TEAM_ID@", team).replaceAll("@BUNDLE_ID@", bundle).replaceAll("@VERSION@", version);
-    fs.writeFileSync(path.join(contents, "Info.plist"), template("Info.plist"));
-    fs.writeFileSync(entitlements, template("Collective.entitlements"));
+    const expected = scope(app, version, bundle, identity, execute);
+    fs.writeFileSync(path.join(contents, "Info.plist"), expected.info);
+    fs.writeFileSync(entitlements, expected.entitlements);
     fs.copyFileSync(binary, executable);
     fs.chmodSync(executable, 0o755);
 
@@ -86,13 +122,9 @@ function pack(args, execute = run) {
       "--force", "--sign", identity, "--options", "runtime", "--timestamp",
       "--entitlements", entitlements, app,
     ]);
-    const requirement = `anchor apple generic and identifier "${bundle}" and certificate leaf[subject.OU] = "${team}"`;
-    execute("codesign", ["--verify", "--strict", "--all-architectures", `-R=${requirement}`, app]);
-    const signed = execute("codesign", ["--display", "--entitlements", "-", "--xml", app]);
-    if (!isDeepStrictEqual(plistToJson(signed), plistToJson(fs.readFileSync(entitlements)))) {
-      throw new PackagingError("signed entitlements differ from the private application scope");
-    }
+    const metadata = verifyBundle(app, version, bundle, identity, execute);
     fs.renameSync(app, destination);
+    return metadata;
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }
@@ -113,4 +145,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { pack };
+module.exports = { pack, verifyBundle, validIdentity, PackagingError };

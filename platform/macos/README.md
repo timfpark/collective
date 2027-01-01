@@ -14,6 +14,12 @@ signing item uses an independent random service identifier and the
 `Collective` account label. Neither the publisher nor the governor role
 is a lookup attribute. The offline governor's secret stays off this Mac.
 
+For the [controlled Apple Silicon prototype](../../docs/prototype-packages.md),
+use the pinned build and verification commands there, not a bare binary.
+They wrap the signing steps below, preserve `Collective.app` in a ZIP
+and check the profile and signed permissions again after extraction.
+Neither code signing nor a version check proves access to a stored key.
+
 ## Prepare a signing identity
 
 Use macOS 12 or later, current Xcode command line tools (including Swift),

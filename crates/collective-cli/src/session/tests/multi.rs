@@ -48,8 +48,8 @@ async fn local_listings_and_status_use_active_aliases_in_byte_order_without_read
         assert!(!dir.0.join("a").exists());
         let host = dir.spawn("host");
         dir.wait_status("Foreground host");
-        let (share_client, shared) = dir.share();
-        share_client.after_link(0);
+        let (client, share) = dir.share();
+        client.after_link(0);
         empty();
         dir.spawn(&join(&a, "alpha", peer)).finish(0);
         assert_eq!(dir.ok("ls"), "alpha\n");
@@ -67,8 +67,8 @@ async fn local_listings_and_status_use_active_aliases_in_byte_order_without_read
                  DRAFT PUBLIC | Network: Direct (loopback only; not anonymous) | Donated: 0 B\n\
                  Evictable RAM cache, never served | Offline copies: none | Announcing: no\n\
                  Close one reader: collective leave <alias> | End all: collective stop\n",
-                shared.root(),
-                shared.peer()
+                share.root(),
+                share.peer()
             )
         );
         assert_eq!(
