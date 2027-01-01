@@ -123,6 +123,15 @@ with `cargo test --locked -p collective-sim-cli --bin collective-sim-cli retaine
 Keep the [1,000-member run](../external/reports.md#retained-access-and-revocation)
 opt-in.
 
+The [reader registration](../../src/compare/product/reader.rs) checks
+calibration before evaluation on each profile. The [driver](../../src/reconnect/passive/mod.rs)
+compares exact sampled arrivals, predictions and trace fingerprints on
+fresh runs. Join predictions to hidden answers by local delivery order
+only afterward. Store the sanitized counts once on the primary row.
+Reconstruct every companion, interval and offline null from that row
+on read. See the [report guide](../external/reports.md#simulated-reader-linkability)
+and run `cargo test --locked -p collective-sim-cli --bin collective-sim-cli reader_privacy`.
+
 The [membership registration](../../src/compare/product/membership.rs)
 checks the cold first two reads, 14 local repeats, wire charges and idle
 windows against the fixed [switch schedule](../../src/filesystem/corpus/membership/operations.rs).

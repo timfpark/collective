@@ -113,6 +113,66 @@ For `membership-v1`, [compare a switch between two snapshots](./membership-exper
 at fixed population and arm. The separate SCM report compares arms on
 the same build and includes fault costs, contention and stress stops.
 
+## Simulated reader linkability
+
+Can two simulated peers link a page request to an earlier visitor?
+Collect and check the advisory Dimension 7 report from the repository root:
+
+```sh
+dir=$(mktemp -d "$TMPDIR/reader-privacy.XXXXXX")
+cargo run --locked -q -p collective-sim-cli -- product-evidence collect \
+  --case reader-privacy-v1 --suite pr_smoke --output "$dir/read.json"
+cargo run --locked -q -p collective-sim-cli -- product-evidence validate \
+  --case reader-privacy-v1 --suite pr_smoke --candidate "$dir/read.json"
+```
+
+`pr_smoke` pairs five seeds (`1000..=1004`) on direct and simulated Tor
+broadband. Use `--suite nightly` in both commands for the 20 public Full
+seeds (`10000..=10019`) and a separate `dual` result. On that profile
+dual-capable fiber hosts contact ten destinations directly and ten over
+simulated Tor. Neither command schedules a workflow or runs Holdout.
+
+The [reference observer](../../../../docs/adrs/0012-threat-model-and-privacy-goals.md#2b-sampled-passive-observer-attribution-estimators)
+samples one peer in each group of ten. Each listener first sees four
+different visitors request one of two public pages. These reference
+visits are outside the scored window. Try to match each later arrival
+to one of those four visitors at the same listener, **not** to a person.
+A matching direct address label or temporary Tor handle identifies a
+visitor. Otherwise predict only a unique reference request for that page
+within the last ten seconds of the listener's virtual clock.
+A tie leaves all matching visitors possible. No match leaves all four.
+
+Read `observations[].reader.evaluation` on each profile's main
+`remote_read_traceability_rate` row. All rows use that same population:
+
+- `offline_only`: 80 verified reads from retained data, zero requests.
+  The separate offline row has `null` remote traceability, not 0%.
+- `remote_requests`: 280 attempts, including 20 unavailable pages and
+  20 deadlines before delivery. The observers see 26 requests. Count
+  correct links against all 280 for remote traceability and all 360
+  attempts for all-read traceability. Unseen reads and abstentions never
+  earn credit. `sample.completed` on a rate counts correct links, not
+  successful page deliveries.
+- `session_separation`: compare handle reuse within a window, after a
+  reset and after a collection switch. Only Tor rotates the visible
+  handle here. After reset the reader repeats its page with probability
+  31/32. The other collection has a different shared page.
+- `observer_precision` divides correct links by predictions. The median
+  anonymity set ranks candidate counts for **observed** requests,
+  including abstentions. `anonymity_set_counts` lists sizes one to four.
+
+Check `result.calibration` separately. The rule must make predictions and
+get at most 5% wrong on five or 20 disjoint public seeds starting at 10100.
+`reader.calibration` holds those counts, not more evaluation samples.
+`summary.median_ci95` resamples whole evaluation seeds 10,000 times.
+Even a narrow interval describes only this workload. Equal traffic,
+stable direct labels, simulated circuits and page repetition are model
+choices. There is no live traffic, address sharing, packet analysis or
+cross-destination inference. This is **not an anonymity claim**. Keep
+the [exhaustive safety checks](./reconnect-experiment.md#bounded-privacy-fixture)
+and independent human review separate. Live calibration would require
+separate authorization.
+
 ## Retained access and revocation
 
 Can a former reader see a correction? Can a helper read the files just by

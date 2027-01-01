@@ -5,6 +5,7 @@
 mod audit;
 mod evidence;
 mod network;
+pub(crate) mod passive;
 mod privacy;
 mod reader;
 mod report;

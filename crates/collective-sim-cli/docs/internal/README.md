@@ -184,6 +184,14 @@ checked `dual` move and retry by seed, never by completion order. Count
 only verified read windows for scope changes. Keep the evidence and
 replay digest in memory. Export only the [aggregate checks](../external/reconnect-experiment.md#bounded-privacy-fixture).
 
+The [passive reader fixture](../../src/reconnect/passive/fixture.rs) uses
+fresh simulators with fingerprint-only traces, not the audit. Attach
+transcript sinks only to sampled handlers. Direct labels model visible
+addresses, never authentication. On simulated Tor use a proved temporary
+`ClientWindows` handle, never the simulator source. Keep trace, counters,
+visit order and answers out of the [predictor](../../src/reconnect/passive/observer.rs).
+See [projection and calibration](./scoring.md#register-product-evidence).
+
 ## Follow a filesystem read
 
 [`filesystem`](../../src/filesystem.rs) runs a [fixed public snapshot](../external/filesystem-read.md)

@@ -61,8 +61,10 @@ The separate [fairness experiment](../crates/collective-sim-cli/docs/external/fa
 measures capacity and sender load per simulated host without scoring or
 activating Dimension 5.
 The [bounded privacy fixture](../crates/collective-sim-cli/docs/external/reconnect-experiment.md#bounded-privacy-fixture)
-enforces scoped-session safety in tests. It does not estimate anonymity,
-certify other protocols or activate Dimension 7.
+enforces scoped-session safety in tests. The separate
+[reader estimate](../crates/collective-sim-cli/docs/external/reports.md#simulated-reader-linkability)
+measures which requests sampled peers can link to earlier simulated
+visitors. Neither establishes anonymity or activates Dimension 7.
 
 ## Running suites and comparisons locally
 

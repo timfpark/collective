@@ -37,6 +37,112 @@ fn change(report: &Json, i: usize) -> &std::collections::BTreeMap<String, Json> 
 }
 
 #[test]
+fn reader_privacy_projects_the_same_attempts_including_offline_failures_and_timeouts() {
+    let mut plan = Case::ReaderPrivacyV1.plan(Suite::Nightly).unwrap();
+    plan.seeds = &plan.seeds[..2];
+    let text = run(&plan, false).canonical().unwrap();
+    let report = Report::parse(&plan, &text).unwrap();
+    report.check().unwrap();
+    let mut doc = Json::parse(&text).unwrap();
+    let mut inputs = Vec::new();
+    for (i, profile) in ["direct", "tor", "dual"].into_iter().enumerate() {
+        let rows = &report.rows[i * 5..][..5];
+        let pairs = |j: usize| &rows[j].summary.as_ref().unwrap().values;
+        assert_eq!(rows[0].metric.source, Source::Simulated(profile));
+        assert_eq!(pairs(0).len(), 2);
+        assert_eq!(rows[4].outcome, Outcome::Unmeasurable);
+        assert!(rows[4].summary.is_none());
+        for j in 0..2 {
+            let obs = edit(&mut doc, &format!("rows.{}.observations.{j}", i * 5));
+            let eval = edit(obs, "reader.evaluation");
+            let input = edit(eval, "logical_input_sha256").clone();
+            if i == 0 {
+                inputs.push(input);
+            } else {
+                assert_eq!(inputs[j], input);
+            }
+            let n = |key: &str| eval.as_object().unwrap()[key].as_u64().unwrap();
+            let correct = n("correct");
+            assert_eq!(pairs(0)[j], RatioPair::new(correct, 280));
+            assert_eq!(pairs(1)[j], RatioPair::new(correct, 360));
+            assert_eq!(pairs(2)[j], RatioPair::new(correct, n("predictions")));
+            assert_eq!(n("remote_abstentions") + n("predictions"), 280);
+            assert_eq!(n("observed_abstentions") + n("predictions"), 26);
+            if profile == "direct" {
+                assert_eq!(correct, 26);
+                assert_eq!(pairs(3)[j].numerator, 1);
+            } else {
+                assert!((8..26).contains(&correct));
+            }
+            assert_eq!(edit(eval, "remote_requests.unavailable").as_u64(), Some(20));
+            assert_eq!(
+                edit(eval, "remote_requests.timed_out_censored").as_u64(),
+                Some(20)
+            );
+            assert_eq!(edit(eval, "offline_only.requests").as_u64(), Some(0));
+            let offline = edit(&mut doc, &format!("rows.{}.observations.{j}", i * 5 + 4));
+            assert!(edit(offline, "value").is_null());
+        }
+    }
+    for field in [
+        "visitor",
+        "address",
+        "cid",
+        "host_id",
+        "caller",
+        "transcript",
+        "answers",
+    ] {
+        assert!(!text.contains(&format!("\"{field}\":")), "{field}");
+    }
+    for (path, value) in [
+        ("rows.0.result.summary.median_ci95.n", Json::uint(4)),
+        (
+            "rows.0.result.calibration.false_attribution_rate.0",
+            Json::uint(1),
+        ),
+        ("rows.1.observations.0.sample.raw.1", Json::uint(280)),
+        ("rows.4.observations.0.value", Json::uint(0)),
+    ] {
+        let mut forged = doc.clone();
+        *edit(&mut forged, path) = value;
+        assert!(
+            Report::parse(&plan, &forged.to_canonical_pretty().unwrap()).is_err(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn reader_privacy_rejects_out_of_scope_evidence_and_control_gaps_before_projection() {
+    let mut plan = Case::ReaderPrivacyV1.plan(Suite::PrSmoke).unwrap();
+    plan.seeds = &[1000];
+    let metric = &plan.metrics[0];
+    let mut samples = reader::collect(&plan, metric, false).unwrap();
+    let original = &samples[0];
+    for (field, value) in [
+        ("offline_only.requests", 1),
+        ("remote_requests.observed", 25),
+        ("remote_requests.unavailable", 0),
+        ("sampled_peers", 3),
+        ("session_separation.same_window_matches", 7),
+        ("anonymity_set_counts.0", u64::MAX),
+    ] {
+        let mut bad = original.clone();
+        *edit(&mut bad, &format!("evaluation.{field}")) = Json::uint(value);
+        assert!(reader::measure(metric, 1000, &bad).is_err(), "{field}");
+    }
+    let mut extra = original.clone();
+    let Json::Object(data) = edit(&mut extra, "evaluation") else {
+        panic!()
+    };
+    data.insert("audit_capture".into(), Json::Array(vec![]));
+    assert!(reader::measure(metric, 1000, &extra).is_err());
+    *edit(&mut samples[0], "calibration") = edit(&mut samples[0], "evaluation").clone();
+    assert!(reader::validate(&plan, metric, &samples).is_err());
+}
+
+#[test]
 fn retained_access_reconciles_both_copies_and_counts_denials_separately() {
     let mut plan = Case::AccessRevocationV1.plan(Suite::PrSmoke).unwrap();
     plan.seeds = &[1000];
