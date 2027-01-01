@@ -7,6 +7,7 @@ mod disk;
 mod enrollment;
 mod failure;
 mod owner;
+pub(crate) mod publisher;
 #[cfg(test)]
 mod tests;
 
@@ -16,7 +17,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{Error, Interrupt, Owner, STATUS, STOP, prompt, registry};
-use crate::control::{Rejection, Request, Response, Server, StorageClient, VaultQuestion};
+use crate::control::{
+    Rejection, Request, Response, Server, StorageClient, StorageQuestion, VaultQuestion,
+};
 pub(crate) use args::Command;
 use args::{Ceilings, Intent, Setup, display_size, valid_path};
 pub(crate) use failure::Failure;
@@ -81,13 +84,14 @@ enum Action {
     Verify { non_interactive: bool },
     Prepare(Box<Approval>),
     Change(Change, Reviewed),
+    Publisher(Box<publisher::Request>),
 }
 
 impl Action {
     #[cfg(any(target_os = "linux", test))]
     fn interactive(&self, owner_terminal: bool) -> bool {
         match self {
-            Self::Prepare(_) | Self::Change(..) => true,
+            Self::Prepare(_) | Self::Change(..) | Self::Publisher(_) => true,
             Self::Verify { non_interactive } => owner_terminal && !non_interactive,
         }
     }
@@ -99,15 +103,26 @@ impl Action {
             Self::Prepare(_) => &[&[Created]],
             Self::Change(Change::Rotate, _) => &[&[Created, Deleted], &[Deleted]],
             Self::Change(Change::Retire, _) => &[&[Deleted, Deleted]],
+            Self::Publisher(request) => match request.destination {
+                publisher::Destination::New { .. } => &[&[Created, Created]],
+                publisher::Destination::PrepareReplacement { .. } => &[&[Created]],
+                _ => &[],
+            },
         };
         Questions {
             plans,
             asked: Vec::new(),
             declined: false,
+            reviewed: None,
         }
     }
 
-    fn accepts(&self, report: Report, answers: &[VaultQuestion]) -> bool {
+    fn accepts(
+        &self,
+        report: Report,
+        answers: &[VaultQuestion],
+        reviewed: Option<publisher::Status>,
+    ) -> bool {
         use VaultQuestion::*;
         let saved = |expected: &[VaultQuestion]| {
             answers == expected || (!cfg!(target_os = "linux") && answers.is_empty())
@@ -125,6 +140,13 @@ impl Action {
                     || saved(&[Deleted, Deleted])
                     || (review.retiring && answers.is_empty())
             }
+            (Self::Publisher(request), Report::Publisher(status)) if reviewed == Some(status) => {
+                match request.destination {
+                    publisher::Destination::New { .. } => saved(&[Created, Created]),
+                    publisher::Destination::PrepareReplacement { .. } => saved(&[Created]),
+                    _ => answers.is_empty(),
+                }
+            }
             _ => false,
         }
     }
@@ -134,6 +156,7 @@ struct Questions {
     plans: &'static [&'static [VaultQuestion]],
     asked: Vec<VaultQuestion>,
     declined: bool,
+    reviewed: Option<publisher::Status>,
 }
 
 impl Questions {
@@ -182,6 +205,7 @@ enum Report {
     Rotated,
     Cleaned(Selected),
     Retired,
+    Publisher(publisher::Status),
 }
 
 fn terminal() -> bool {
@@ -388,15 +412,38 @@ async fn attached(
     let body = serde_json::to_vec(job).map_err(|_| Error::Unknown)?;
     let mut questions = job.action.questions();
     let reply = client
-        .submit(&body, async |change| {
-            questions.check(change)?;
-            questions.declined = !tty.saved(change).await?;
-            Ok(!questions.declined)
+        .submit(&body, async |question| match question {
+            StorageQuestion::Publisher(bytes) => {
+                let Action::Publisher(request) = &job.action else {
+                    return Err(io::ErrorKind::InvalidData.into());
+                };
+                if questions.declined || questions.reviewed.is_some() || !questions.asked.is_empty()
+                {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let review: publisher::Review =
+                    serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+                questions.reviewed = Some(review.validate(&job.target, request)?);
+                questions.declined = !review.ask(tty).await?;
+                Ok(!questions.declined)
+            }
+            StorageQuestion::Vault(change) => {
+                if matches!(job.action, Action::Publisher(_)) && questions.reviewed.is_none() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                questions.check(change)?;
+                questions.declined = !tty.saved(change).await?;
+                Ok(!questions.declined)
+            }
         })
         .await?
         .map_err(|_| Error::Unknown)?;
     let report = serde_json::from_slice::<Outcome>(&reply).map_err(|_| Error::Unknown)??;
-    if questions.declined || !job.action.accepts(report, &questions.asked) {
+    if questions.declined
+        || !job
+            .action
+            .accepts(report, &questions.asked, questions.reviewed)
+    {
         return Err(Error::Unknown);
     }
     Ok(report)
@@ -449,6 +496,22 @@ async fn perform(
         () = interrupt.received() => return Err(Error::Interrupted),
         result = review(root, command, account.backend.as_ref(), tty) => result?,
     };
+    let result = dispatch(root, job, client, tty, account, interrupt).await?;
+    match (init, result.0) {
+        (true, Report::Verified | Report::Pending(_)) => Err(Failure::Already.into()),
+        (true, Report::Absent) => Err(Failure::Missing.into()),
+        _ => Ok(result),
+    }
+}
+
+async fn dispatch(
+    root: &Path,
+    job: Job,
+    client: Option<StorageClient>,
+    tty: &mut impl Terminal,
+    account: Account,
+    interrupt: &mut Interrupt,
+) -> Result<(Report, bool), Error> {
     let hosted = client.is_some();
     let guidance = match job.action {
         Action::Change(Change::Rotate, _) => Some(
@@ -473,11 +536,62 @@ async fn perform(
         (Error::Storage(failure), Some(note)) => Error::StorageChange(failure, note),
         (error, _) => error,
     })?;
-    match (init, report) {
-        (true, Report::Verified | Report::Pending(_)) => Err(Failure::Already.into()),
-        (true, Report::Absent) => Err(Failure::Missing.into()),
-        _ => Ok((report, hosted)),
+    Ok((report, hosted))
+}
+
+/// Internal entrypoint for the first-publication workflow, not a preview
+/// command. Never initialize a missing store or replay a lost host request.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "publication command wiring belongs to #533")
+)]
+pub(super) async fn publisher_identity(
+    root: &Path,
+    command: &Command,
+    request: publisher::Request,
+    interrupt: &mut Interrupt,
+) -> Result<publisher::Status, Error> {
+    if !matches!(command.intent, Intent::Status) || command.non_interactive || !terminal() {
+        return Err(Failure::PublisherTerminal.into());
     }
+    publisher_request(
+        root,
+        command.target()?,
+        request,
+        &mut Console,
+        Account::default(),
+        interrupt,
+    )
+    .await
+}
+
+async fn publisher_request(
+    root: &Path,
+    target: Target,
+    request: publisher::Request,
+    tty: &mut impl Terminal,
+    account: Account,
+    interrupt: &mut Interrupt,
+) -> Result<publisher::Status, Error> {
+    target.validate(root)?;
+    let client = tokio::select! {
+        biased;
+        () = interrupt.received() => return Err(Error::Interrupted),
+        result = registry::storage_host(root) => match result? {
+            Some(attachment) => Some(attachment.storage().await?),
+            None => None,
+        },
+    };
+    let job = Job {
+        target,
+        action: Action::Publisher(Box::new(request)),
+    };
+    let (Report::Publisher(status), _) =
+        dispatch(root, job, client, tty, account, interrupt).await?
+    else {
+        return Err(Error::Unknown);
+    };
+    Ok(status)
 }
 
 pub(super) async fn run(
@@ -503,6 +617,7 @@ fn write_report(
     err: &mut impl Write,
 ) -> io::Result<()> {
     match report {
+        Report::Publisher(_) => return Err(io::ErrorKind::InvalidData.into()),
         Report::Prepared => return writeln!(err, "Account store ready. No folder registered yet."),
         Report::Rotated => {
             return writeln!(

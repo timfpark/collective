@@ -37,6 +37,9 @@ The [working-folder review](./docs/internal/README.md#working-folders)
 uses the shared directory checks, compares a whole folder with a verified
 local edition and rechecks the reviewed snapshot. It stays read-only and
 in memory. No preview command opens the durable catalog or saves editions.
+The internal [publisher review](./docs/internal/README.md#publisher-identity)
+uses the protected account owner to verify signing authority and recover
+a lost publisher. It adds no `publish` command or permission to share.
 
 - [Local installation, removal and commands](./docs/external/README.md)
 - [Entrypoint and implementation invariants](./docs/internal/README.md)

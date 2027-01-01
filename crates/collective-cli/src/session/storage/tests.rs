@@ -1,6 +1,8 @@
 //! No login, vault, durable account or provider selector in a test process.
 //! The memory crash model owns the scripted item; locks and IPC are real.
 
+mod publishing;
+
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, symlink};
@@ -121,6 +123,7 @@ struct Fixture {
     anchor: Option<PrivateDirectory>,
     vault: Arc<Vault>,
     memory: Arc<ProtectedMemoryStore>,
+    signers: Arc<publishing::Signers>,
     opens: AtomicUsize,
     interactive: AtomicBool,
 }
@@ -145,6 +148,7 @@ impl Fixture {
             anchor,
             vault,
             memory: Arc::new(memory),
+            signers: Arc::default(),
             opens: AtomicUsize::default(),
             interactive: AtomicBool::default(),
         })
@@ -201,6 +205,8 @@ impl Fixture {
 struct MemoryHandle {
     memory: Arc<ProtectedMemoryStore>,
     vault: Arc<Vault>,
+    signers: Arc<publishing::Signers>,
+    store_id: [u8; 16],
     _lock: Lease,
 }
 
@@ -211,6 +217,19 @@ impl Drop for MemoryHandle {
 }
 
 impl Handle for MemoryHandle {
+    fn publisher(
+        &self,
+        job: &Job,
+        request: &publisher::Request,
+        work: &Work,
+    ) -> Result<publisher::Status, Failure> {
+        tokio::runtime::Handle::current().block_on(self.publisher_operation(
+            &job.target,
+            request,
+            work,
+        ))
+    }
+
     fn verify(&self, _: &Target) -> Outcome {
         tokio::runtime::Handle::current().block_on(self.memory.store().storage_usage())?;
         Ok(Report::Verified)
@@ -252,18 +271,24 @@ impl AccountStoreBackend for Fixture {
         if !lock.try_lock().unwrap() {
             return Err(Failure::Busy);
         }
-        if create {
+        let checkpoint = if create {
             self.vault.verify_uninitialized()?;
-            self.vault.interactive(work, || self.memory.create())?;
+            let checkpoint = self.vault.interactive(work, || self.memory.create())?;
             control::directory(&job.target.account.join("store"), true)
                 .unwrap()
                 .unwrap();
-        } else if self.memory.recover()? == RecoveryOutcome::NotCreated {
-            return Ok(Opened::Absent);
-        }
+            checkpoint
+        } else {
+            let RecoveryOutcome::Selected(checkpoint) = self.memory.recover()? else {
+                return Ok(Opened::Absent);
+            };
+            checkpoint
+        };
         Ok(Opened::Ready(Box::new(MemoryHandle {
             memory: self.memory.clone(),
             vault: self.vault.clone(),
+            signers: self.signers.clone(),
+            store_id: checkpoint.identity.store,
             _lock: lock,
         })))
     }

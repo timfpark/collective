@@ -74,6 +74,17 @@ enable it in an application or use it on an account store.
   or encrypted swap and sleep images. On access loss or cancellation,
   stop work and `close` the capability. A failed check requires a new unlock.
 
+## Use daily signing keys
+
+Only the [publisher workflow](../../../collective-cli/docs/internal/README.md#publisher-identity)
+uses [daily keys](../../src/signing.rs). Use `FsLocalStore::signing` under
+the account lock on a clean batch. Generate separate publisher and
+governance proposals. After confirmation, protect their random lookup
+names in account metadata before inserting the items. Never replace an
+item on an uncertain result. Reopen for each use and check both role and
+verification key. Only the external governor's **public** key belongs
+online. Storage access does not confer policy or release authority.
+
 ## Check a snapshot
 
 - [Verify the inventory](../../src/protection.rs) against the expected

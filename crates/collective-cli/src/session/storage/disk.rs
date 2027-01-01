@@ -14,7 +14,7 @@ use collective_storage_fs::{FsLocalStore, Limits, PendingRotation, PrivateLocati
 #[cfg(target_os = "linux")]
 use super::enrollment::{Saved, Settings};
 use super::owner::{AccountStoreBackend, Handle, Opened, Work};
-use super::{Action, Approval, Change, Failure, Job, Outcome, Report, Selected, Target};
+use super::{Action, Approval, Change, Failure, Job, Outcome, Report, Selected, Target, publisher};
 
 pub(super) struct Disk;
 
@@ -87,7 +87,7 @@ impl AccountStoreBackend for Disk {
             Action::Prepare(approval) => Ok(Opened::Ready(Box::new(Open::create(
                 location, job, approval, work,
             )?))),
-            Action::Verify { .. } | Action::Change(..) => {
+            Action::Verify { .. } | Action::Change(..) | Action::Publisher(_) => {
                 Open::verify_existing(location, job, work)
             }
         }
@@ -199,10 +199,8 @@ impl Open {
         work.check()?;
         Ok(service)
     }
-}
 
-impl Handle for Open {
-    fn verify(&self, _target: &Target) -> Outcome {
+    fn check_enrollment(&self, _target: &Target) -> Result<(), Failure> {
         #[cfg(target_os = "linux")]
         if Settings::inspect(&Disk, &_target.enrollment)?
             .saved
@@ -211,6 +209,37 @@ impl Handle for Open {
         {
             return Err(Failure::Enrollment);
         }
+        Ok(())
+    }
+}
+
+impl Handle for Open {
+    fn publisher(
+        &self,
+        job: &Job,
+        request: &publisher::Request,
+        work: &Work,
+    ) -> Result<publisher::Status, Failure> {
+        let provider = self.change_provider(job, work)?;
+        let owner = publisher::Owner {
+            target: &job.target,
+            account_id: &|| {
+                self.check_enrollment(&job.target)?;
+                Ok(self.store.checkpoint()?.identity.store)
+            },
+            store: &self.store,
+            keys: &self.store.signing(&provider),
+            work,
+        };
+        // The control response carries no installation permit. The future
+        // release coordinator must consume it here, inside the owner gate.
+        Ok(tokio::runtime::Handle::current()
+            .block_on(owner.execute(request))?
+            .status())
+    }
+
+    fn verify(&self, target: &Target) -> Outcome {
+        self.check_enrollment(target)?;
         // A cached checkpoint ID alone says nothing about current access
         // or the continued presence of every authenticated row.
         tokio::runtime::Handle::current()

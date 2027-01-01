@@ -11,21 +11,24 @@ func probeKeychain(account: RustStr) -> Int32 {
     }
 }
 
-func addKeychainItem(account: RustStr, source: UnsafePointer<UInt8>, count: UInt) -> Int32 {
-    guard count == 32 else { return errSecParam }
+func addKeychainItem(account: RustStr, daily: Bool, source: UnsafePointer<UInt8>, count: UInt) -> Int32 {
+    guard count <= 33 else { return errSecParam }
     return Keychain.authorized {
-        $0.add(account.toString(), UnsafeBufferPointer(start: source, count: Int(count)))
+        guard let (chain, name) = $0.item(account.toString(), daily: daily, count: Int(count))
+        else { return errSecParam }
+        return chain.add(name, UnsafeBufferPointer(start: source, count: Int(count)))
     }
 }
 
 func readKeychainItem(
-    account: RustStr, destination: UnsafeMutablePointer<UInt8>,
+    account: RustStr, daily: Bool, destination: UnsafeMutablePointer<UInt8>,
     count: UInt
 ) -> Int32 {
-    guard count == 32 else { return errSecParam }
+    guard count <= 33 else { return errSecParam }
     return Keychain.authorized {
-        $0.read(
-            account.toString(), UnsafeMutableBufferPointer(start: destination, count: Int(count)))
+        guard let (chain, name) = $0.item(account.toString(), daily: daily, count: Int(count))
+        else { return errSecParam }
+        return chain.read(name, UnsafeMutableBufferPointer(start: destination, count: Int(count)))
     }
 }
 

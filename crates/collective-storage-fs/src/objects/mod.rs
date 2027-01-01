@@ -204,6 +204,35 @@ struct Session {
 }
 
 impl ObjectStore {
+    pub(crate) fn insert_signer(
+        &mut self,
+        provider: &(impl Custody + crate::signing::SigningProvider),
+        key: crate::signing::DailyKey,
+    ) -> Result<()> {
+        let mut session = self.0.take().ok_or(ProtectionError::Locked)?;
+        session.check()?;
+        if session.dirty() {
+            return Err(LocalStoreError::Busy);
+        }
+        // Save/close/reopen of KeePassXC invalidates every outstanding
+        // lease. Keep the lock, not the old key, across that transition.
+        let identity = session.lease.identity();
+        drop(session.lease);
+        provider.insert(key)?;
+        session.owner.check()?;
+        session.lease = provider.unlock(identity)?;
+        session.check()?;
+        Index::open(
+            &session.db.conn,
+            session.lease.as_ref(),
+            &session.root,
+            &session.owner,
+        )?;
+        session.generation = VerifiedGeneration::fresh();
+        self.0 = Some(session);
+        Ok(())
+    }
+
     /// Only for explicitly confirmed first use. Never delete one-sided state.
     pub(crate) fn create_confirmed(
         account: &PrivateDirectory,

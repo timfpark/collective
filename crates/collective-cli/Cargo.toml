@@ -33,10 +33,10 @@ futures-util = { workspace = true, features = ["alloc"] }
 rustix = { workspace = true, features = ["event", "fs", "std", "termios"] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
-sha2.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

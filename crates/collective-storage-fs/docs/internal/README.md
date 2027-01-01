@@ -91,6 +91,12 @@
 
 ## Protection primitives
 
+- [Daily keys](../../src/signing.rs): Keep the role with the Ed25519
+  seed inside each protected item. Never derive one role from another.
+  Use single-part libsodium signing on the [v1 transcripts](../../../../spec/formats/public-collection-v1.md#signatures-and-detached-bytes).
+  [Insertion](../../src/objects/mod.rs) holds the account lock but drops
+  the generation lease before the vault round trip. Reauthenticate the
+  same sealed inventory under a new lease. No provider search by public key.
 - [Linux provider](../../src/secret_service/mod.rs): [Check](../../src/secret_service/login.rs)
   the local socket and owner process (strict `/proc/<pid>/exe` inode check
   when readable, or installed enrolled binary plus readable `/proc/<pid>`
@@ -101,14 +107,17 @@
   collection, negotiate a fresh [encrypted transfer](../../src/secret_service/transfer.rs)
   for initial unlock and post-save persistence verification, and use
   lightweight signal + owner/collection/item lock-state checks during
-  active operations without repeating `GetSecret` or prompting. See
+  active storage operations without repeating `GetSecret` or prompting.
+  Only a distinct opaque `item` selector can be ignored for storage
+  setup. Mixed, partial or duplicate selectors block the operation. See
   [setup](../external/linux.md).
 - [macOS provider](../../src/keychain/mod.rs): [Build](../../build.rs)
   the [Swift bridge](../../../../platform/macos/Bridge.swift) into the
   caller, never a helper process. [SecItem](../../../../platform/macos/Keychain.swift)
   checks the signed group and login and forbids prompts. Each recheck
   reads the exact item and compares freshly derived keys in locked memory.
-  Only an explicit not-found status establishes absence.
+  Only an explicit not-found status establishes absence. Keep probes
+  and generation retirement on the original `Collective` service.
 - [Keys](../../src/keys.rs): Generate selectors, keys and nonces with the
   OS random source. Derive four role keys using libsodium via `alkali`.
   Provider and resident secrets use locked, non-inherited mappings. Check

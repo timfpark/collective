@@ -9,7 +9,8 @@ use collective_storage::{
 };
 
 use crate::objects::GenerationProvider;
-use crate::{GenerationKey, Result, SodiumProtection};
+use crate::signing::{DailyKey, Lookup, SigningProvider, opaque_name};
+use crate::{Result, SodiumProtection};
 
 #[cfg(target_os = "macos")]
 mod native;
@@ -87,9 +88,17 @@ fn access(code: i32) -> Result<(), ProtectionError> {
 trait SecItem: Send + Sync {
     fn check_login(&self) -> i32;
     fn probe(&self, account: Option<&str>) -> i32;
-    fn add(&self, account: &str, key: &GenerationKey<'_>) -> i32;
-    fn read(&self, account: &str, key: &mut GenerationKey<'_>) -> i32;
+    fn add(&self, item: Item<'_>, key: &[u8]) -> i32;
+    fn read(&self, item: Item<'_>, key: &mut [u8]) -> i32;
     fn delete(&self, account: &str) -> i32;
+}
+
+// The original service is reserved for storage, including every legacy
+// item and orphan. A daily item's service is its opaque lookup identifier.
+#[derive(Clone, Copy)]
+enum Item<'a> {
+    Storage(&'a str),
+    Daily(&'a str),
 }
 
 fn account(id: StoreIdentity) -> String {
@@ -130,9 +139,35 @@ impl MacKeychain {
 
     fn bind(&self, protection: SodiumProtection) -> Result<Box<dyn StoreProtection>> {
         let items = self.0.clone();
-        let checked =
-            protection.require_reopen(move |id, key| access(items.read(&account(id), key)))?;
+        let checked = protection.require_reopen(move |id, key| {
+            access(items.read(Item::Storage(&account(id)), key.as_bytes_mut()))
+        })?;
         Ok(Box::new(checked))
+    }
+
+    fn signer(&self, id: &Lookup) -> Result<DailyKey> {
+        access(self.0.check_login())?;
+        DailyKey::load(*id, |bytes| {
+            Ok(access(self.0.read(Item::Daily(&opaque_name(id)), bytes))?)
+        })
+    }
+}
+
+impl SigningProvider for MacKeychain {
+    fn insert(&self, key: DailyKey) -> Result<()> {
+        let id = key.lookup();
+        access(self.0.check_login())?;
+        key.persist(
+            |bytes| Ok(access(self.0.add(Item::Daily(&opaque_name(&id)), bytes))?),
+            || self.signer(&id),
+        )
+    }
+
+    fn with_key<T>(&self, id: &Lookup, use_key: impl FnOnce(&DailyKey) -> Result<T>) -> Result<T> {
+        let key = self.signer(id)?;
+        let result = use_key(&key)?;
+        self.signer(id)?.check(key.role(), &key.public())?;
+        Ok(result)
     }
 }
 
@@ -157,7 +192,7 @@ impl StoreKeyProvider for MacKeychain {
     fn unlock(&self, identity: StoreIdentity) -> Result<Box<dyn StoreProtection>> {
         self.bind(SodiumProtection::unlock(
             identity,
-            |id, key| access(self.0.read(&account(id), key)),
+            |id, key| access(self.0.read(Item::Storage(&account(id)), key.as_bytes_mut())),
             self.session(),
         )?)
     }
@@ -191,7 +226,7 @@ impl GenerationProvider for MacKeychain {
         // must recover the one-sided state, not silently replace the key.
         self.bind(SodiumProtection::provision_at(
             id,
-            |id, key| access(self.0.add(&account(id), key)),
+            |id, key| access(self.0.add(Item::Storage(&account(id)), key.as_bytes())),
             self.session(),
         )?)
     }
