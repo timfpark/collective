@@ -12,13 +12,17 @@ mod status;
 pub(crate) mod storage;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "share-trial")]
+pub(super) mod trial;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use collective_host::{CachePolicy, Host, HostCapabilities, HostConfig};
-use collective_http::{HttpPeerTransport, LoopbackTcpDialer};
+use collective_http::HttpPeerTransport;
+#[cfg(not(feature = "share-trial"))]
+use collective_http::LoopbackTcpDialer;
 use collective_runtime::{CancellationToken, DeterministicRng, DurationNs, RngSource, TaskGroup};
 use collective_storage::MemoryLocalStore;
 use collective_tokio::{TokioClock, TokioTaskSpawner, os_rng_source};
@@ -27,6 +31,8 @@ use collective_transport::{
 };
 use tokio::runtime::{Builder, Handle};
 use tokio::signal::unix::{Signal, SignalKind, signal};
+#[cfg(feature = "share-trial")]
+use trial::Dialer as LoopbackTcpDialer;
 
 use crate::control::{Confirmation, Rejection, Reply, Request, Response};
 use crate::link::PublicLink;
@@ -595,7 +601,11 @@ impl<F: Handlers> Sessions<F> {
     async fn handle(&self, root: &Path, request: Request<'_>) -> io::Result<Response> {
         let can_share = matches!(self.owner, Owner::Host | Owner::Standalone(Role::Share));
         let reply = match request {
-            Request::Command(STATUS, []) => self.status().await,
+            Request::Command(STATUS, []) => {
+                #[cfg(feature = "share-trial")]
+                trial::sample()?;
+                self.status().await
+            }
             Request::Command(STOP, [owner]) if *owner == self.owner.tag() => {
                 return Ok(Response::Stop(Ok(Vec::new())));
             }

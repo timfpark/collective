@@ -48,9 +48,12 @@ impl Server {
     pub fn new() -> Self {
         let (routes, incoming) = mpsc::channel(SLOTS);
         let clock = Arc::new(TokioClock::new());
+        let server = run(incoming, clock.clone());
+        #[cfg(feature = "share-trial")]
+        let server = crate::session::trial::observe_polls(server);
         Self {
             routes,
-            task: tokio::spawn(run(incoming, clock.clone())),
+            task: tokio::spawn(server),
             clock,
             reads: Arc::new(Semaphore::new(READS)),
         }
@@ -102,7 +105,11 @@ impl Route {
     async fn accept(self) -> Option<(Self, Option<AcceptedStream>)> {
         let stop = self.grant.work.stop.clone();
         let stream = match self.listener.accept(stop.clone()).await {
-            Ok(Some(stream)) if !stop.is_cancelled() => Some(stream),
+            Ok(Some(stream)) if !stop.is_cancelled() => {
+                #[cfg(feature = "share-trial")]
+                crate::session::trial::accepted();
+                Some(stream)
+            }
             Ok(_) | Err(TransportError::Cancelled) => return None,
             Err(_) => {
                 eprintln!("Peer connection not accepted.");
@@ -153,6 +160,8 @@ async fn connection(
     connections: &Semaphore,
     clock: &TokioClock,
 ) -> Result<(), TransportError> {
+    #[cfg(feature = "share-trial")]
+    let stream = crate::session::trial::incoming(stream);
     serve_connection(stream, grant.as_ref(), clock, connections, &grant.work.stop).await
 }
 
@@ -218,6 +227,8 @@ impl PeerHandler for Grant {
                 permit(&self.reads)?,
                 permit(&self.total)?,
                 self.work.clone(),
+                #[cfg(feature = "share-trial")]
+                crate::session::trial::delivery(),
             );
             let raw = self
                 .tree

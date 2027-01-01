@@ -217,6 +217,8 @@ pub(super) async fn attach(
     verbose: bool,
 ) -> Result<Pending, Error> {
     let name = share_name(path, explicit)?;
+    #[cfg(feature = "share-trial")]
+    super::trial::reserving();
     let reservation = client.reserve(&name).await?.map_err(reservation_error)?;
     let (frozen, mut reservation) = capture(path, reservation).await?;
     let id = reservation.id;

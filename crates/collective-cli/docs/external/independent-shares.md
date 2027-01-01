@@ -99,3 +99,7 @@ also test transfers in progress. For a later uncoached trial, ask people
 to predict what survives each action **before** checking. Record mistakes,
 assistance and whether they distinguish an existing copy from a fresh
 download. Don't infer understanding or human times from the script.
+
+For machine costs, use the separate [independent-share experiment](../../../collective-sim-cli/docs/external/share-experiment.md).
+It uses synthetic folders, isolated foreground hosts and a non-default
+build. It does not measure people or change the four-share limit.
