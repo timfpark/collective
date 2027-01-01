@@ -27,6 +27,7 @@ Opt-in
 [traffic attribution](./docs/external/traffic-experiment.md),
 [per-host capacity and sender load](./docs/external/fairness-experiment.md),
 [durable storage breakdowns](./docs/external/storage-experiment.md),
+[hosting costs at different scales](./docs/external/hosting-experiment.md),
 [separate blog publication history](./docs/external/publication-experiment.md),
 [catching up after an absence](./docs/external/catch-up-experiment.md),
 [first-peer searches](./docs/external/bootstrap-experiment.md),

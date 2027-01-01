@@ -20,7 +20,7 @@ use super::{ActiveEdition, Stage2Observer, Stage2ObserverState};
 
 pub(crate) use report::execute;
 
-const MAX_HOSTS: usize = 32;
+pub(crate) const MAX_HOSTS: usize = 32;
 
 pub(crate) enum Role {
     Leaf { current: bool, bytes: u64 },
@@ -196,6 +196,14 @@ pub(crate) struct Report {
 }
 
 impl Report {
+    pub(crate) fn checked_aggregates(
+        &self,
+        result: &crate::scorecard::SeedRunResult,
+    ) -> Result<[&Charges; 2], RunError> {
+        self.checked_windows(result)?;
+        Ok([&self.warmup.aggregate, &self.measurement.aggregate])
+    }
+
     /// Return (active object, all durable) byte-ns for each checked window.
     pub(crate) fn checked_windows(
         &self,

@@ -55,6 +55,8 @@ The optional [traffic](../external/traffic-experiment.md),
 [repair attribution](./stage2.md#join-repair-decisions-to-costs) and
 [storage](../external/storage-experiment.md) experiments use the same
 path and check the result against an unmetered replay.
+The [hosting sweep](./stage2.md#separate-scale-effects) combines storage
+and traffic observation on a fixed set of generated manifests.
 The [90-day calendar](./stage2.md#replay-a-synthetic-calendar) uses the
 same simulator and lifecycle actions outside the scorecard suites.
 The [population trial](./stage2.md#compare-correlated-availability)
