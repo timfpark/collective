@@ -95,4 +95,5 @@ cargo run --locked --release -q -p collective-sim-cli -- \
 ```
 
 Both formats are advisory. Keep them out of Stage 2 `compare`, `record`
-and `history`. Use the separate machine trial before reviewing limits.
+and `history`. Use the [separate machine trial](./membership-benchmark.md)
+before reviewing limits. Never compare virtual time to wall time.

@@ -2,6 +2,9 @@
 //! table only for synchronous decisions; never hold it across a peer call,
 //! client confirmation or drain.
 
+#[cfg(feature = "membership-trial")]
+pub(crate) mod trial;
+
 use std::cell::RefCell;
 use std::io::{self, Write};
 use std::path::Path;

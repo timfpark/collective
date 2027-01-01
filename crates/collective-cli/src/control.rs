@@ -39,9 +39,9 @@ const STAGED: u8 = 2;
 const LISTING: u8 = 4;
 const READY: u8 = b'R';
 const COMMIT: u8 = b'C';
-const MAX_BODY: usize = 16 * 1024;
+pub(super) const MAX_BODY: usize = 16 * 1024;
 const MAX_LISTING_BYTES: usize = MAX_ENTRIES * (MAX_NAME_BYTES + 2);
-const MAX_EXCHANGES: usize = 16;
+pub(super) const MAX_EXCHANGES: usize = 16;
 pub(super) const DEADLINE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,7 +92,7 @@ pub(super) struct Delivery {
     pub(super) cancel: CancellationToken,
 }
 
-async fn deliver(
+pub(super) async fn deliver(
     delivery: Option<Delivery>,
     send: impl Future<Output = io::Result<()>>,
 ) -> io::Result<()> {
@@ -377,6 +377,13 @@ impl StopReply {
 }
 
 impl Server {
+    #[cfg(feature = "membership-trial")]
+    pub(super) async fn trial_client(&self) -> io::Result<UnixStream> {
+        let (stream, _) = self.listener.accept().await?;
+        endpoint::check_peer(&stream)?;
+        Ok(stream)
+    }
+
     /// Keep control responsive during an operation. All exchanges are owned
     /// by this future: returning or dropping it cancels every other client.
     pub(super) async fn serve(
