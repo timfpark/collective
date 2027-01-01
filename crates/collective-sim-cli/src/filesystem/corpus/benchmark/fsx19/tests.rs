@@ -120,9 +120,12 @@ Pages inactive:                           30000.
     );
 }
 
-#[cfg(all(
-    target_pointer_width = "64",
-    any(target_os = "macos", target_os = "linux")
+#[cfg(any(
+    all(target_os = "macos", target_pointer_width = "64"),
+    all(
+        target_os = "linux",
+        any(target_pointer_width = "32", target_pointer_width = "64")
+    )
 ))]
 #[test]
 fn inspect_rejects_unprivate_tmpdir_and_output_outside_tmpdir() {

@@ -46,17 +46,23 @@ impl Resources {
     }
 }
 
-#[cfg(all(
-    target_pointer_width = "64",
-    any(target_os = "macos", target_os = "linux")
+#[cfg(any(
+    all(target_os = "macos", target_pointer_width = "64"),
+    all(
+        target_os = "linux",
+        any(target_pointer_width = "32", target_pointer_width = "64")
+    )
 ))]
 pub(super) fn inspect(output: Option<&Path>) -> Result<Resources, Error> {
     inspect_in(&std::env::temp_dir(), output)
 }
 
-#[cfg(all(
-    target_pointer_width = "64",
-    any(target_os = "macos", target_os = "linux")
+#[cfg(any(
+    all(target_os = "macos", target_pointer_width = "64"),
+    all(
+        target_os = "linux",
+        any(target_pointer_width = "32", target_pointer_width = "64")
+    )
 ))]
 pub(super) fn inspect_in(tmp: &Path, output: Option<&Path>) -> Result<Resources, Error> {
     use nix::sys::statvfs::{FsFlags, fstatvfs};
@@ -91,12 +97,15 @@ pub(super) fn inspect_in(tmp: &Path, output: Option<&Path>) -> Result<Resources,
     })
 }
 
-#[cfg(not(all(
-    target_pointer_width = "64",
-    any(target_os = "macos", target_os = "linux")
+#[cfg(not(any(
+    all(target_os = "macos", target_pointer_width = "64"),
+    all(
+        target_os = "linux",
+        any(target_pointer_width = "32", target_pointer_width = "64")
+    )
 )))]
 pub(super) fn inspect(_: Option<&Path>) -> Result<Resources, Error> {
-    Err("FSX-19 requires 64-bit macOS/APFS or Linux/ext4".into())
+    Err("FSX-19 requires 64-bit macOS/APFS or 32/64-bit Linux/ext4".into())
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -147,7 +156,10 @@ fn platform(dir: &std::fs::File, page: usize) -> Result<(&'static str, u64), Err
     Ok(("apfs", available))
 }
 
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_pointer_width = "32", target_pointer_width = "64")
+))]
 fn platform(dir: &std::fs::File, _: usize) -> Result<(&'static str, u64), Error> {
     use nix::sys::stat::{major, minor};
     use std::os::unix::fs::MetadataExt;
