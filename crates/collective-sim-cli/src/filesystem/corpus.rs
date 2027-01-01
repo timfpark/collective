@@ -20,6 +20,7 @@ mod hybrid;
 mod identity;
 mod logical;
 mod manifests;
+pub(crate) mod membership;
 mod parallel;
 mod personal_web;
 pub(crate) mod publication;

@@ -493,7 +493,7 @@ dependencies = [
  "collective-transport",
  "collective-working-folder",
  "futures-util",
- "nix",
+ "nix 0.31.4",
  "rustix",
  "serde",
  "serde_json",

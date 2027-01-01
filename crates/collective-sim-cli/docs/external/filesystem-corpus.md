@@ -33,6 +33,74 @@ repeated bytes are hashed in batches. The [snapshot builder](../../../collective
 needs contiguous file bytes, so `parts` expands one supported file at a
 time (up to 256 MiB plus writer overhead). No archive is saved to disk.
 
+## Many snapshots, few active reads
+
+`--case million` puts a million names **inside one directory**. Instead,
+use `--memberships` to generate independent public snapshot roots, local
+names and expected answers for [the membership trials](../../../../docs/adrs/0045-joined-snapshot-membership.md#matched-runs).
+
+```sh
+cargo run --locked -q -p collective-sim-cli -- filesystem-corpus \
+  --memberships 8 --output "$TMPDIR/memberships.json"
+```
+
+Select one count from 0 through 1,000,000. Compare 0, 1, 2, 8 (control),
+9, 100, 1,000 and 10,000. Use `--release` for large inputs. Treat
+100,000 and 1,000,000 as stress probes only. This generates **metadata,
+not verified joins**. It uses no account, sockets, timers or disk store.
+The preview still stops at eight. No result here qualifies a larger limit.
+
+`setup` separates `requested`, `synthetic_metadata` and `verified_joins`
+(always zero here). To exercise a resource stop, add `--max-generated 2`.
+If the requested count exceeds that budget, expect exit 1, `truncated`,
+the reached count and reason, and **null** workload and fingerprint.
+Keep actual joins, refusals and resource stops separate in both drivers.
+The [machine limits](../../../../docs/adrs/0045-joined-snapshot-membership.md#matched-runs)
+apply to the trials, not to a successful generation.
+
+### Replaying `public-membership-v1`
+
+Use `workload.inputs` in ordinal order. The first nine and final binding
+are examples, not the population. All files are synthetic. Source names
+identify a few test roles, never addresses. Count `logical_bytes` across
+all files before deduplication, excluding the separate `notices` share.
+
+| Ordinal | Alias | `page-07.txt` | Other files |
+| --- | --- | --- | --- |
+| 0 | `town` | `1890\n` | `archive/notes.txt` (1,048,577 `N` bytes), `music/page-07.txt` (`Band\n`) |
+| 1 | `music` | `Waltz\n` | None |
+| 2 | `town-2` (also suggests `town`) | `1891\n` | Both unchanged town files |
+| 3 onward | `archive-` plus six-digit ordinal | Six-digit ordinal, space, data tag, newline | The same `archive/notes.txt` |
+
+The data tag is the first `next_u64` from the generator-named ChaCha20
+substream of `data_seed`, in 16 lowercase hex digits. `bindings_sha256`
+streams alias, suggestion and source (each prefixed by its unsigned
+64-bit big-endian byte length), then the binary root CID for each binding.
+Match `input_sha256`, `operations_sha256` and `fixture_sha256` over
+compact sorted-key JSON for `inputs`, `operations` and `workload`
+respectively. Preserve `paired_seeds` order.
+
+Start each phase independently at `initial`. `cold_setup` describes
+root-only joins if the population fits. Only the eight-slot control
+refuses the ninth when the comparison catalog has space. `switch`,
+`uniform` and `skewed` each start with an empty cache, issue 16 reads
+and pause for one logical day halfway through. Switch between the first
+two names. Draw uniform and skewed indices from their phase-named
+`request_seed` substreams. Skew selects the first two on three of four
+reads and the remainder on the fourth, when present.
+
+Check each step's binding, outcome and exact output. For streamed aliases
+check the count and SHA-256 of byte-sorted names including newlines.
+An interrupted prefix is never a complete list. `peer_requests` lists
+the exact CIDs in order at that binding's source; empty means no contact.
+Hold the last reply on `delay_*`. Release it only at the corresponding
+checkpoint. In `burst` the third read must fail before dialing. In
+`churn` a late reply belongs to the old root, not the reused name.
+The [two-reader walkthrough](../../../collective-cli/tests/walkthrough.rs)
+distinguishes absence in a checked directory from unavailable bytes.
+After leaving `town`, `music` still reads locally and an independent
+visitor must still get `9-12\n` from `notices/hours.txt`.
+
 ## Shared case format
 
 `filesystem_corpus` JSON (`schema_version: 1`) separates `workload` from

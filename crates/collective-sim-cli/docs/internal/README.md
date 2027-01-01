@@ -175,6 +175,21 @@ rebuilds the snapshot from the report and checks both profiles against it.
 
 ## Reuse the public archive inputs
 
+For [many joined snapshots](../external/filesystem-corpus.md#many-snapshots-few-active-reads),
+use [`membership::Population`](../../src/filesystem/corpus/membership.rs)
+in both drivers. Stream `member(i)` in join order, serve its `inline`
+root by CID and discard the scratch objects. Regenerate on demand.
+`materialize` checks a complete example against the ordinary writer.
+Keep [the schedule and answers](../../src/filesystem/corpus/membership/operations.rs)
+in the driver, not the reader. Never count metadata or a local root
+check as a join. Run the [large uniqueness check](../../src/filesystem/corpus/membership/tests.rs)
+only on request:
+
+```sh
+cargo test --locked --release -p collective-sim-cli \
+  --bin collective-sim-cli membership::tests::stress_prefixes -- --ignored
+```
+
 The [corpus generator](../../src/filesystem/corpus.rs) shares the small
 snapshot inputs, not the network harness. The [logical model](../../src/filesystem/corpus/logical.rs)
 establishes equivalent editions and request answers before any writer
