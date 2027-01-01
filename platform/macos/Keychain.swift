@@ -30,7 +30,17 @@ struct Login: Equatable {
 
 struct Keychain {
     let group: String
-    static let service = "Collective"
+    private var service = "Collective"
+
+    // Only the original service is searched for storage setup or retirement.
+    // The other namespace discloses neither role nor a public verification key.
+    func item(_ lookup: String, daily: Bool, count: Int) -> (Keychain, String)? {
+        if !daily { return count == 32 ? (self, lookup) : nil }
+        guard count == 33, lookup.utf8.count == 64,
+            lookup.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+        else { return nil }
+        return (Keychain(group: group, service: lookup), "Collective")
+    }
 
     // The process identity is fixed. Never take a group from the caller,
     // a store header, the environment, or the profile's wildcard allowlist.
@@ -116,7 +126,7 @@ struct Keychain {
             kSecUseDataProtectionKeychain: true,
             kSecAttrSynchronizable: false,
             kSecAttrAccessGroup: group,
-            kSecAttrService: Self.service,
+            kSecAttrService: service,
             kSecUseAuthenticationContext: context,
         ]
         switch request {
@@ -142,7 +152,7 @@ struct Keychain {
     }
 
     func add(_ account: String, _ bytes: UnsafeBufferPointer<UInt8>) -> OSStatus {
-        guard bytes.count == 32,
+        guard bytes.count == (service == "Collective" ? 32 : 33),
             let data = CFDataCreateWithBytesNoCopy(
                 nil, bytes.baseAddress, bytes.count, kCFAllocatorNull)
         else { return errSecParam }
@@ -164,10 +174,10 @@ struct Keychain {
         // Security's CFData is immutable even if it bridges as NSMutableData.
         // Borrow it in this call's pool and copy only to Rust's locked buffer.
         guard let data = item[kSecValueData] as? NSData,
-            data.length == 32, destination.count == data.length,
+            data.length == (service == "Collective" ? 32 : 33), destination.count == data.length,
             let start = destination.baseAddress,
             item[kSecAttrAccount] as? String == account,
-            item[kSecAttrService] as? String == Self.service,
+            item[kSecAttrService] as? String == service,
             item[kSecAttrAccessGroup] as? String == group,
             item[kSecAttrAccessible] as? String == kSecAttrAccessibleWhenUnlockedThisDeviceOnly
                 as String,

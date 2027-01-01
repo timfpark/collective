@@ -53,6 +53,9 @@ unsupported. The socket must belong to the user inside a user-owned
   from disk** after each change, including a retried deletion. Cancel if
   unsure. Secret Service cannot prove a disk save. The adapter checks the
   result over a new connection, not the session that made the change.
+  This applies separately to each [daily signing item](./README.md#use-daily-signing-keys)
+  in the same vault. Closing it ends the storage lease. Keep the account
+  lock until the owner reopens and verifies the same generation.
 - `unattended` only reads previously provisioned items. KeePassXC stores
   per-client item authorizations only in memory per D-Bus connection
   unique name and discards them on disconnect, so a fresh `unattended`

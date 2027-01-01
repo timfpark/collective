@@ -10,7 +10,7 @@ use collective_storage_fs::{FsLocalStore, Limits, PrivateLocation};
 #[cfg(target_os = "linux")]
 use super::enrollment::{Saved, Settings};
 use super::owner::{AccountStoreBackend, Handle, Work};
-use super::{Action, Approval, Failure, Job, Target};
+use super::{Action, Approval, Failure, Job, Target, publisher};
 
 pub(super) struct Disk;
 
@@ -42,7 +42,7 @@ fn provider(
     use collective_storage::ProtectionError;
     use collective_storage_fs::{LinuxSecretService, VaultChange};
 
-    let setup = matches!(action, Action::Prepare(_));
+    let setup = matches!(action, Action::Prepare(_) | Action::Publisher(_));
     let service = if action.interactive(super::terminal()) {
         let confirm = work.confirmation();
         LinuxSecretService::interactive(enrollment.provider(), move |change| {
@@ -69,7 +69,9 @@ impl AccountStoreBackend for Disk {
             .map_err(|_| Failure::Location)?;
         let opened = match &job.action {
             Action::Prepare(approval) => Some(Open::create(location, job, approval, work)?),
-            Action::Verify { .. } => Open::verify_existing(location, job, work)?,
+            Action::Verify { .. } | Action::Publisher(_) => {
+                Open::verify_existing(location, job, work)?
+            }
         };
         Ok(opened.map(|handle| Box::new(handle) as Box<dyn Handle>))
     }
@@ -156,10 +158,8 @@ impl Open {
             settings,
         }))
     }
-}
 
-impl Handle for Open {
-    fn verify(&self, _target: &Target) -> Result<(), Failure> {
+    fn check_enrollment(&self, _target: &Target) -> Result<(), Failure> {
         #[cfg(target_os = "linux")]
         if Settings::inspect(&Disk, &_target.enrollment)?
             .saved
@@ -168,6 +168,40 @@ impl Handle for Open {
         {
             return Err(Failure::Enrollment);
         }
+        Ok(())
+    }
+}
+
+impl Handle for Open {
+    fn publisher(
+        &self,
+        job: &Job,
+        request: &publisher::Request,
+        work: &Work,
+    ) -> Result<publisher::Status, Failure> {
+        #[cfg(target_os = "macos")]
+        let provider = provider()?;
+        #[cfg(target_os = "linux")]
+        let provider = provider(&self.settings.values, &job.action, work)?;
+        let owner = publisher::Owner {
+            target: &job.target,
+            account_id: &|| {
+                self.check_enrollment(&job.target)?;
+                Ok(self.store.checkpoint()?.identity.store)
+            },
+            store: &self.store,
+            keys: &self.store.signing(&provider),
+            work,
+        };
+        // The control response carries no installation permit. The future
+        // release coordinator must consume it here, inside the owner gate.
+        Ok(tokio::runtime::Handle::current()
+            .block_on(owner.execute(request))?
+            .status())
+    }
+
+    fn verify(&self, target: &Target) -> Result<(), Failure> {
+        self.check_enrollment(target)?;
         // A cached checkpoint ID alone says nothing about current access
         // or the continued presence of every authenticated row.
         tokio::runtime::Handle::current()

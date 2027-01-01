@@ -11,11 +11,12 @@ use collective_storage::{
 };
 
 use super::gc::Step;
-use super::{AccountLock, Limits, ObjectStore, RetentionSource, STORE, io_error, lock};
+use super::{AccountLock, Custody, Limits, ObjectStore, RetentionSource, STORE, io_error, lock};
 #[cfg(target_os = "linux")]
 use crate::LinuxSecretService as Provider;
 #[cfg(target_os = "macos")]
 use crate::MacKeychain as Provider;
+use crate::signing::{DailyKey, Lookup, SigningProvider};
 use crate::{PrivateDirectory, Result};
 
 type Operation<'a, T> = BoxFuture<'a, Result<T>>;
@@ -29,6 +30,25 @@ type Operation<'a, T> = BoxFuture<'a, Result<T>>;
 pub struct FsLocalStore {
     gate: Mutex<Result<ObjectStore>>,
     retentions: Option<Box<dyn RetentionSource>>,
+}
+
+struct AccountSigners<'a, P> {
+    store: &'a FsLocalStore,
+    provider: &'a P,
+}
+
+impl<P: Custody + SigningProvider> SigningProvider for AccountSigners<'_, P> {
+    fn insert(&self, key: DailyKey) -> Result<()> {
+        self.store
+            .apply(|store| store.insert_signer(self.provider, key))
+    }
+
+    fn with_key<T>(&self, id: &Lookup, use_key: impl FnOnce(&DailyKey) -> Result<T>) -> Result<T> {
+        self.store.checkpoint()?;
+        let result = self.provider.with_key(id, use_key)?;
+        self.store.checkpoint()?;
+        Ok(result)
+    }
 }
 
 /// Reserve the stable account directory *before* connecting to a key
@@ -76,6 +96,16 @@ impl LockedAccount<'_> {
 }
 
 impl FsLocalStore {
+    /// Borrow the account's custody for one operation. Inserting a daily
+    /// key requires a clean batch and reopens the storage lease after the
+    /// vault has been saved, without releasing the account lock.
+    pub fn signing<'a>(&'a self, provider: &'a Provider) -> impl SigningProvider + 'a {
+        AccountSigners {
+            store: self,
+            provider,
+        }
+    }
+
     /// Take the nonblocking account lock before inspecting either side of
     /// the store/key pair. Never release it between inspection and open.
     pub fn lock(account: &PrivateDirectory) -> Result<LockedAccount<'_>> {

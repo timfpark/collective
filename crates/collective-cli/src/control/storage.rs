@@ -1,4 +1,4 @@
-//! Keep the selected stream across both questions. The caller sends a
+//! Keep the selected stream across review and vault questions. The caller sends a
 //! bounded operation after review, not a key or an unlocked store. EOF or
 //! unexpected input during work cancels it, never authorizes a retry.
 
@@ -6,6 +6,7 @@ use super::*;
 
 pub(super) const HEADER: [u8; 4] = [b'A', VERSION, 0, 0];
 const VAULT: u8 = b'V';
+const PUBLISHER: u8 = b'P';
 const REVIEW: Duration = Duration::from_secs(300);
 pub(super) const WINDOW: Duration = Duration::from_secs(900);
 
@@ -43,13 +44,27 @@ impl StorageClient {
     pub(crate) async fn submit(
         mut self,
         body: &[u8],
-        confirm: impl AsyncFnOnce() -> io::Result<bool>,
+        mut confirm: impl AsyncFnMut(Option<Vec<u8>>) -> io::Result<bool>,
     ) -> io::Result<Reply> {
         timeout(WINDOW, async {
             write_body(&mut self.0, VERSION, 0, body).await?;
             let mut tag = self.0.read_u8().await?;
-            if tag == VAULT {
-                let answer = connected(&mut self.0, confirm()).await??;
+            // At most one review and two separately persisted daily keys.
+            for _ in 0..3 {
+                let question = match tag {
+                    VAULT => None,
+                    PUBLISHER => {
+                        let length = usize::from(self.0.read_u16().await?);
+                        if !(1..=MAX_BODY).contains(&length) {
+                            return Err(ErrorKind::InvalidData.into());
+                        }
+                        let mut body = vec![0; length];
+                        self.0.read_exact(&mut body).await?;
+                        Some(body)
+                    }
+                    _ => break,
+                };
+                let answer = connected(&mut self.0, confirm(question)).await??;
                 self.0.write_u8(u8::from(answer)).await?;
                 tag = self.0.read_u8().await?;
             }
@@ -84,8 +99,17 @@ impl Confirmation<'_> {
         Ok(Some(body))
     }
 
-    pub(crate) async fn vault_reopened(&mut self) -> io::Result<bool> {
-        self.0.write_u8(VAULT).await?;
+    pub(crate) async fn storage_question(&mut self, review: Option<&[u8]>) -> io::Result<bool> {
+        if let Some(body) = review {
+            if !(1..=MAX_BODY).contains(&body.len()) {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            self.0.write_u8(PUBLISHER).await?;
+            self.0.write_u16(body.len() as u16).await?;
+            self.0.write_all(body).await?;
+        } else {
+            self.0.write_u8(VAULT).await?;
+        }
         match timeout(REVIEW, self.0.read_u8()).await?? {
             0 => Ok(false),
             1 => Ok(true),

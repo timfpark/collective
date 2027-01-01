@@ -42,13 +42,13 @@ pub(crate) fn random(bytes: &mut [u8]) -> Result<(), ProtectionError> {
 
 // Sodium's secure allocator *attempts* mlock. Check it before writing any
 // key bytes and wipe before the lock guard (then the allocation) drops.
-struct Locked<K: AsMut<[u8; 32]>> {
+pub(crate) struct Locked<K: AsMut<[u8; 32]>> {
     _lock: region::LockGuard,
-    key: K,
+    pub(crate) key: K,
 }
 
 impl<K: AsMut<[u8; 32]>> Locked<K> {
-    fn empty(key: Result<K, alkali::AlkaliError>) -> Result<Self> {
+    pub(crate) fn empty(key: Result<K, alkali::AlkaliError>) -> Result<Self> {
         let mut key = key.map_err(|_| ProtectionError::Unavailable)?;
         let bytes = key.as_mut();
         let lock =

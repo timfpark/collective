@@ -16,9 +16,10 @@ use collective_storage::{
     LocalStoreError, ProtectionError, StoreIdentity, StoreKeyProvider, StoreProtection,
 };
 
+use crate::signing::{DailyKey, Lookup, SigningProvider};
 use crate::{Result, SodiumProtection, keys};
 use bus::Client;
-use items::Lease;
+use items::{Item, Lease};
 pub use login::LinuxEnrollment;
 
 type Access<T> = Result<T, ProtectionError>;
@@ -134,7 +135,33 @@ impl LinuxSecretService {
         if id.format_version != keys::VERSION {
             return Err(ProtectionError::CannotVerifyStore);
         }
-        Lease::open(self.client.fresh()?, id, self.confirm.is_some())
+        Lease::open(
+            self.client.fresh()?,
+            Item::Storage(id),
+            self.confirm.is_some(),
+        )
+    }
+}
+
+impl SigningProvider for LinuxSecretService {
+    fn insert(&self, key: DailyKey) -> Result<()> {
+        let confirm = self.confirm.as_ref().ok_or(ProtectionError::Denied)?;
+        let id = key.lookup();
+        key.persist(
+            |bytes| Ok(self.client.create(Item::Daily(id), bytes)?),
+            || {
+                confirm(VaultChange::Created)?;
+                Lease::open(self.client.fresh()?, Item::Daily(id), true)?.signer(id)
+            },
+        )
+    }
+
+    fn with_key<T>(&self, id: &Lookup, use_key: impl FnOnce(&DailyKey) -> Result<T>) -> Result<T> {
+        let item = Item::Daily(*id);
+        let lease = Lease::open(self.client.fresh()?, item, self.confirm.is_some())?;
+        let result = use_key(&lease.signer(*id)?)?;
+        lease.recheck(item)?;
+        Ok(result)
     }
 }
 
@@ -152,7 +179,7 @@ impl StoreKeyProvider for LinuxSecretService {
         }
         let protection = SodiumProtection::provision(
             previous,
-            |id, key| self.client.create(id, key),
+            |id, key| self.client.create(Item::Storage(id), key.as_bytes()),
             self.client.access(),
         )?;
         // Never roll back a successful add. Only a new connection after
@@ -177,7 +204,7 @@ impl StoreKeyProvider for LinuxSecretService {
         confirm(VaultChange::Deleted)?;
         self.client
             .fresh()
-            .and_then(|client| client.verify_absent(Some(obsolete)))
+            .and_then(|client| client.verify_absent(Some(Item::Storage(obsolete))))
             .map_err(|_| LocalStoreError::OutcomeUnknown)
     }
 }

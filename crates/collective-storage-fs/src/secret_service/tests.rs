@@ -72,7 +72,7 @@ type Secret = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
 struct Entry {
     path: OwnedObjectPath,
     attributes: Attributes,
-    key: Zeroizing<[u8; 32]>,
+    key: Zeroizing<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -209,7 +209,7 @@ fn reply(request: &Message, body: impl Serialize + Type) -> Message {
         .unwrap()
 }
 
-fn no_plain_key(message: &Message, key: &[u8; 32]) {
+fn no_plain_key(message: &Message, key: &[u8]) {
     assert!(
         !message
             .data()
@@ -399,20 +399,24 @@ impl Peer {
                     .remove("org.freedesktop.Secret.Item.Attributes")
                     .unwrap();
                 let attributes = Attributes::try_from(attrs).unwrap();
-                assert!(
-                    props.is_empty()
-                        && attributes.len() == 3
-                        && attributes["application"] == "Collective"
-                );
-                for name in ["store", "generation"] {
-                    assert!(
-                        attributes[name].len() == 32
-                            && attributes[name].bytes().all(|b| b.is_ascii_hexdigit())
-                    );
-                }
+                assert!(props.is_empty() && attributes["application"] == "Collective");
+                let len = if let Some(id) = attributes.get("item") {
+                    assert_eq!(attributes.len(), 2);
+                    assert!(id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+                    33
+                } else {
+                    assert_eq!(attributes.len(), 3);
+                    for name in ["store", "generation"] {
+                        assert!(
+                            attributes[name].len() == 32
+                                && attributes[name].bytes().all(|b| b.is_ascii_hexdigit())
+                        );
+                    }
+                    32
+                };
                 let (session, cipher) = self.session.as_ref().unwrap();
                 assert!(secret.0 == *session && secret.3 == "application/octet-stream");
-                let mut key = Zeroizing::new([0; 32]);
+                let mut key = Zeroizing::new(vec![0; len]);
                 cipher.decrypt(&secret.1, &secret.2, &mut key).unwrap();
                 no_plain_key(request, &key);
                 let item = path(&format!("{VAULT}/i{}", state.sessions));
@@ -625,6 +629,79 @@ fn confirms_new_keys_reopens_offline_and_retires_only_the_obsolete_item() {
         state.changes,
         [Created, Created, Deleted, Deleted, Deleted, Deleted]
     );
+}
+
+#[test]
+fn scoped_items_survive_storage_retirement_and_mixed_selectors_fail_closed() {
+    use crate::signing::Role;
+
+    let bus = Double::default();
+    let provider = bus.provider(true).unwrap();
+    let governor = DailyKey::generate(Role::Governance).unwrap();
+    let (id, public) = (governor.lookup(), governor.public());
+    provider.insert(governor).unwrap();
+    let storage = provider.provision(None).unwrap().identity();
+    let unattended = bus.provider(false).unwrap();
+    assert_eq!(
+        unattended.insert(DailyKey::generate(Role::Publisher).unwrap()),
+        Err(Denied.into())
+    );
+    assert_eq!(
+        unattended.with_key(&id, |key| key.check(Role::Publisher, &public)),
+        Err(Denied.into())
+    );
+    {
+        let mut state = bus.0.lock().unwrap();
+        let name = state.items[0].attributes["item"].clone();
+        state.items[1].attributes.insert("item".into(), name);
+    }
+    assert_eq!(provider.retire(storage), Err(CannotVerifyStore.into()));
+    assert_eq!(
+        provider.verify_uninitialized(),
+        Err(IncompleteCreation.into())
+    );
+    assert_eq!(
+        unattended.with_key(&id, |_| Ok(())),
+        Err(CannotVerifyStore.into())
+    );
+    bus.0.lock().unwrap().items[1].attributes.remove("item");
+    provider.retire(storage).unwrap();
+    provider.verify_uninitialized().unwrap();
+    unattended
+        .with_key(&id, |key| key.check(Role::Governance, &public))
+        .unwrap();
+    bus.0.lock().unwrap().items[0].attributes.remove("item");
+    assert_eq!(
+        provider.verify_uninitialized(),
+        Err(IncompleteCreation.into())
+    );
+    assert_eq!(bus.0.lock().unwrap().items.len(), 1);
+}
+
+#[test]
+fn signer_creation_checks_persistence_and_reauthorizes_the_same_store() {
+    use crate::objects::{ObjectStore, tests};
+    use crate::signing::Role;
+
+    tests::with_account(|account, _| {
+        let bus = Double::default();
+        let provider = bus.provider(true).unwrap();
+        let mut store = ObjectStore::create_confirmed(account, &provider, tests::LIMITS).unwrap();
+        let key = DailyKey::generate(Role::Publisher).unwrap();
+        let (id, public) = (key.lookup(), key.public());
+        store.insert_signer(&provider, key).unwrap();
+        store.storage_usage().unwrap();
+        provider
+            .with_key(&id, |key| key.check(Role::Publisher, &public))
+            .unwrap();
+        bus.fault(Fault::Substitute);
+        assert_eq!(
+            store.insert_signer(&provider, DailyKey::generate(Role::Governance).unwrap()),
+            Err(CannotVerifyStore.into())
+        );
+        assert_eq!(store.storage_usage(), Err(Locked.into()));
+        assert_eq!(bus.0.lock().unwrap().items.len(), 3);
+    });
 }
 
 #[test]

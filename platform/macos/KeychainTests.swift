@@ -105,5 +105,21 @@ struct KeychainTests {
         read([kSecAttrService: "other"])
         read([kSecAttrSynchronizable: true])
         read([kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly])
+
+        let lookup = String(repeating: "a", count: 64)
+        precondition(keychain.item("Collective", daily: true, count: 33) == nil)
+        precondition(keychain.item(lookup, daily: true, count: 32) == nil)
+        precondition(keychain.item(account, daily: false, count: 33) == nil)
+        guard let (daily, name) = keychain.item(lookup, daily: true, count: 33)
+        else { preconditionFailure("opaque item rejected") }
+        let add = Keychain.Request.add(name, Data(repeating: 42, count: 33) as CFData)
+        for request in [add, .read(name)] {
+            let query = daily.query(request, context: TestContext())! as NSDictionary
+            precondition(query[kSecAttrService] as? String == lookup)
+            precondition(query[kSecAttrAccount] as? String == "Collective")
+            precondition(query[kSecAttrAccessGroup] as? String == group)
+            precondition(query[kSecAttrSynchronizable] as? Bool == false)
+            precondition(query[kSecUseDataProtectionKeychain] as? Bool == true)
+        }
     }
 }

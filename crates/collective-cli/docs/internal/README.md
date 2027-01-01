@@ -14,6 +14,7 @@ or saves an edition.
 | [Share a snapshot](#sharing-and-withdrawal) | [`share::review`](../../src/session/share.rs) checks the [frozen directory](../../src/session/share/tree.rs) before the [catalog](../../src/session/share/catalog.rs) can activate a [peer listener](../../src/session/share/peer.rs). | [Import limits](../../src/import/tests.rs), [consent and withdrawal](../../src/session/tests/serve.rs), [grant isolation](../../src/session/share/catalog/tests.rs) |
 | [Choose or stop the session owner](#account-only-control) | [`registry::select`](../../src/session/registry.rs) and [private control](../../src/control.rs) | [Ownership and shutdown](../../src/session/tests.rs), [socket safety](../../src/control/tests.rs) |
 | [Prepare or check protected storage](#protected-storage) | [`storage::run`](../../src/session/storage/mod.rs) | [Consent, locking and reopening](../../src/session/storage/tests.rs) |
+| [Review publisher authority (internal only)](#publisher-identity) | [Publisher owner](../../src/session/storage/publisher/mod.rs) | [Isolated custody, release and recovery](../../src/session/storage/tests/publishing.rs) |
 | [Review a working folder (internal only)](#reviewing-the-whole-folder) | [`Base::read`](../../src/working_folder/review/base.rs), then [`ReviewFolder::review` and `Review::revalidate`](../../src/working_folder/review.rs) | [Offline base, exclusions and changed files](../../src/working_folder/tests/review.rs) |
 | [Check the walkthrough](#walkthrough-evidence) | [Action counter](../../tests/walkthrough/task/mod.rs) and [recorder](../../tests/walkthrough/evidence.rs) | [Synthetic traces](../../tests/walkthrough/task/tests.rs), [installed binary](../../tests/walkthrough.rs) |
 
@@ -205,8 +206,9 @@ Other platforms have no control channel or network fallback.
   or recheck standalone ownership under the gate **after** consent.
   Never hold that gate across review, key service calls or storage I/O.
 - [Storage control](../../src/control/storage.rs) extends the private
-  exchange for review and one vault question. Only the bounded operation,
-  reviewed settings, confirmation and a closed result cross the socket.
+  exchange for review and vault confirmation. Setup asks once. A new
+  publisher needs a separate save for each of two daily keys. Keep the
+  same bounded exchange through confirmation and the final result.
   Reject lost replies without trying another owner. Map failures to
   [safe guidance](../../src/session/storage/failure.rs) before sending.
 - The [owner](../../src/session/storage/owner.rs) moves the handle and
@@ -221,6 +223,37 @@ Other platforms have no control channel or network fallback.
   disk tests in [parity](../../../collective-parity/docs/external/storage-parity.md).
   Signed and enrolled fresh-process checks remain a
   [separate gate](../../../../docs/adrs/0041-protected-storage-setup.md#verification-and-handoff).
+
+## Publisher identity
+
+Internal only. [ADR 0033](../../../../docs/adrs/0033-public-releases-and-local-history.md#who-can-sign-and-what-advances)
+requires a separate decision before the first release. No preview command
+invokes `publisher_identity`. Never infer authority from a name, link,
+join, folder registration or saved commit.
+
+- [Review](../../src/session/storage/publisher/review.rs) the account,
+  registered folder, saved edition and relative selection (`.` for all),
+  public audience, collection ID, policy and key fingerprints at the
+  calling terminal. Compare the offline fingerprint independently.
+  No provider selectors, raw keys or signing permits in replies.
+- [Verify](../../src/session/storage/publisher/policy.rs) retained or
+  explicitly supplied public v1 evidence offline. Check both branches
+  from genesis, retain verified advances even on revocation and freeze on
+  a verified dispute. Reopen the exact daily items in the same account.
+- [Records](../../src/session/storage/publisher/records.rs) distinguish
+  unbound credentials from the one-to-one mapping of folder key and
+  subtree to collection. A later save changes the review, not that mapping.
+  `review` returns in-process consent. Recheck with `prepare_install` under
+  the owner gate. Stage the returned puts **only with the first release**
+  through its single flush. The release coordinator must still resolve
+  the named directory in the saved tree, review disclosure and obtain
+  signing consent. Only the synthetic tests supply a release here.
+- [Recovery](../../src/session/storage/publisher/recovery.rs) reserves a
+  replacement for a missing publisher. Confirm the exact successor before
+  using the daily governor or installing an externally endorsed policy.
+  Preserve the collection ID and public history. Stop on a partial
+  provider write, invalid proof, changed authority or uncertain outcome.
+  Signed macOS and enrolled Linux restart tests remain hardware gates.
 
 ## Session lifetime
 
