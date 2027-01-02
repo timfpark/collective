@@ -37,8 +37,29 @@ proposes these amendments together for
 Require human triage, affirmative review and human merge. A pending,
 negative or inconclusive decision keeps #558 blocked. This record
 assigns no identifiers and authorizes no code change, listener,
-off-machine test or deployment. It does not address
-[private-device pairing (#704)](https://github.com/timfpark/collective/issues/704).
+off-machine test or deployment.
+
+## Which limits are temporary?
+
+**M5 prototype only.** In Public direct v1, one reader initiates all
+connections to one server over one approved route on the same private
+IPv4 subnet. The reader stays on one public release (`--fixed`) and
+never serves it. The contact lasts at most five minutes. A human
+authorizes and supervises each run. Both people select the mode
+manually. Restart restores no permission to connect or serve.
+
+**Rules for any successor.** Publishing, serving and keeping a copy
+are separate choices. Reading never makes someone a host. Authenticate
+the server, authorize every request and verify the publisher and the
+bytes. Never widen an existing link's reach or switch a Tor-only
+connection to direct.
+
+[Pairing owned devices (M9, #704)](https://github.com/timfpark/collective/issues/704)
+and [inviting trusted peers (M10, #712)](https://github.com/timfpark/collective/issues/712)
+are separate decisions. Use [M11 planning (#711)](https://github.com/timfpark/collective/issues/711)
+to assess whether multi-host connections and peer discovery are ready
+to replace Public direct v1. Keep the M5 limits in force until a
+successor ADR is approved.
 
 ## Why not just allow another address?
 
