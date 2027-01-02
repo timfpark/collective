@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use super::plan::Metric;
 use super::report::{Report, Row, in_units, raw};
-use super::{Error, Json, object, reader, resilience, sha256_hex};
+use super::{Error, Json, object, reader, resilience, roles, sha256_hex};
 use crate::compare::exact::build_exact_paired_deltas;
 use crate::compare::{
     DEFAULT_BOOTSTRAP_RESAMPLES, DEFAULT_BOOTSTRAP_SEED, DecimalBound, FULL_ADR_MIN_SEEDS,
@@ -184,13 +184,31 @@ fn describe(row: &Row<'_>) -> String {
     if let Some(verdict) = row.verdict() {
         text.push_str(&format!(" {verdict}"));
     }
-    if let Some(c) = &row.calibration {
+    if let Some(c) = &row.sampling {
+        if let Some(p) = &c.population {
+            text.push_str(&format!(
+                "; observed {}/{}, {} abstentions, {} predictions",
+                p.counts.observed,
+                p.counts.eligible,
+                p.abstentions(),
+                p.counts.predictions
+            ));
+        }
         text.push_str(&format!("; calibration: {}/{} false", c.wrong, c.predicted));
     }
     if row.breach_warning() {
         text.push_str(" (over 10% of seeds breached the floor)");
     }
     text
+}
+
+fn limitations(id: &str) -> Option<&'static str> {
+    match id {
+        reader::ID => Some(reader::LIMITATIONS),
+        roles::HOLDER | roles::PUBLISHER => Some(roles::LIMITATIONS),
+        resilience::ID => Some(resilience::LIMITATIONS),
+        _ => None,
+    }
 }
 
 pub(super) fn summary(report: &Report<'_>) -> Result<String, Error> {
@@ -207,10 +225,8 @@ pub(super) fn summary(report: &Report<'_>) -> Result<String, Error> {
     for row in &report.rows {
         writeln!(text, "| {} | {} |", label(row.metric), describe(row))?;
     }
-    if report.plan.id == reader::ID {
-        writeln!(text, "\n{}", reader::LIMITATIONS)?;
-    } else if report.plan.id == resilience::ID {
-        writeln!(text, "\n{}", resilience::LIMITATIONS)?;
+    if let Some(note) = limitations(report.plan.id) {
+        writeln!(text, "\n{note}")?;
     }
     Ok(text)
 }
@@ -293,10 +309,8 @@ pub(super) fn compare(before: &Report<'_>, after: &Report<'_>) -> Result<(String
             ),
         ]))
     };
-    if plan.id == reader::ID {
-        writeln!(text, "\n{}", reader::LIMITATIONS)?;
-    } else if plan.id == resilience::ID {
-        writeln!(text, "\n{}", resilience::LIMITATIONS)?;
+    if let Some(note) = limitations(plan.id) {
+        writeln!(text, "\n{note}")?;
     }
     let json = object([
         ("report_kind", Json::string("product_evidence_comparison")),

@@ -22,8 +22,10 @@ baselines, and records scorecard milestones. The separate
 measure [upload fairness](./docs/external/fairness-experiment.md#score-fairness-by-cohort)
 and [service losses by cohort](./docs/external/resilience-experiment.md#score-the-pairs),
 check [retained access after revocation](./docs/external/reports.md#retained-access-and-revocation)
-and estimate [reader linkability](./docs/external/reports.md#simulated-reader-linkability)
-in simulation and collect advisory results from the installed CLI walkthrough.
+and report simulated privacy separately for
+[readers](./docs/external/reports.md#simulated-reader-linkability),
+[holders and publishers](./docs/external/reports.md#simulated-holders-and-publishers).
+They also collect advisory results from the installed CLI walkthrough.
 Opt-in
 [public and keyed library reads](./docs/external/README.md#replay-the-library-fixtures),
 [offline recipient envelopes](./docs/external/recipient-experiment.md),
