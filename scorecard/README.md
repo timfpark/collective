@@ -75,7 +75,10 @@ The [bounded privacy fixture](../crates/collective-sim-cli/docs/external/reconne
 enforces scoped-session safety in tests. The separate
 [reader estimate](../crates/collective-sim-cli/docs/external/reports.md#simulated-reader-linkability)
 measures which requests sampled peers can link to earlier simulated
-visitors. Neither establishes anonymity or activates Dimension 7.
+visitors. The [holder and publisher reports](../crates/collective-sim-cli/docs/external/reports.md#simulated-holders-and-publishers)
+measure cross-collection links between serving identities and attribution
+of logical publications separately. None establishes anonymity or
+activates Dimension 7.
 
 ## Running suites and comparisons locally
 

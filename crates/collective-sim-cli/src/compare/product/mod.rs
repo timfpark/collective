@@ -12,6 +12,7 @@ mod preview;
 mod reader;
 mod report;
 mod resilience;
+mod roles;
 mod synthetic;
 #[cfg(test)]
 mod tests;

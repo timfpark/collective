@@ -643,6 +643,168 @@ fn reader_privacy_rejects_out_of_scope_evidence_and_control_gaps_before_projecti
 }
 
 #[test]
+fn role_privacy_projects_one_checked_population_per_profile_without_pooling_replays() {
+    for (id, input, width, eligible, observed) in [
+        ("holder-privacy-v1", "holder", 2, 14, 4),
+        ("publisher-privacy-v1", "publisher", 3, 80, 6),
+    ] {
+        let mut plan = Case::parse(id).unwrap().plan(Suite::Nightly).unwrap();
+        plan.seeds = &plan.seeds[..5];
+        let text = run(&plan, false).canonical().unwrap();
+        let report = Report::parse(&plan, &text).unwrap();
+        report.check().unwrap();
+        for field in [
+            "host_id",
+            "peer_id",
+            "address",
+            "cid",
+            "transcript",
+            "authors",
+            "audit",
+        ] {
+            assert!(!text.contains(&format!("\"{field}\":")), "{field}");
+        }
+        let mut doc = Json::parse(&text).unwrap();
+        let mut inputs = Vec::new();
+        for (i, profile) in ["direct", "tor", "dual"].into_iter().enumerate() {
+            let start = width * i;
+            let rows = &report.rows[start..start + width];
+            assert_eq!(rows[0].metric.source, Source::Simulated(profile));
+            if id == roles::HOLDER && profile == "direct" {
+                for row in rows {
+                    assert!(matches!(row.outcome, Outcome::Unsupported(_)));
+                    assert!(
+                        row.summary.is_none() && row.verdict().is_none() && row.sampling.is_none()
+                    );
+                }
+                continue;
+            }
+            let results = edit(&mut doc, &format!("rows.{start}.result"));
+            assert_eq!(
+                edit(results, "population.eligible").as_u64(),
+                Some(eligible * 5)
+            );
+            assert_eq!(
+                edit(results, "population.observed").as_u64(),
+                Some(observed * 5)
+            );
+            let controls = edit(results, "calibration.controls");
+            assert!(edit(controls, &format!("no_evidence.{}", rows[1].metric.name)).is_null());
+            assert_eq!(
+                edit(controls, "no_evidence.reason").as_str(),
+                Some("no_predictions")
+            );
+            assert!(
+                edit(controls, "unrelated.false_attributions")
+                    .as_u64()
+                    .unwrap()
+                    > 0
+            );
+            if id == roles::HOLDER {
+                assert!(edit(controls, "unrelated.cross_collection_holder_link_rate").is_null());
+                assert_eq!(
+                    edit(controls, "unrelated.reason").as_str(),
+                    Some("no_eligible_cases")
+                );
+            }
+            let pairs = |j: usize| &rows[j].summary.as_ref().unwrap().values;
+            assert_eq!(pairs(0).len(), 5);
+            let mut current = Vec::new();
+            for j in 0..5 {
+                let path = format!("rows.{start}.observations.{j}.{input}.evaluation");
+                let eval = edit(&mut doc, &path);
+                current.push(edit(eval, "logical_input_sha256").clone());
+                let counts = edit(eval, "population").as_object().unwrap();
+                let n = |k: &str| counts[k].as_u64().unwrap();
+                let correct = n("correct");
+                assert_eq!(pairs(0)[j], RatioPair::new(correct, eligible));
+                assert_eq!(pairs(1)[j], RatioPair::new(correct, n("predictions")));
+                assert_eq!(n("predictions"), correct + n("false_attributions"));
+                assert_eq!(n("unseen") + n("observed_abstentions"), n("abstentions"));
+                if id == roles::PUBLISHER {
+                    assert_eq!(pairs(2)[j], RatioPair::new(correct, observed));
+                    assert_eq!(n("abstentions") + n("predictions"), eligible);
+                    assert_eq!(edit(eval, "activity.authored_objects").as_u64(), Some(200));
+                    assert_eq!(
+                        edit(eval, "activity.outbound_announcements").as_u64(),
+                        Some(100)
+                    );
+                    assert_eq!(edit(eval, "activity.declined").as_u64(), Some(20));
+                    assert_eq!(
+                        edit(eval, "activity.timed_out_before_delivery").as_u64(),
+                        Some(20)
+                    );
+                } else {
+                    assert_eq!(n("abstentions") + correct, eligible);
+                    assert_eq!(edit(eval, "requests.unavailable").as_u64(), Some(120));
+                    assert_eq!(
+                        edit(eval, "requests.timed_out_censored").as_u64(),
+                        Some(120)
+                    );
+                }
+            }
+            if !inputs.is_empty() {
+                assert_eq!(current, inputs);
+            }
+            inputs = current;
+        }
+        let (markdown, change) = analysis::compare(&report, &report).unwrap();
+        assert!(!markdown.contains("PASS"));
+        assert_eq!(
+            change.as_object().unwrap()["rows"]
+                .as_array()
+                .unwrap()
+                .len(),
+            width * 3
+        );
+        for path in [
+            format!("rows.{width}.result.calibration.controls"),
+            format!("rows.{width}.observations.0.{input}.evaluation.activity"),
+            format!("rows.{width}.observations.0.{input}.evaluation.trace_fingerprint"),
+            format!("rows.{}.observations.0.sample.raw", width + 1),
+        ] {
+            let mut bad = doc.clone();
+            *edit(&mut bad, &path) = Json::Null;
+            assert!(
+                Report::parse(&plan, &bad.to_canonical_pretty().unwrap()).is_err(),
+                "{path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn role_privacy_rechecks_calibration_errors_and_requires_every_seed_and_control() {
+    let mut plan = Case::PublisherPrivacyV1.plan(Suite::PrSmoke).unwrap();
+    plan.seeds = &[1000];
+    let metric = &plan.metrics[0];
+    let samples = roles::collect(&plan, metric, false).unwrap();
+    assert!(roles::validate(&plan, metric, &[]).is_err());
+    let mut wrong = samples.clone();
+    *edit(&mut wrong[0], "calibration.population.correct") = Json::uint(0);
+    *edit(&mut wrong[0], "calibration.population.false_attributions") = Json::uint(6);
+    let error = roles::validate(&plan, metric, &wrong).err().unwrap();
+    assert!(error.to_string().contains("5%"));
+    let mut overlap = samples.clone();
+    *edit(&mut overlap[0], "calibration") = edit(&mut overlap[0], "evaluation").clone();
+    assert!(roles::validate(&plan, metric, &overlap).is_err());
+    for (field, bad) in [
+        ("sampled_peers", 1),
+        ("activity.retries_after_late_ack", 0),
+        ("activity.standalone_envelope_updates", 0),
+        ("population.predictions", u64::MAX),
+        ("population.eligible", 200),
+    ] {
+        let mut bad_sample = samples[0].clone();
+        *edit(&mut bad_sample, &format!("evaluation.{field}")) = Json::uint(bad);
+        assert!(
+            roles::measure(metric, 1000, &bad_sample).is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
 fn fairness_pairs_the_same_demand_and_reconciles_actual_host_egress_in_all_profiles() {
     let mut plan = Case::FairnessV1.plan(Suite::Nightly).unwrap();
     plan.seeds = &[10000];

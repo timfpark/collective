@@ -199,6 +199,14 @@ addresses, never authentication. On simulated Tor use a proved temporary
 visit order and answers out of the [predictor](../../src/reconnect/passive/observer.rs).
 See [projection and calibration](./scoring.md#register-product-evidence).
 
+The [holder and publisher fixtures](../../src/reconnect/attribution/fixture.rs)
+reuse the scoped services, not the audit. The [schedule](../../src/reconnect/attribution/mod.rs)
+chooses the same visits and authors before mapping collections onto a
+profile. Only sampled [transport boundaries](../../src/reconnect/attribution/transport.rs)
+record replies and root hints. Keep machine assignments, commit grouping,
+failure controls and channel tickets out of the [estimators](../../src/reconnect/attribution/observer.rs).
+Match their fixed answers to active roles and emitted events afterward.
+
 ## Follow a filesystem read
 
 [`filesystem`](../../src/filesystem.rs) runs a [fixed public snapshot](../external/filesystem-read.md)
