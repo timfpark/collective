@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import objectTable from "../vectors/public-object-v1/bindings.json" with { type: "json" };
 import historyTable from "../vectors/public-history-v1/bindings.json" with { type: "json" };
-import table from "../vectors/candidate-public-filesystem-v1/bindings.json" with { type: "json" };
+import table from "../vectors/public-filesystem-v1/bindings.json" with { type: "json" };
 import { PublicReader, VerificationError } from "./public.mjs";
 import { binary, checkHex, expandHex, loadExamples } from "./fixtures.mjs";
 import { FilesystemReader, filesystemBounds, firstCut } from "./filesystem.mjs";
@@ -11,10 +11,10 @@ import { FilesystemWalk } from "./filesystem-walk.mjs";
 
 const objects = new PublicReader(objectTable, historyTable);
 const reader = new FilesystemReader(objects, table);
-const format = "candidate-public-filesystem-v1";
-const groups = { valid: 43, boundary: 60, contextual: 34, malformed: 79 };
-const { manifest, cases } = loadExamples(format, filesystemBounds, "test-only", Object.keys(groups));
-for (const [group, count] of Object.entries({ ...groups, gear: 6, builds: 28, reads: 81 })) {
+const format = "public-filesystem-v1";
+const groups = { valid: 57, boundary: 79, contextual: 35, malformed: 86 };
+const { manifest, cases } = loadExamples(format, filesystemBounds, "frozen-on-approved-merge", Object.keys(groups));
+for (const [group, count] of Object.entries({ ...groups, gear: 7, builds: 36, reads: 86 })) {
   assert.equal(manifest[group].length, count, group);
   assert.equal(new Set(manifest[group].map(row => row.id)).size, count, group);
 }
@@ -156,10 +156,12 @@ for (const row of manifest.reads) {
   });
 }
 
+const retired = "cd141aa5c3a745ef9d857216e6390c5a";
 test("only the isolated, exact filesystem table selects these schemas", () => {
   for (const change of [
-    { status: "frozen" }, { table_version: 2 }, { object_bindings: "bindings.json" },
+    { status: "test-only" }, { table_version: 2 }, { object_bindings: "bindings.json" },
     { symbols: { FS_NS: historyTable.namespace_uuid } },
+    { symbols: { FS_NS: retired } },
     { schemas: { ...table.schemas, data: { type: "data", version: "2" } } },
     { schemas: { ...table.schemas, directory: table.schemas["directory-leaf"] } },
   ]) {
@@ -167,6 +169,21 @@ test("only the isolated, exact filesystem table selects these schemas", () => {
   }
   const envelope = objects.verify(cid("root"), example("root").raw);
   assert.throws(() => objects.prefix(envelope), /UnsupportedSchema/);
+});
+
+test("neither reader recognizes the seven retired schemas, even below a supported directory", () => {
+  for (const profile of [reader, new FilesystemReader(objects, table, { testInlineV2: true })]) {
+    for (const type of Object.keys(table.schemas)) {
+      const { row, raw } = example(`retired-${type}`);
+      expectProblem(() => profile.decode(objects.verify(row.cid, raw)), {
+        step: 6, fault: "PostCid", code: "UnsupportedSchema", cid: row.cid,
+        namespace_uuid: retired, type, version: "1",
+      });
+    }
+    const read = path => new FilesystemWalk(profile, available).read(cid("retired-child"), { operation: "file", path });
+    assert.deepEqual(read("page"), Buffer.from("1890"));
+    expectProblem(() => read("note"), example("retired-inline-file").row.expected_error);
+  }
 });
 
 test("reject every draft octet in expected, visible and referenced CIDs and all profile slots", () => {

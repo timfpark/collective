@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import objectTable from "../vectors/public-object-v1/bindings.json" with { type: "json" };
 import historyTable from "../vectors/public-history-v1/bindings.json" with { type: "json" };
-import table from "../vectors/candidate-public-filesystem-v1/bindings.json" with { type: "json" };
+import table from "../vectors/public-filesystem-v1/bindings.json" with { type: "json" };
 import { PublicReader } from "./public.mjs";
 import { binary, checkHex, checkRoundTrip, expandHex, loadExamples, text, u } from "./fixtures.mjs";
 import { FilesystemReader, filesystemBounds } from "./filesystem.mjs";
@@ -12,10 +12,10 @@ import { FilesystemBuild, numberedEntries } from "./filesystem-build.mjs";
 import { FilesystemWalk } from "./filesystem-walk.mjs";
 
 const objects = new PublicReader(objectTable, historyTable);
-const candidate = new FilesystemReader(objects, table);
+const v1 = new FilesystemReader(objects, table);
 const upgraded = new FilesystemReader(objects, table, { testInlineV2: true });
-const { dir, manifest, cases } = loadExamples("candidate-public-filesystem-v1", filesystemBounds,
-  "test-only", ["valid", "boundary"]);
+const { dir, manifest, cases } = loadExamples("public-filesystem-v1", filesystemBounds,
+  "frozen-on-approved-merge", ["valid", "boundary"]);
 const checkpoints = new Map(manifest.checkpoints.map(row => [row.id, row]));
 const ids = new Map(cases.map(({ row }) => [row.id, row.cid]));
 const examples = new Map(cases.map(({ row, raw }) => [row.cid, raw]));
@@ -83,7 +83,7 @@ function editFile(build, walk, cid, operation, change) {
 function apply(build, root, edit) {
   assert.equal(Object.keys(edit).length, 1);
   const [[operation, change]] = Object.entries(edit);
-  const walk = new FilesystemWalk(candidate, build.objects);
+  const walk = new FilesystemWalk(v1, build.objects);
   const list = cid => [...walk.entries(walk.directory(cid))];
   const top = list(root);
   const archive = named(top, "archive", "directory");
@@ -103,17 +103,17 @@ function apply(build, root, edit) {
   return build.directory(top);
 }
 
-test("both edit histories restore every reachable byte of each clean and committed tree", () => {
-  assert.equal(checkpoints.size, 11);
+test("each edit restores every reachable byte for both original and newly anchoring blocks", () => {
+  assert.equal(checkpoints.size, 16);
   assert.equal(checkpoints.size, manifest.checkpoints.length);
-  assert.deepEqual(manifest.histories.map(h => h.edits.length), [15, 6]);
+  assert.deepEqual(manifest.histories.map(h => h.edits.length), [15, 6, 11]);
   const compared = new Set();
   for (const { from, edits } of manifest.histories) {
-    const retained = new FilesystemBuild(candidate);
+    const retained = new FilesystemBuild(v1);
     let root = importTree(retained, checkpoints.get(from));
     function compare(id) {
       const row = checkpoints.get(id);
-      const clean = new FilesystemBuild(candidate);
+      const clean = new FilesystemBuild(v1);
       const fresh = importTree(clean, row);
       assert.equal(root, fresh, `clean root: ${id}`);
       assert.equal(root, row.root, `committed root: ${id}`);
@@ -135,7 +135,7 @@ test("both edit histories restore every reachable byte of each clean and committ
 const editions = JSON.parse(readFileSync(join(dir, "editions.json"), "utf8"));
 const { commits, upgrade, ...bindings } = editions;
 assert.deepEqual(bindings, {
-  status: "test-only", table_version: 1, bindings: "bindings.json",
+  status: "frozen-on-approved-merge", table_version: 1, bindings: "bindings.json",
   history_bindings: "../public-history-v1/bindings.json",
 });
 assert.deepEqual(commits.map(row => row.id), ["wide", "split"]);
@@ -163,7 +163,13 @@ function clipBytes(id) {
   return Buffer.concat(inputs(checkpoints.get(id).buffers).flatMap(([bytes, n]) => Array(n).fill(bytes)));
 }
 
-for (const [label, reader] of [["candidate", candidate], ["upgraded", upgraded]]) {
+test("the two retained editions share exactly the complete album graph", () => {
+  const secondCopy = retain(second.cid);
+  const shared = new Map([...retain(first.cid)].filter(([cid]) => secondCopy.has(cid)));
+  assert.deepEqual(shared, reachable(ids.get("names-257"), examples));
+});
+
+for (const [label, reader] of [["v1", v1], ["upgraded", upgraded]]) {
   test(`${label} reader reopens both commits with only their own retained bytes`, () => {
     assert.notEqual(first.data_root, second.data_root);
     assert.deepEqual(first.parents, []);
@@ -195,7 +201,7 @@ for (const [label, reader] of [["candidate", candidate], ["upgraded", upgraded]]
 test("a missing proof page, changed local bytes and a CID-valid draft link are not absence", () => {
   const store = retain(second.cid);
   const root = openCommit(store, second.cid).data_root;
-  const gap = () => new FilesystemWalk(candidate, store).read(root,
+  const gap = () => new FilesystemWalk(v1, store).read(root,
     { operation: "lookup", path: "archive/album/n0000255-" });
   assert.equal(gap(), "Absent");
   const cid = ids.get("leaf-8");
@@ -204,7 +210,7 @@ test("a missing proof page, changed local bytes and a CID-valid draft link are n
 
   const data = store.get(ids.get("split-data"));
   data[0] ^= 1;
-  assert.throws(() => new FilesystemWalk(candidate, store).read(root,
+  assert.throws(() => new FilesystemWalk(v1, store).read(root,
     { operation: "file", path: "archive/clip.bin" }), {
     problem: { step: 1, fault: "Local", code: "CorruptLocalData", computed_cid: objects.cid(data) },
   });
@@ -221,13 +227,13 @@ test("a missing proof page, changed local bytes and a CID-valid draft link are n
 
 test("only the upgraded reader opens the test-only inline v2 beside an unchanged v1 tree", () => {
   const { schema, leaf, root } = upgrade;
-  assert.deepEqual(schema, { namespace_uuid: candidate.namespace, type: "inline-file", version: "2" });
+  assert.deepEqual(schema, { namespace_uuid: v1.namespace, type: "inline-file", version: "2" });
   const content = binary(upgrade.content_hex);
   const prefix = Buffer.concat([
-    binary("010001010000"), binary(candidate.namespace), text("inline-file"), u(2),
+    binary("010001010000"), binary(v1.namespace), text("inline-file"), u(2),
   ]);
   const raw = Buffer.concat([prefix, Buffer.of(0), u(content.length), content]);
-  const build = new FilesystemBuild(candidate);
+  const build = new FilesystemBuild(v1);
   const mixed = build.directory([
     { name: "previous", kind: "directory", cid: first.data_root },
     { name: "note", kind: "file", cid: objects.cid(raw) },
@@ -238,10 +244,10 @@ test("only the upgraded reader opens the test-only inline v2 beside an unchanged
 
   const store = retain(root.cid);
   const read = (reader, path) => new FilesystemWalk(reader, store).read(root.cid, { operation: "file", path });
-  for (const reader of [candidate, upgraded]) {
+  for (const reader of [v1, upgraded]) {
     assert.deepEqual(read(reader, "previous/archive/clip.bin"), clipBytes(first.id));
   }
-  assert.throws(() => read(candidate, "note"), {
+  assert.throws(() => read(v1, "note"), {
     problem: { step: 6, fault: "PostCid", code: "UnsupportedSchema", cid: leaf.cid, ...schema },
   });
   assert.deepEqual(read(upgraded, "note"), content);
@@ -249,13 +255,13 @@ test("only the upgraded reader opens the test-only inline v2 beside an unchanged
   const damaged = store.get(leaf.cid);
   damaged[prefix.length] ^= 1;
   const cid = objects.cid(damaged);
-  for (const reader of [candidate, upgraded]) {
+  for (const reader of [v1, upgraded]) {
     assert.throws(() => read(reader, "note"), {
       problem: { step: 1, fault: "Local", code: "CorruptLocalData", computed_cid: cid },
     });
   }
   const rehashed = objects.verify(cid, damaged, "Local");
-  assert.throws(() => candidate.decode(rehashed), {
+  assert.throws(() => v1.decode(rehashed), {
     problem: { step: 6, fault: "PostCid", code: "UnsupportedSchema", cid, ...schema },
   });
   assert.throws(() => upgraded.decode(rehashed), {

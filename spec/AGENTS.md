@@ -38,8 +38,17 @@ Keep [public object v1](./formats/public-object-v1.md),
 [public collection v1](./formats/public-collection-v1.md), their identifiers,
 schema triples and vectors immutable. Follow [ADR 0027](../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers)
 for a new version. Never reuse the retired `0xe1..=0xe6` or `0xf1..=0xf5`
-test octets or test namespaces. The freeze does not authorize filesystem
-formats, durable saves or sharing.
+test octets or test namespaces.
+
+For [public filesystem v1](./formats/public-filesystem-v1.md), require
+human approval of the [exact evidence](./README.md#public-filesystem-v1-qualification-record)
+and recheck the target branch for a namespace collision immediately before
+merge. Only that merge freezes the specification, seven triples and vectors
+together. Until then the review table makes no reservation. Stop on any
+disagreement or changed byte and requalify. Keep the approved bytes and
+readers immutable. Neither the retired candidate UUID nor the extra inline
+test version is a released schema. Do not enable authoring or change the
+preview as part of a format freeze.
 
 ## Keeping vectors and conformance tests in sync
 
@@ -59,10 +68,16 @@ formats, durable saves or sharing.
   Pin the [collection assignments](./vectors/public-collection-v1/bindings.json)
   independently. Check the same signed records and proof traces in both
   languages. Never select a profile or binding table from input.
+- Keep the [filesystem verifier](./verifiers/filesystem.mjs) separate
+  from the [fixture builders](./verifiers/filesystem-fixtures.mjs) and
+  [release replay](./verifiers/rebuild-filesystem.mjs). Check the same
+  [examples](./vectors/public-filesystem-v1/README.md) in both languages,
+  including exact reachable bytes, not just roots, after every edit.
 
 ```sh
 ./tools/check-spec-conformance
 cargo test --locked -p collective-object
+cargo test --locked --offline -p collective-fs --lib public_v1
 cargo test --locked -p collective-parity --test public_collection_v1
 ./tools/check
 ```

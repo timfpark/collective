@@ -1,4 +1,4 @@
-// Exercise the candidate's fixture outcomes, not an independently qualified reader.
+// Exercise the synthetic fixture outcomes, not an independently qualified reader.
 import { Input, VerificationError, checkLinks } from "./public.mjs";
 import {
   anchor, bounds, core, firstCut, linksOf, namespace, types, validName,

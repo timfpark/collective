@@ -106,6 +106,8 @@ bounded draft files, data objects, and directories. It builds reproducible
 public snapshots from in-memory paths and bytes. Readers can resolve
 relative paths from one snapshot, list directories without opening their
 children, and verify just the data needed for a file or byte range. The
+[public filesystem v1 checks](./spec/README.md#check-public-filesystem-v1)
+use synthetic editions offline, not the preview's reader or writer. The
 [Tokio adapter](./crates/collective-tokio/README.md)
 supplies clocks, randomness, and task scheduling for standalone hosts, and the
 [HTTP/1.1 peer client and server](./crates/collective-http/README.md) exchange
