@@ -186,7 +186,8 @@ These commands produce separate reports, never inputs to `compare`:
   repair offers. Follow the replacement when the first volunteer leaves.
 - [`absence-experiment`](./absence-experiment.md) measures what a volunteer
   could save by distinguishing sleep from loss, and what happens when a
-  second disk fails before the first wakes.
+  second disk fails before the first wakes. [HE-13 keeps the current loop](./absence-experiment.md#he-13-keep-a-as-the-reference)
+  as the reference for later comparisons.
 - [`sensitivity-experiment`](./sensitivity-experiment.md) changes one
   link or timer setting at a time. Separate earlier flushes from extra
   copies still on disk after a laptop returns.
