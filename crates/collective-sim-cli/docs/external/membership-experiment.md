@@ -21,6 +21,12 @@ read permits. It does not run the installed CLI or measure machine costs.
 Neither arm changes the preview. Use the same executable and compare
 two fresh output files byte for byte to check process replay.
 
+The [SCM-6 comparison](../../../../scorecard/records/scm-6/README.md#simulated-reads)
+found no extra traffic on matched reads. It keeps the eight-join
+control: verifying 10,000 roots here does not measure idle process
+memory. [Reproduce the paired runs](../../../../scorecard/records/scm-6/README.md#reproduce-the-comparison)
+with the same executable as the machine companion.
+
 | Mode | Distinct roots requested | Public seeds per profile |
 | --- | --- | --- |
 | `smoke` | 0, 1, 2, 8, 9 | 1000 through 1004 |
