@@ -18,7 +18,8 @@ use crate::config::LoadedLinkProfile;
 use crate::scorecard::{NANOS_PER_SEC, SIMULATOR_VERSION};
 use crate::stage2::fairness::Load;
 
-pub(super) use audit::checked_load;
+pub(super) use audit::{checked_activity, checked_load};
+pub(super) use score::{Contributors, Scores};
 
 pub(super) const ID: &str = "fairness-v1";
 pub(crate) const COHORTS: [&str; 5] = fixture::COHORTS;

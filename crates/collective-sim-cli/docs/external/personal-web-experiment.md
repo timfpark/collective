@@ -5,6 +5,8 @@ impossible for video.** Maya can still have two copies, but both are in one home
 This opt-in trial (HE-11) uses only synthetic payloads, in-memory hosts
 and simulated links. It does not run in the scorecard, change replication
 or measure anyone's files, private sharing or reciprocal backups.
+For actual file opens and the upload cost to each home, use the separate
+[verified path report](#verify-file-access-across-two-homes).
 
 ## Reproduce
 
@@ -166,3 +168,79 @@ Inner schedule and trace fingerprints cover ordered events.
    `monthly_whole_graph` names the missing measures. `whole_graph_projection`
    stays null. Reserve `calibrated_estimate` for validated bounds; none
    qualify here. Never replace missing evidence with zero or a sample.
+
+## Verify file access across two homes
+
+**A readable video range need not have a complete backup on either
+disk.** The opt-in `personal-web-v1` [advisory report](./reports.md#opt-in-product-evidence)
+uses the [generated files and edits](./filesystem-experiment.md#personal-web)
+on the bounded HE-11 devices, not the monthly sizes or sampled leaves.
+From the repository root:
+
+```sh
+dir=$(mktemp -d "$TMPDIR/web-access.XXXXXX")
+cargo run --locked --release -q -p collective-sim-cli -- \
+  product-evidence collect --case personal-web-v1 --suite pr_smoke \
+  --output "$dir/access.json"
+cargo run --locked --release -q -p collective-sim-cli -- \
+  product-evidence validate --case personal-web-v1 --suite pr_smoke \
+  --candidate "$dir/access.json"
+```
+
+`pr_smoke` uses `personal-web-tiny` and five ordered seeds (`1000..=1004`)
+on direct and simulated Tor links. For the larger run, use `nightly` in
+both commands with a fresh file. It uses `personal-web`, a second video
+seek, 20 public Full seeds (`10000..=10019`) and a separate `dual` result.
+Each simulation stops at 180 virtual seconds with a million-step cap.
+Replays must match the entire observation and trace but never add samples.
+No Holdout, live peers, private backup, physical durability or monthly
+projection. Neither command changes the Stage 2 gate.
+
+Read `observations[].personal_web` on each `file_read_success_rate` row.
+`join` identifies the revision, workload, link profile, seed, placement
+and window. Other measures point to the same `run_sha256`. Match
+`run.reads[].key.request_index` to `schedule.questions` for the citation,
+path, byte range and expected answer. Compare like phases and cohorts.
+These are real reads of public draft objects in memory.
+
+- **Offline:** The laptop sleeps from 10 to 40 seconds. Wake it without
+  a route, correct `2025` to `2026` and open both posts. All offline
+  operations must send zero requests. The album directory proves that
+  `cover.jpg` is absent. A listed photo and the two parts needed for a
+  64 KiB video seek are unavailable. `run.budget_control` shows the
+  256,000-byte laptop rejecting even one missing 1 MiB data object.
+- **Reconnected:** Pull and flush the correction. The desktop keeps the
+  other blog copy in `sam_device_loss`; partner A does so in both
+  `two_homes` cases. The server and partner disks have 4 MiB each
+  (32 MiB in the larger run) for the actual media. The desktop keeps
+  its 256,000-byte budget. Two complete blog copies count as **one site**
+  in Sam's home, **two sites** across homes.
+- **Loss at 120 seconds:** Lose the laptop or, in a separate run, all
+  three of Sam's disks. After laptop loss the server pulls both blog
+  editions. `diagnostics.blog_recovery` keeps the one-second deadline
+  separate from `late_restored_ns`. Losing the home leaves no second
+  site: the deficit remains open at the cutoff. Reread at 150 seconds.
+
+After home loss, look at the first video seek. `holders_by_lookup`
+lists the flushed disks for each required object in proof order. Maya's
+disks together have the edition (`edition_in_union`), but neither has
+all of it (`complete_edition_disks` is empty). On direct and Tor, B can
+fetch from A. On `dual`, B only speaks direct and A only speaks Tor.
+The bytes survive but B cannot open the video. The photo itself is gone
+on every profile. Neither failure proves a name absent.
+
+In the tiny case, 10 of 12 file opens verify on the device-loss
+schedule and 9 of 12 on the home-loss schedule. The three absence
+proofs are separate. `diagnostics.openings` follows `run.reads` order.
+Only verified remote opens have a latency and contribute useful bytes
+to amplification. Keep failed requests and bytes in the bill and all
+file attempts in the censoring check. A lower bill is not a gain if
+fewer reads finish.
+
+Use `diagnostics.placement.devices` order for each `[tx, rx]` pair and
+capacity-adjusted share. Count bytes once at the sender. The
+[fairness calculation](./fairness-experiment.md#score-fairness-by-cohort)
+uses each operation's actual window; no traffic means no share. The
+ranked rows use the whole 180 seconds, including sleep, departure, sync
+and repair. Rank by home only after dividing each contributor's traffic
+share by its share of available community upload capacity.

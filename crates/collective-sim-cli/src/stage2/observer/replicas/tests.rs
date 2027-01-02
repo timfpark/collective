@@ -72,6 +72,40 @@ fn edition(paths: Vec<Vec<Cid>>) -> ActiveEdition {
 }
 
 #[test]
+fn fixed_disk_timeline_rejects_aliases_and_never_counts_a_volatile_or_corrupt_copy() {
+    let (mut sim, stores, _) = setup();
+    let store = stores[&HostId(0)].clone();
+    let mut timeline = DiskTimeline::default();
+    let awake = BTreeSet::new();
+    assert!(
+        timeline
+            .sample((0, 0), &[store.clone(), store.clone()], &awake)
+            .is_err()
+    );
+    let object = encode(vec![], b"not flushed");
+    let cid = object.cid().clone();
+    let writer = store.clone();
+    sim.block_on(async move {
+        writer
+            .put_object(object.cid(), object.raw_bytes().into())
+            .await
+            .unwrap();
+    })
+    .unwrap();
+    let disks = std::slice::from_ref(&store);
+    timeline.sample((0, 1), disks, &awake).unwrap();
+    assert!(timeline.changes().is_empty());
+    let writer = store.clone();
+    sim.block_on(async move { writer.flush().await })
+        .unwrap()
+        .unwrap();
+    timeline.sample((0, 2), disks, &awake).unwrap();
+    assert!(timeline.changes()[&((0, 2), HostId(0), cid.clone())].is_some());
+    assert!(store.corrupt_stored_object(&cid));
+    assert!(timeline.sample((1, 0), disks, &awake).is_err());
+}
+
+#[test]
 fn one_extra_kib_for_two_hours_is_not_two_extra_disks() {
     const HOUR: u64 = 3_600_000_000_000;
     let (mut sim, mut stores, mut timeline) = setup();

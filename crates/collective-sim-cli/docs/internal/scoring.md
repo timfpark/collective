@@ -161,6 +161,14 @@ checked population. Don't resimulate per metric, pool the profiles or
 divide a cohort's bytes by its own total. See the
 [rolling-minute and allocation tests](../../src/compare/product/fairness/tests.rs).
 
+The [personal web registration](../../src/compare/product/personal_web/mod.rs)
+uses one primary row per loss case, profile and seed. The [audit](../../src/compare/product/personal_web/audit.rs)
+matches each receipt to the [fixed path and placement](../../src/filesystem/corpus/homes/mod.rs)
+and each sender to the same operation's upload spans. Rebuild the D5
+denominators before ranking by home. Keep local timings null, failed
+opens in coverage and late repairs out of the deadline numerator.
+See [how to read the evidence](../external/personal-web-experiment.md#verify-file-access-across-two-homes).
+
 The [resilience registration](../../src/compare/product/resilience/mod.rs)
 projects every arm from one [paired draw](./stage2.md#pair-clean-and-degraded-service)
 on the clean read row. The [audit](../../src/compare/product/resilience/audit.rs)

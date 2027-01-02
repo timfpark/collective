@@ -124,6 +124,10 @@ on different connections. Each seed has one sender bill per profile.
 Utilization rates divide used by available capacity, not completed by
 eligible hosts. A host that served nothing can still be eligible.
 
+For `personal-web-v1`, [join file opens to the two-home replica timeline](./personal-web-experiment.md#verify-file-access-across-two-homes).
+Compare verified answers, attempted requests and contributor load on the
+same disks. A late repair never changes the deadline result.
+
 For `resilience-v1`, [compare the same readers with and without interruptions](./resilience-experiment.md#score-the-pairs).
 Each build supplies its own clean run. `product-evidence compare` pairs
 the changes from clean across builds, not one build's clean reads with

@@ -164,6 +164,17 @@ fn activity(
     if cursor < until {
         online.push(at(cursor)..at(until));
     }
+    checked_activity(row, start, end, bps, online)
+}
+
+pub(in crate::compare::product) fn checked_activity(
+    row: &BTreeMap<String, Json>,
+    start: u64,
+    end: u64,
+    bps: u64,
+    online: Vec<std::ops::Range<InstantNs>>,
+) -> Result<HostActivity, Error> {
+    let at = InstantNs::from_nanos;
     let spans = require_array(require_field(row, "upload_spans", "host")?, "upload_spans")?;
     if online.len() + spans.len() > MAX_SPANS_PER_HOST {
         return Err(GAP.into());

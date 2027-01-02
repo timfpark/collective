@@ -19,7 +19,8 @@ hosting cost, and edit cost against
 [ADR 0008](../../docs/adrs/0008-scorecard-for-evaluating-changes.md)
 baselines, and records scorecard milestones. The separate
 [product evidence commands](./docs/external/reports.md#opt-in-product-evidence)
-measure [upload fairness](./docs/external/fairness-experiment.md#score-fairness-by-cohort)
+measure [upload fairness](./docs/external/fairness-experiment.md#score-fairness-by-cohort),
+[file access across two homes](./docs/external/personal-web-experiment.md#verify-file-access-across-two-homes)
 and [service losses by cohort](./docs/external/resilience-experiment.md#score-the-pairs),
 check [retained access after revocation](./docs/external/reports.md#retained-access-and-revocation)
 and estimate [reader linkability](./docs/external/reports.md#simulated-reader-linkability)

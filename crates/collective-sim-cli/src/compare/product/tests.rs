@@ -192,6 +192,213 @@ fn human_trials_never_pool_navigation_or_score_the_future_editions_template() {
 }
 
 #[test]
+fn personal_web_joins_real_paths_flushed_copies_and_capacity_on_one_draw() {
+    let mut plan = Case::PersonalWebV1.plan(Suite::PrSmoke).unwrap();
+    plan.seeds = &plan.seeds[..1];
+    let text = run(&plan, false).canonical().unwrap();
+    let report = Report::parse(&plan, &text).unwrap();
+    report.check().unwrap();
+    let mut doc = Json::parse(&text).unwrap();
+    let observation = |profile, arm, name| {
+        let i = plan
+            .metrics
+            .iter()
+            .position(|m| {
+                m.source == Source::Simulated(profile) && m.arm == Some(arm) && m.name == name
+            })
+            .unwrap();
+        format!("rows.{i}.observations.0")
+    };
+    let mut schedule = None;
+    for profile in ["direct", "tor"] {
+        let mut before_loss = None;
+        for (arm, sites, verified) in [
+            ("sam_device_loss", 1, 10),
+            ("two_homes_device_loss", 2, 10),
+            ("two_homes_home_loss", 2, 9),
+        ] {
+            let primary = observation(profile, arm, "file_read_success_rate");
+            let obs = edit(&mut doc, &primary);
+            assert_eq!(edit(obs, "sample.completed").as_u64(), Some(verified));
+            assert_eq!(edit(obs, "sample.eligible").as_u64(), Some(12));
+            let web = edit(obs, "personal_web");
+            let inputs = edit(web, "schedule").clone();
+            assert_eq!(&inputs, schedule.get_or_insert(inputs.clone()));
+            if sites == 2 {
+                let prefix = &edit(web, "run.reads").as_array().unwrap()[..10];
+                assert_eq!(prefix, before_loss.get_or_insert_with(|| prefix.to_vec()));
+            }
+            assert_eq!(
+                edit(web, "run.timeline.3.independent_sites").as_u64(),
+                Some(sites)
+            );
+            assert_eq!(
+                edit(web, "run.budget_control.outcome").as_str(),
+                Some("infeasible_capacity")
+            );
+            assert_ne!(
+                edit(web, "run.reads.0.answer").clone(),
+                *edit(web, "run.reads.1.answer")
+            );
+            for i in 0..5 {
+                assert_eq!(
+                    edit(web, &format!("run.reads.{i}.wire.requests")).as_u64(),
+                    Some(0)
+                );
+                assert!(edit(web, &format!("diagnostics.openings.{i}.verified_open_ns")).is_null());
+            }
+            assert_eq!(
+                edit(web, "run.reads.2.outcome").as_str(),
+                Some("proven_absent")
+            );
+            assert_eq!(
+                edit(web, "run.reads.4.outcome").as_str(),
+                Some("unavailable")
+            );
+            assert_eq!(edit(web, "run.reads.9.outcome").as_str(), Some("verified"));
+            assert!(
+                edit(web, "diagnostics.openings.9.verified_open_ns")
+                    .as_u64()
+                    .unwrap()
+                    > 0
+            );
+            assert_eq!(
+                edit(web, "diagnostics.openings.9.amplification.1").as_u64(),
+                Some(65536)
+            );
+            let loss = arm == "two_homes_home_loss";
+            let recovery = edit(web, "diagnostics.blog_recovery");
+            assert_eq!(
+                edit(recovery, "met_deadline").as_bool(),
+                Some(!loss && profile == "direct")
+            );
+            assert_eq!(edit(recovery, "censored").as_bool(), Some(loss));
+            assert_eq!(
+                edit(recovery, "late_restored_ns").is_null(),
+                loss || profile == "direct"
+            );
+            if loss {
+                let video = edit(web, "run.reads.14");
+                assert_eq!(edit(video, "outcome").as_str(), Some("verified"));
+                let held = edit(video, "key.holdings");
+                assert_eq!(edit(held, "edition_in_union").as_bool(), Some(true));
+                for key in [
+                    "complete_edition_disks",
+                    "whole_path_disks",
+                    "complete_at_other_home",
+                ] {
+                    assert!(edit(held, key).as_array().unwrap().is_empty());
+                }
+                // Only two equal uplinks survive. The provider pays nearly
+                // twice its capacity share; the three lost disks are excluded.
+                let sent = edit(video, "wire.tx_rx_by_disk.3.0").as_u64().unwrap();
+                let opening = edit(web, "diagnostics.openings.14");
+                let total = edit(opening, "wire_bytes").as_u64().unwrap();
+                let shares = edit(opening, "capacity_adjusted_share_by_disk");
+                assert!(edit(shares, "0").is_null());
+                let n = edit(shares, "3.0").as_u64().unwrap();
+                let d = edit(shares, "3.1").as_u64().unwrap();
+                assert_eq!(n * total, 2 * sent * d);
+                assert_eq!(
+                    edit(web, "run.reads.13.key.unavailable_reason").as_str(),
+                    Some("missing_object")
+                );
+                assert!(edit(web, "diagnostics.openings.13.amplification").is_null());
+            }
+            let hash = edit(web, "run_sha256").clone();
+            let share = edit(&mut doc, &observation(profile, arm, "capacity_share_p10"));
+            assert_eq!(edit(share, "personal_web.run_sha256"), &hash);
+            assert_eq!(edit(share, "sample.eligible").as_u64(), Some(3));
+            let slow = edit(&mut doc, &observation(profile, arm, "verified_open_p95_ms"));
+            assert_eq!(edit(slow, "outcome").as_str(), Some("censored"));
+            assert!(edit(slow, "value").is_null());
+        }
+    }
+    assert!(
+        report
+            .rows
+            .iter()
+            .all(|row| row.metric.qualification() == "advisory"
+                && row.summary.as_ref().is_none_or(|s| s.values.len() == 1))
+    );
+}
+
+#[test]
+fn personal_web_rejects_incompatible_receipts_false_copies_and_forged_bills() {
+    let mut plan = Case::PersonalWebV1.plan(Suite::PrSmoke).unwrap();
+    plan.seeds = &[1000];
+    plan.metrics
+        .retain(|m| m.arm == Some("two_homes_home_loss"));
+    let doc = Json::parse(&run(&plan, false).canonical().unwrap()).unwrap();
+    for (path, replacement) in [
+        ("seed", Json::uint(1001)),
+        ("arm", Json::string("two_homes_device_loss")),
+        ("profile", Json::string("tor")),
+        ("corpus_sha256", Json::string("0".repeat(64))),
+        ("per_host.1.host", Json::uint(0)),
+        ("per_host.0.online_ns", Json::uint(120_000_000_000)),
+        ("reads.0.wire.requests", Json::uint(1)),
+        ("reads.1.answer.sha256", Json::string("a".repeat(64))),
+        ("reads.4.outcome", Json::string("proven_absent")),
+        ("reads.9.wire.tx_rx_by_disk.0.0", Json::uint(0)),
+        ("reads.9.key.cohort", Json::string("fiber")),
+        ("reads.9.key.request_index", Json::uint(0)),
+        ("reads.14.key.holdings.independent_sites", Json::uint(2)),
+        ("timeline.4.at_ns", Json::uint(0)),
+    ] {
+        let mut bad = doc.clone();
+        *edit(
+            &mut bad,
+            &format!("rows.0.observations.0.personal_web.run.{path}"),
+        ) = replacement;
+        let err = Report::parse(&plan, &bad.to_canonical_compact().unwrap())
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("INVARIANT_FAIL"), "{path}: {err}");
+    }
+    for path in [
+        "personal_web.run.trace_fingerprint",
+        "personal_web.join.revision",
+        "replay_sha256",
+    ] {
+        let mut bad = doc.clone();
+        *edit(&mut bad, &format!("rows.0.observations.0.{path}")) = Json::string("0".repeat(64));
+        assert!(Report::parse(&plan, &bad.to_canonical_compact().unwrap()).is_err());
+    }
+}
+
+#[test]
+#[ignore = "larger W1 corpus on the public Full profiles"]
+fn personal_web_full_does_not_confuse_the_dual_union_with_a_working_route() {
+    let mut plan = Case::PersonalWebV1.plan(Suite::Nightly).unwrap();
+    plan.seeds = &plan.seeds[..1];
+    plan.metrics
+        .retain(|m| m.arm == Some("two_homes_home_loss") && m.name == "file_read_success_rate");
+    let text = run(&plan, false).canonical().unwrap();
+    Report::parse(&plan, &text).unwrap().check().unwrap();
+    let mut doc = Json::parse(&text).unwrap();
+    for (i, m) in plan.metrics.iter().enumerate() {
+        let video = edit(
+            &mut doc,
+            &format!("rows.{i}.observations.0.personal_web.run.reads.16"),
+        );
+        assert_eq!(
+            edit(video, "key.holdings.edition_in_union").as_bool(),
+            Some(true)
+        );
+        if m.source == Source::Simulated("dual") {
+            assert_eq!(
+                edit(video, "key.unavailable_reason").as_str(),
+                Some("no_route")
+            );
+            assert!(edit(video, "answer").is_null());
+        } else {
+            assert_eq!(edit(video, "outcome").as_str(), Some("verified"));
+        }
+    }
+}
+
+#[test]
 fn resilience_keeps_the_same_readers_and_separate_outcomes_on_all_three_profiles() {
     let mut plan = Case::ResilienceV1.plan(Suite::Nightly).unwrap();
     plan.seeds = &plan.seeds[..1];

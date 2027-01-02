@@ -167,7 +167,7 @@ pub(super) fn by_collection(value: impl Fn(usize) -> Json) -> Json {
     }))
 }
 
-pub(super) fn partner(c: usize) -> usize {
+pub(crate) const fn partner(c: usize) -> usize {
     PARTNER_A + c % 2
 }
 
@@ -175,7 +175,7 @@ pub(crate) fn demand_minute(day: u64) -> u64 {
     day * DAY + if day % 7 < 5 { 19 * 60 } else { 12 * 60 }
 }
 
-pub(super) fn disk_names(mask: Disks) -> Json {
+pub(crate) fn disk_names(mask: Disks) -> Json {
     Json::Array(
         DEVICES
             .iter()

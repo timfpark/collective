@@ -69,6 +69,9 @@ See the [worked burst across a minute boundary](../../src/stage2/observer/fairne
 
 ## Score fairness by cohort
 
+For verified file reads, [compare the burden across two homes](./personal-web-experiment.md#verify-file-access-across-two-homes).
+That case uses the same scorer on its own physical disks and transfers.
+
 Can the same traffic bill hide an overloaded home? Collect the separate
 [advisory report](./reports.md#opt-in-product-evidence) from the repository root:
 

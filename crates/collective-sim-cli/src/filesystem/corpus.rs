@@ -17,6 +17,7 @@ mod flat;
 pub(crate) mod gate;
 mod graph;
 mod history;
+pub(crate) mod homes;
 mod hybrid;
 mod identity;
 mod logical;

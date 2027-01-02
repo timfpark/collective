@@ -7,7 +7,7 @@ use collective_sim::HostId;
 
 use super::{BITS_NS_PER_BYTE, Error, Json, Measure, Metric, fraction, object, rolling};
 use crate::scorecard::{RatioPair, nearest_rank_index};
-use crate::stage2::fairness::Load;
+use crate::stage2::fairness::{Load, Window};
 
 fn pair(p: RatioPair) -> Json {
     Json::Array(vec![Json::uint(p.numerator), Json::uint(p.denominator)])
@@ -52,34 +52,69 @@ impl Group {
 }
 
 #[derive(Default)]
-pub(super) struct Scores {
+pub(in crate::compare::product) struct Scores {
     all: Group,
     classes: BTreeMap<String, Group>,
 }
 
-pub(super) struct Reading {
+pub(in crate::compare::product) struct Reading {
     pub checked: u64,
     pub eligible: u64,
     pub raw: Json,
     pub reason: Option<&'static str>,
 }
 
-impl Scores {
-    pub fn compute(hosts: &[Load]) -> Result<(Self, Json), Error> {
+/// Normalize against all eligible physical senders in the same window,
+/// including those whose upload line was idle.
+pub(in crate::compare::product) struct Contributors {
+    capacity: u128,
+    egress: u64,
+}
+
+impl Contributors {
+    pub fn new<'a>(windows: impl Iterator<Item = &'a Window>) -> Result<Self, Error> {
         let mut capacity = 0u128;
         let mut egress = 0u64;
-        for h in hosts.iter().filter(|h| h.exclusion().is_none()) {
+        for window in windows {
             capacity = capacity
                 .checked_add(
-                    h.measured
+                    window
                         .capacity_bps_ns
                         .ok_or("missing contributor capacity")?,
                 )
                 .ok_or("capacity overflow")?;
             egress = egress
-                .checked_add(h.measured.egress_bytes)
+                .checked_add(window.egress_bytes)
                 .ok_or("egress overflow")?;
         }
+        Ok(Self { capacity, egress })
+    }
+
+    pub fn share(&self, window: &Window) -> Result<Option<RatioPair>, Error> {
+        if self.egress == 0 {
+            return Ok(None);
+        }
+        Ok(Some(fraction(
+            self.capacity
+                .checked_mul(window.egress_bytes.into())
+                .ok_or("share numerator overflow")?,
+            window
+                .capacity_bps_ns
+                .ok_or("missing contributor capacity")?
+                .checked_mul(self.egress.into())
+                .ok_or("share denominator overflow")?,
+        )?))
+    }
+}
+
+impl Scores {
+    pub fn compute(hosts: &[Load]) -> Result<(Self, Json), Error> {
+        let contributors = Contributors::new(
+            hosts
+                .iter()
+                .filter(|h| h.exclusion().is_none())
+                .map(|h| &h.measured),
+        )?;
         let mut scores = Self::default();
         let mut details = Vec::new();
         for (id, h) in hosts.iter().enumerate().filter(|(_, h)| h.slot.honest) {
@@ -88,17 +123,8 @@ impl Scores {
             let budget = h.slot.budget_bytes;
             let bps = h.slot.uplink_bps;
             let exclusion = h.exclusion();
-            let share = if exclusion.is_none() && egress != 0 {
-                Some(fraction(
-                    capacity
-                        .checked_mul(tx.into())
-                        .ok_or("share numerator overflow")?,
-                    h.measured
-                        .capacity_bps_ns
-                        .ok_or("missing contributor capacity")?
-                        .checked_mul(egress.into())
-                        .ok_or("share denominator overflow")?,
-                )?)
+            let share = if exclusion.is_none() {
+                contributors.share(&h.measured)?
             } else {
                 None
             };
@@ -169,8 +195,11 @@ impl Scores {
             ]));
         }
         let diagnostics = object([
-            ("eligible_capacity_bps_ns", Json::uint128(capacity)),
-            ("eligible_egress_bytes", Json::uint(egress)),
+            (
+                "eligible_capacity_bps_ns",
+                Json::uint128(contributors.capacity),
+            ),
+            ("eligible_egress_bytes", Json::uint(contributors.egress)),
             ("community", scores.all.json()),
             (
                 "cohorts",

@@ -292,6 +292,13 @@ impl Writer {
 }
 
 impl Edition {
+    pub fn reopen_flat(graph: Graph) -> Result<Self, Error> {
+        if graph.profile != Profile::Flat {
+            return Err("expected a flat publication without index state".into());
+        }
+        Ok(Writer::new(graph.profile)?.finish(graph))
+    }
+
     pub fn import(profile: Profile, image: &Image, reverse: bool) -> Result<Self, Error> {
         let mut writer = Writer::new(profile)?;
         let mut directories = DirectoryWork::default();
