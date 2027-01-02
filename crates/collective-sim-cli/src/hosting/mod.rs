@@ -2,6 +2,7 @@
 //! simulation live at a time and retain only reconciled aggregate evidence.
 
 mod analysis;
+pub(crate) mod personal_web;
 mod plan;
 pub(crate) mod scale;
 #[cfg(test)]

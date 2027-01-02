@@ -84,6 +84,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`scale-experiment`](./scale-experiment.md) checks cost predictions
   against those exact runs. Separately, measure sparse reads from a 1 TiB
   logical archive, among 10,000 peers or over 90 days.
+- [`personal-web-experiment`](./personal-web-experiment.md) checks whether
+  two homes have room for Sam's five collections. Compare 30-day plans,
+  sampled reads and a small end-to-end recovery without pricing a terabyte.
 - [`publication-experiment`](./publication-experiment.md) compares two
   approved blog releases with and without a separate history of local saves.
   It checks what readers can see and measures storage, recovery and traffic.

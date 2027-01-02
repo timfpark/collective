@@ -61,6 +61,8 @@ The [hosting sweep](./stage2.md#separate-scale-effects) combines storage
 and traffic observation on a fixed set of generated manifests.
 The [scale trial](./stage2.md#check-a-cost-model) reuses its exact runs
 and keeps large, sparse reads separate from cost predictions.
+The [two-home trial](./stage2.md#account-for-two-homes) pairs those
+samples with a payload-only calendar and a small verified recovery.
 The [transport sensitivity study](./stage2.md#isolate-link-and-timer-effects)
 reuses those checks on derived inputs, not new scorecard scenarios.
 The [absence study](./stage2.md#separate-sleep-from-loss) compares that

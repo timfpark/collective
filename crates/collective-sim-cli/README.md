@@ -31,6 +31,7 @@ Opt-in
 [durable storage breakdowns](./docs/external/storage-experiment.md),
 [hosting costs at different scales](./docs/external/hosting-experiment.md),
 [cost calibration and sparse reads at scale](./docs/external/scale-experiment.md),
+[Sam's personal web across two homes](./docs/external/personal-web-experiment.md),
 [separate blog publication history](./docs/external/publication-experiment.md),
 [catching up after an absence](./docs/external/catch-up-experiment.md),
 [first-peer searches](./docs/external/bootstrap-experiment.md),

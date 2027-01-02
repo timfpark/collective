@@ -124,6 +124,10 @@ pub enum CliCommand {
         output: Option<PathBuf>,
     },
     ScaleExperiment(scale::Args),
+    PersonalWebExperiment {
+        seeds: Vec<u64>,
+        output: Option<PathBuf>,
+    },
     RepairExperiment {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
@@ -327,6 +331,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli hosting-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli hosting-breakdown [--output <json>]\n  \
      collective-sim-cli scale-experiment --run-dir <dir> [--seeds <list>] [--check]\n  \
+     collective-sim-cli personal-web-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli repair-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli coordination-experiment [--seeds <list>] [--output <json>]\n  \
      collective-sim-cli absence-experiment [--seeds <list>] [--run-dir <dir>] [--output <json>]\n  \
@@ -404,6 +409,7 @@ pub fn usage_text() -> &'static str {
        hosting-experiment         Separate hosting costs in a bounded, matched Stage 2 scale sweep\n  \
        hosting-breakdown          Screen hosting costs on fixed 20-host fixtures (10000..=10019)\n  \
        scale-experiment           Calibrate costs and replay sparse reads at scale; --check verifies a completed run\n  \
+       personal-web-experiment    Check two-home capacity and replay bounded personal web reads (1000..=1004)\n  \
        repair-experiment          Match whole-DAG repair decisions to durable copies and wire costs\n  \
        coordination-experiment    Compare independent repairs with bounded suppression (1000..=1004)\n  \
        absence-experiment         Pair ordinary repair with a diagnostic sleep/loss reference (1000..=1004)\n  \
@@ -556,6 +562,7 @@ where
         | "storage-experiment"
         | "traffic-experiment"
         | "hosting-experiment"
+        | "personal-web-experiment"
         | "hosting-breakdown"
         | "repair-experiment"
         | "coordination-experiment"
@@ -572,7 +579,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'membership-benchmark', 'share-experiment', 'filesystem-benchmark', 'mount-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'hosting-experiment', 'hosting-breakdown', 'scale-experiment', 'repair-experiment', 'coordination-experiment', 'absence-experiment', 'sensitivity-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'membership-benchmark', 'share-experiment', 'filesystem-benchmark', 'mount-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'hosting-experiment', 'hosting-breakdown', 'scale-experiment', 'personal-web-experiment', 'repair-experiment', 'coordination-experiment', 'absence-experiment', 'sensitivity-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }
@@ -741,12 +748,14 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
             }
             "--seeds" if seeds.is_none() => {
                 let raw = take_flag_value(items, &mut idx, inline, flag)?;
-                let selected =
-                    if matches!(command, "absence-experiment" | "coordination-experiment") {
-                        parse_bounded_seeds(&raw, flag, DEFAULT_PR_SMOKE_SEEDS.len())?
-                    } else {
-                        parse_seed_list(&raw)?
-                    };
+                let selected = if matches!(
+                    command,
+                    "absence-experiment" | "coordination-experiment" | "personal-web-experiment"
+                ) {
+                    parse_bounded_seeds(&raw, flag, DEFAULT_PR_SMOKE_SEEDS.len())?
+                } else {
+                    parse_seed_list(&raw)?
+                };
                 if selected.iter().any(|s| !DEFAULT_PR_SMOKE_SEEDS.contains(s)) {
                     return Err(CliError::new(format!(
                         "{command} seeds must be in 1000..=1004"
@@ -758,7 +767,10 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
                 let path = take_flag_value(items, &mut idx, inline, flag)?;
                 if matches!(
                     command,
-                    "absence-experiment" | "coordination-experiment" | "hosting-breakdown"
+                    "absence-experiment"
+                        | "coordination-experiment"
+                        | "hosting-breakdown"
+                        | "personal-web-experiment"
                 ) && inline.is_none()
                     && path.starts_with('-')
                 {
@@ -827,6 +839,7 @@ fn parse_fixture_args(command: &str, items: &[String]) -> Result<CliCommand, Cli
         "storage-experiment" => CliCommand::StorageExperiment { seeds, output },
         "traffic-experiment" => CliCommand::TrafficExperiment { seeds, output },
         "hosting-experiment" => CliCommand::HostingExperiment { seeds, output },
+        "personal-web-experiment" => CliCommand::PersonalWebExperiment { seeds, output },
         "repair-experiment" => CliCommand::RepairExperiment { seeds, output },
         "coordination-experiment" => CliCommand::CoordinationExperiment { seeds, output },
         "absence-experiment" => CliCommand::AbsenceExperiment {

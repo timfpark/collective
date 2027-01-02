@@ -2,7 +2,7 @@
 //! replayed cells are resumable; never checkpoint live simulation state.
 
 mod calibration;
-mod reads;
+pub(super) mod reads;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
