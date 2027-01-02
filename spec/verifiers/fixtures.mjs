@@ -62,9 +62,12 @@ function expand(parts) {
   });
 }
 
+export function expandHex(hex) {
+  return typeof hex === "string" ? hex : expand(hex).join("");
+}
+
 export function checkHex(bytes, hex, field) {
-  const expected = typeof hex === "string" ? hex : expand(hex).join("");
-  assert(bytes.toString("hex") === expected, `${field} disagrees with the binary fixture`);
+  assert(bytes.toString("hex") === expandHex(hex), `${field} disagrees with the binary fixture`);
 }
 
 export function readCase(reader, row, raw) {
