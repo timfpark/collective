@@ -24,6 +24,7 @@ use crate::recipient::Mode as RecipientMode;
 use crate::runner::calendar;
 use crate::suite::DEFAULT_PR_SMOKE_SEEDS;
 use crate::traffic::repair::sensitivity;
+use crate::traffic::resilience;
 
 /// Maximum seeds expanded by a single `--seeds start..=end` range token to
 /// guard against accidental multi-million allocations.
@@ -146,6 +147,7 @@ pub enum CliCommand {
         seeds: Vec<u64>,
         output: Option<PathBuf>,
     },
+    ResilienceExperiment(resilience::Args),
     PublicationExperiment {
         output: Option<PathBuf>,
     },
@@ -337,6 +339,7 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli absence-experiment [--seeds <list>] [--run-dir <dir>] [--output <json>]\n  \
      collective-sim-cli sensitivity-experiment [--case <name>] [--vary <factor>] [--seeds <list>] [--run-dir <dir>] [--output <json>]\n  \
      collective-sim-cli fairness-experiment [--seeds <list>] [--output <json>]\n  \
+     collective-sim-cli resilience-experiment <smoke|full> --output <json>\n  \
      collective-sim-cli publication-experiment [--output <json>]\n  \
      collective-sim-cli catch-up-experiment [--output <json>]\n  \
      collective-sim-cli recipient-experiment [--seeds <list> | --benchmark <mlkem768|xwing>] [--output <json>]\n  \
@@ -418,6 +421,7 @@ pub fn usage_text() -> &'static str {
        --vary <factor>            latency, bandwidth, loss, nat, request-timeout, reconcile-interval (default: all)\n  \
        --run-dir <dir>            Resume by case and seed; required for sensitivity seeds 10000..=10019\n  \
        fairness-experiment        Measure per-host capacity and sender load on the Stage 2 smoke control\n  \
+       resilience-experiment      Pair clean and degraded service on fixed honest inputs; no Holdout or verdict\n  \
        population-experiment      Replay 90 days of correlated availability, contact observations and capacity\n  \
        publication-experiment     Compare separate and public-only blog histories (fixed 20 pairs; no --seeds)\n  \
        catch-up-experiment        Compare fixed, following and every-release blog reads (fixed 20 pairs; no --seeds)\n  \
@@ -503,6 +507,7 @@ where
         "calendar-experiment" => calendar::Args::parse(&items[1..]),
         "scale-experiment" => scale::Args::parse(&items[1..]),
         "sensitivity-experiment" => sensitivity::Args::parse(&items[1..]),
+        "resilience-experiment" => resilience::Args::parse(&items[1..]),
         "filesystem-benchmark" => Benchmark::parse(&items[1..]),
         "mount-benchmark" => browsing::Args::parse(&items[1..]),
         "membership-experiment" => membership::trial::Args::parse(&items[1..]),
@@ -579,7 +584,7 @@ where
         "record" => parse_record_args(&items[1..]),
         "history" => parse_history_args(&items[1..]),
         other => Err(CliError::new(format!(
-            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'membership-benchmark', 'share-experiment', 'filesystem-benchmark', 'mount-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'hosting-experiment', 'hosting-breakdown', 'scale-experiment', 'personal-web-experiment', 'repair-experiment', 'coordination-experiment', 'absence-experiment', 'sensitivity-experiment', 'fairness-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
+            "unknown subcommand '{other}' (expected 'run', 'smoke', 'full', 'holdout', 'library-replay', 'filesystem-read', 'filesystem-corpus', 'membership-experiment', 'membership-benchmark', 'share-experiment', 'filesystem-benchmark', 'mount-benchmark', 'compression-experiment', 'dpc-experiment', 'filesystem-experiment', 'filesystem-shard-experiment', 'directory-experiment', 'bootstrap-experiment', 'reconnect-experiment', 'transfer-experiment', 'replica-experiment', 'storage-experiment', 'traffic-experiment', 'hosting-experiment', 'hosting-breakdown', 'scale-experiment', 'personal-web-experiment', 'repair-experiment', 'coordination-experiment', 'absence-experiment', 'sensitivity-experiment', 'fairness-experiment', 'resilience-experiment', 'publication-experiment', 'catch-up-experiment', 'recipient-experiment', 'content-encryption-experiment', 'calendar-experiment', 'population-experiment', 'shard-experiment', 'recovery-experiment', 'compare', 'product-evidence', 'record', or 'history')\n\n{}",
             usage_text()
         ))),
     }

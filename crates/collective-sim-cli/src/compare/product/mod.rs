@@ -4,7 +4,7 @@
 
 mod access;
 mod analysis;
-mod fairness;
+pub(crate) mod fairness;
 mod membership;
 mod plan;
 mod preview;

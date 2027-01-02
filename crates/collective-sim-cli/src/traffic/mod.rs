@@ -4,6 +4,7 @@
 
 pub(crate) mod repair;
 mod report;
+pub(crate) mod resilience;
 #[cfg(test)]
 mod tests;
 

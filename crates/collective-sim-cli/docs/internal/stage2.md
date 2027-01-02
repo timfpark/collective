@@ -297,3 +297,24 @@ Keep the [rolling search](../../src/compare/product/fairness/rolling.rs)
 outside simulation. Split at changes on either window edge, clip to
 30 online seconds and check fractional byte progress, not just events.
 See [product registration](./scoring.md#register-product-evidence).
+
+## Pair clean and degraded service
+
+The [D6 input driver](../../src/traffic/resilience/mod.rs) freezes each
+[draw](../../src/traffic/resilience/fixture.rs) before the first run.
+Keep the link draws independent of call order. Only the simulator gets
+the [loss schedule and partitions](../../src/traffic/resilience/service.rs).
+Sample compatible routes at each topology change after applying the
+ordinary lifecycle. Never infer isolation from a missed reply.
+
+Join [verified read receipts](../../src/runner/workload.rs) to the
+traffic ledger by sequence, not completion order. The [measurements](../../src/traffic/resilience/measure.rs)
+check charges against Stage 2, remaining slots against live permits and
+online time against the sender bill before projecting the same D5 ranks.
+Compare the entire result on fresh replay. Run the [command checks](../external/resilience-experiment.md)
+and negative controls explicitly:
+
+```sh
+cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
+  --test sim_cli_e2e resilience -- --include-ignored
+```

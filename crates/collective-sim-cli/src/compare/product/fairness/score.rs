@@ -201,12 +201,24 @@ impl Scores {
     }
 
     pub fn read(&self, metric: &Metric) -> Result<Reading, Error> {
-        let group = match metric.cohort {
+        self.measure(
+            Measure::named(metric.name)?,
+            metric.cohort,
+            metric.percentile,
+        )
+    }
+
+    pub(super) fn measure(
+        &self,
+        measure: Measure,
+        cohort: Option<&str>,
+        percentile: Option<u8>,
+    ) -> Result<Reading, Error> {
+        let group = match cohort {
             None => &self.all,
             Some(name) => self.classes.get(name).ok_or("missing fairness cohort")?,
         };
         let checked = group.members;
-        let measure = Measure::named(metric.name)?;
         let (values, empty) = match measure {
             Measure::Bill => {
                 return Ok(Reading {
@@ -242,7 +254,7 @@ impl Scores {
         } else {
             let mut ranked = values.clone();
             ranked.sort_unstable_by(|a, b| a.cmp_valid(*b));
-            pair(ranked[nearest_rank_index(ranked.len(), metric.percentile.unwrap_or(100))])
+            pair(ranked[nearest_rank_index(ranked.len(), percentile.unwrap_or(100))])
         };
         Ok(Reading {
             checked,

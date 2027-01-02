@@ -685,6 +685,121 @@ fn fairness_experiment_joins_measured_sender_totals_and_preserves_departed_hosts
 }
 
 #[test]
+fn resilience_experiment_accepts_only_fixed_public_schedules() {
+    let temp = TempTestDir::new("resilience-reject");
+    let path = temp.path("unexpected.json");
+    for (tier, extra) in [
+        ("holdout", None),
+        ("smoke", Some("--seeds=1000,1000")),
+        ("full", Some("--profile=direct")),
+    ] {
+        let result = Command::new(BIN_PATH)
+            .args(["resilience-experiment", tier, "--output"])
+            .arg(&path)
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+#[ignore = "explicit SCX R1 cross-process matrix outside Stage 2 PR Smoke"]
+fn resilience_experiment_replays_matched_service_and_preserves_losses() {
+    let temp = TempTestDir::new("resilience");
+    let run = |file| {
+        let path = temp.path(file);
+        let output = Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args(["resilience-experiment", "smoke", "--output"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_compare_succeeded("paired service", &output);
+        fs::read_to_string(path).unwrap()
+    };
+    let text = run("first.json");
+    assert!(text == run("second.json"));
+    let report = TestJson::parse_and_assert_canonical_key_order(&text);
+    let root = report.obj();
+    let profiles = root["profiles"].arr();
+    let seeds = root["seeds"].arr();
+    assert_eq!(profiles.len(), 2);
+    assert_eq!(seeds.len(), 5);
+    let mut late = 0;
+    let mut missed = 0;
+    for (profile, name) in profiles.iter().zip(["direct", "tor"]) {
+        assert_eq!(profile.obj()["profile"].as_str(), name);
+        let draws = profile.obj()["draws"].arr();
+        assert_eq!(draws.len(), seeds.len());
+        for (i, draw) in draws.iter().map(TestJson::obj).enumerate() {
+            let inputs = draw["inputs"].obj();
+            assert_eq!(inputs["seed"], seeds[i]);
+            let reference = profiles[0].obj()["draws"].arr()[i].obj()["inputs"].obj();
+            assert_eq!(inputs["workload_sha256"], reference["workload_sha256"]);
+            let clean = draw["clean"].obj()["observations"].obj();
+            let arms = draw["paired"].obj();
+            assert!(draw["clean"] == arms["no_fault"]);
+            let demand = root["workloads"].arr()[i].obj()["workload"].obj()["requests"].arr();
+            for arm in arms.values() {
+                let o = arm.obj()["observations"].obj();
+                let reads = o["opening_speed"].obj();
+                assert_eq!(reads["eligible"].as_u64(), demand.len() as u64);
+                assert_eq!(reads["outcomes"].arr().len(), demand.len());
+                let honest = o["sender_bill"].obj()["per_host"]
+                    .arr()
+                    .iter()
+                    .map(TestJson::obj)
+                    .filter(|h| h["honest"].as_bool())
+                    .collect::<Vec<_>>();
+                let community = o["fairness"].obj()["diagnostics"].obj()["community"].obj();
+                assert_eq!(community["hosts"].as_u64(), honest.len() as u64);
+                assert_eq!(
+                    o["hosting_cost"].obj()["egress_bytes"].as_u64(),
+                    honest
+                        .iter()
+                        .map(|h| h["egress_bytes"].as_u64())
+                        .sum::<u64>()
+                );
+            }
+            let cut = arms["interruption"].obj()["observations"].obj();
+            let nat = |o: &BTreeMap<String, TestJson>| {
+                let reads = o["opening_speed"].obj()["cohorts"].obj()["nat_broadband"].obj();
+                (reads["eligible"].as_u64(), reads["completed"].as_u64())
+            };
+            assert_eq!(nat(cut).0, nat(clean).0);
+            assert_eq!(nat(cut).1 + 2, nat(clean).1);
+            assert!(cut["opening_speed"].obj()["ttfp_p95"].obj()["censored"].as_bool());
+            let link = cut["connectivity"].obj();
+            let reader = link["partitioned_slots"].arr()[0].as_u64() as usize;
+            let intervals = link["per_host"].arr()[reader].obj()["isolated_intervals_ns"].arr();
+            assert_eq!(intervals.len(), 1);
+            assert_eq!(intervals[0].arr()[0], link["cut_ns"]);
+            assert_eq!(intervals[0].arr()[1], link["heal_ns"]);
+
+            let bad = arms["invalid_and_silent_replies"].obj()["observations"].obj();
+            assert!(bad["opening_speed"].obj()["corrupt_rejections"].as_u64() > 0);
+            assert_eq!(bad["safety"].obj()["corrupt_accepted_count"].as_u64(), 0);
+            assert_eq!(bad["connectivity"], clean["connectivity"]);
+            let group = bad["opening_speed"].obj()["cohorts"].obj()["nat_broadband"].obj();
+            assert!(group["non_responses"].as_u64() > group["eligible"].as_u64());
+            assert!(group["retries"].as_u64() > 0);
+            late += group["late_verified"].as_u64();
+            missed += group["deadline_misses"].as_u64();
+            let occupancy = bad["occupancy"].obj();
+            let slots = occupancy["outbound"].arr()[reader].obj();
+            assert_eq!(slots["peak_occupied"], slots["slots"]);
+            assert_eq!(
+                slots["max_observed_hold_ns"],
+                occupancy["request_timeout_ns"]
+            );
+        }
+    }
+    assert!(late > 0 && missed > 0);
+}
+
+#[test]
 fn traffic_experiment_joins_every_charge_to_a_bounded_attempt() {
     let dir = TempTestDir::new("traffic-experiment");
     let path = dir.path("traffic.json");

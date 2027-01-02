@@ -41,7 +41,9 @@ use crate::stage2::{
     storage,
 };
 use crate::suite::run_parallel_tasks;
-use crate::traffic::{Origin, Probe, repair::absence::Diagnostic, repair::coordination::Race};
+use crate::traffic::{
+    Origin, Probe, repair::absence::Diagnostic, repair::coordination::Race, resilience,
+};
 
 use self::lifecycle::{
     EditScheduleContext, schedule_departures, schedule_edition_retirements, schedule_edits,
@@ -50,11 +52,11 @@ use self::lifecycle::{
 pub(crate) use self::lifecycle::{Isolation, calendar};
 pub(crate) use self::wire::during;
 pub(crate) use self::wire::{AttemptScopedTransport, WithWireCounter};
-pub(crate) use self::workload::seeded_requests;
 use self::workload::{
     CompletedReadEvent, OpeningSpeedAccumulator, ReaderScheduleContext, drain_completed_reads,
     publish_initial_dataset, schedule_reader_workload,
 };
+pub(crate) use self::workload::{ReadReceipt, seeded_requests};
 
 /// Error returned while constructing or running a deterministic simulation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,6 +205,7 @@ pub(crate) enum Experiment<'a> {
         race: Option<&'a Race>,
     },
     Fairness(&'a mut Option<fairness::Report>),
+    Resilience(&'a mut resilience::Capture),
 }
 
 pub(super) fn run_single_seed_inner(
@@ -222,6 +225,7 @@ pub(super) fn run_single_seed_inner(
         }) => (*isolation, *diagnostic, *race),
         _ => (None, None, None),
     };
+    let mut service = None;
     let (trial, replica_report, storage_report, traffic, fairness_report) = match experiment {
         Some(Experiment::Shards(trial)) => (Some(trial), None, None, None, None),
         Some(Experiment::Replicas(report)) => (None, Some(report), None, None, None),
@@ -240,6 +244,16 @@ pub(super) fn run_single_seed_inner(
             ..
         }) => (None, Some(replicas), Some(storage), Some(traffic), None),
         Some(Experiment::Fairness(report)) => (None, None, None, None, Some(report)),
+        Some(Experiment::Resilience(capture)) => {
+            service = Some(&mut capture.service);
+            (
+                None,
+                None,
+                None,
+                Some(&capture.traffic),
+                Some(&mut capture.load),
+            )
+        }
         Some(Experiment::Repairs { capture: None, .. }) | None => (None, None, None, None, None),
     };
     let mut sim_cfg = SimConfig::new(seed)
@@ -689,6 +703,10 @@ pub(super) fn run_single_seed_inner(
         &mut sim,
     )?;
 
+    if let Some(audit) = &service {
+        audit.schedule(&mut sim, manifest, &fatal_error)?;
+    }
+
     schedule_edits(
         EditScheduleContext {
             manifest,
@@ -722,7 +740,10 @@ pub(super) fn run_single_seed_inner(
 
     let completed_queue: Arc<Mutex<VecDeque<CompletedReadEvent>>> =
         Arc::new(Mutex::new(VecDeque::new()));
-    let accumulator = Arc::new(Mutex::new(OpeningSpeedAccumulator::default()));
+    let accumulator = Arc::new(Mutex::new(OpeningSpeedAccumulator {
+        receipts: service.is_some().then(Vec::new),
+        ..OpeningSpeedAccumulator::default()
+    }));
 
     let (excluded_warmup_attempts, excluded_tail_attempts) = schedule_reader_workload(
         ReaderScheduleContext {
@@ -849,6 +870,15 @@ pub(super) fn run_single_seed_inner(
     }
     if let Some(report) = fairness_report {
         *report = Some(observer.take_fairness_report(&mut sim, &stage2)?);
+    }
+    if let Some(audit) = service {
+        let receipts = accumulator
+            .lock()
+            .expect("accumulator lock poisoned")
+            .receipts
+            .take()
+            .ok_or_else(|| RunError::new("missing read observations"))?;
+        audit.finish(&sim, &stage2, receipts)?;
     }
 
     // Aggregate total honest network telemetry across all honest hosts

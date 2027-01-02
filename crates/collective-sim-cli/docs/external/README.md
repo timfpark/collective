@@ -72,6 +72,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`fairness-experiment`](./fairness-experiment.md) shows each host's
   capacity, time online, bytes sent, storage peaks and pin outcomes.
   Its optional JSON supports rolling windows between any two instants.
+- [`resilience-experiment`](./resilience-experiment.md) repeats the same
+  reads, edit and departure with and without service interruptions,
+  invalid or missing replies and a shared provider outage.
 - [`storage-experiment`](./storage-experiment.md) shows how much durable
   storage goes to current content, older editions and overhead on each
   simulated disk and across the community.
