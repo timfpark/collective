@@ -61,3 +61,7 @@ Join `verified_gets` on the same source host and CID at receipt time;
 use `evidence_ttl_ns` for expiry. Keep the file temporary. A run fails
 rather than truncating at 512 boundaries or 4,096 combined requirement,
 holder and receipt records.
+
+**Follow-up:** [HE-19](./inventory-experiment.md#workloads) extends this
+check to 16 simultaneous trees. It times detection from a real lost copy,
+not from a missed reply.

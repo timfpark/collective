@@ -200,18 +200,14 @@ fn unseen_holders(
     let mut unseen = BTreeMap::new();
     if let Some(observation) = &p.observed {
         for (&id, copy) in holders {
-            let probe = observation
-                .probes
-                .iter()
-                .find(|c| c.peer == id)
-                .map(|c| &ledger.attempts[c.id]);
+            let probe = observation.replies(ledger).find(|(peer, _, _)| *peer == id);
             let reason = match probe {
-                Some(a) if a.outcome == Outcome::Ok => continue,
-                Some(a) if a.end_ns.is_some_and(|end| end < copy.since.0) => "flushed_after_probe",
+                Some((_, Outcome::Ok, _)) => continue,
+                Some((_, _, Some(end))) if end < copy.since.0 => "flushed_after_probe",
                 Some(_) if copy.sleeping => "sleeping",
                 Some(_) if copy.isolated => "partitioned",
                 Some(_) if !replicas.sites[&id].dialable => "outbound_only",
-                Some(a) if a.outcome.failed() => "failed_probe",
+                Some((_, outcome, _)) if outcome.failed() => "failed_probe",
                 _ => "unresolved",
             };
             *unseen.entry(reason).or_default() += 1;
@@ -286,9 +282,9 @@ impl Assessment {
         let claims: BTreeSet<_> = p
             .observed
             .iter()
-            .flat_map(|o| &o.probes)
-            .filter(|c| ledger.attempts[c.id].outcome == Outcome::Ok)
-            .filter_map(|c| replicas.sites.get(&c.peer).map(|site| site.domain()))
+            .flat_map(|o| o.replies(ledger))
+            .filter(|(_, outcome, _)| *outcome == Outcome::Ok)
+            .filter_map(|(peer, _, _)| replicas.sites.get(&peer).map(|site| site.domain()))
             .collect();
         let last_path = p.intent == Intent::StoreUnderReplicated
             && (claims.len() <= 1

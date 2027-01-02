@@ -22,6 +22,9 @@ use crate::json::JsonValue as Json;
 use crate::scorecard::SIMULATOR_VERSION;
 use crate::suite::DEFAULT_FULL_ADR_SEEDS as SEEDS;
 
+pub(super) use charges::repeated_literals;
+pub(super) use report::inventory_screen;
+
 const PROFILES: [&str; 3] = ["direct", "tor", "dual"];
 
 fn targets() -> Result<Json, Error> {

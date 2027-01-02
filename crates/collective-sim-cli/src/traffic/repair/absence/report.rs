@@ -150,6 +150,7 @@ fn observations(run: &Replay) -> Result<(Json, Json), Error> {
                     ]));
                 }
             }
+            Event::Batch(..) => return Err("unexpected batch in absence trial".into()),
             Event::Boundary => {}
         }
     }

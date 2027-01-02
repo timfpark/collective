@@ -34,6 +34,10 @@ pub(crate) fn peak_rss_bytes() -> Result<Option<u64>, Error> {
     Ok(usage()?.map(|u| u.peak_bytes))
 }
 
+pub(crate) fn cpu_us() -> Result<Option<u64>, Error> {
+    Ok(usage()?.map(|u| u.cpu_us))
+}
+
 pub struct Sample {
     wall_ns: u64,
     pub(crate) cpu_us: Option<u64>,

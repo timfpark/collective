@@ -764,7 +764,8 @@ pub struct PublishedSyntheticDag {
 }
 
 /// Build and durably publish a deterministic synthetic [`DagNode`] Merkle DAG
-/// on `host` according to `spec`.
+/// on `host` according to `spec`. Disjoint unshared trees in a catalog
+/// use distinct `first_leaf` offsets without changing any path or size.
 ///
 /// When `spec.sharing` is `None`, builds a strict unshared tree preserving
 /// the size and key draw order. When `spec.sharing` is
@@ -777,6 +778,7 @@ pub async fn publish_synthetic_dag(
     spec: &DagSpec,
     size_rng: &mut ChaCha20Rng,
     access_envelope: Option<PublishAccessEnvelope>,
+    first_leaf: usize,
 ) -> Result<PublishedSyntheticDag, DagPublishError> {
     let encryption = match spec.publish_mode {
         FixturePublishMode::Public => ObjectEncryption::Public,
@@ -785,6 +787,11 @@ pub async fn publish_synthetic_dag(
 
     let (all_objects, member_cids, root_ref, leaf_paths, leaf_refs, leaf_payloads) =
         if let Some(sharing) = &spec.sharing {
+            if first_leaf != 0 {
+                return Err(DagPublishError::SharingInvariantViolation(
+                    "catalog offsets require unshared trees".into(),
+                ));
+            }
             let resolved = if sharing.uses_rng() {
                 let mut sharing_rng = size_rng.derive_substream("dag-sharing-gen");
                 resolve_dag_sharing(spec, Some(&mut sharing_rng))
@@ -793,7 +800,7 @@ pub async fn publish_synthetic_dag(
             };
             build_shared_synthetic_dag(host, spec, size_rng, encryption, &resolved)?
         } else {
-            build_unshared_synthetic_dag(host, spec, size_rng, encryption)?
+            build_unshared_synthetic_dag(host, spec, size_rng, encryption, first_leaf)?
         };
 
     let mut publish_opts = PublishOptions::new().with_pin_roots(spec.pin_published_roots);
@@ -838,6 +845,7 @@ fn build_unshared_synthetic_dag(
     spec: &DagSpec,
     size_rng: &mut ChaCha20Rng,
     encryption: ObjectEncryption,
+    first_leaf: usize,
 ) -> Result<BuiltSyntheticDagParts, PublishError> {
     let mut all_objects: Vec<EncodedObject> = Vec::new();
     let mut member_cids = BTreeSet::new();
@@ -847,7 +855,7 @@ fn build_unshared_synthetic_dag(
 
     for leaf_idx in 0..spec.leaf_count {
         let leaf_len = draw_leaf_len(spec, size_rng);
-        let payload = generate_dag_leaf_payload(leaf_idx, 0, leaf_len);
+        let payload = generate_dag_leaf_payload(first_leaf + leaf_idx, 0, leaf_len);
         let (encoded, leaf_ref) = host.encode_dag_node(
             &DagNode::Leaf(payload.clone()),
             spec.leaf_compression,

@@ -213,6 +213,23 @@ checks each bill before the [screen](../../src/traffic/repair/breakdown/report.r
 pairs seeds. Keep failures and zeroes in the series. See the
 [retirement and overlap tests](../../src/traffic/repair/breakdown/tests.rs).
 
+## Price inventory checks
+
+The [fixture](../../src/traffic/repair/inventory/fixture.rs) keeps one
+active tree for reads and edits. Publish the others with disjoint leaf
+positions. Register them together before checking convergence or starting
+replication. The [driver](../../src/traffic/repair/inventory/mod.rs)
+finishes the HE-06 screen on A before wiring any alternative.
+
+Keep the [page adapter](../../src/traffic/repair/inventory/batch.rs)
+above the request meter. The repair log records consumed answers, not
+extra requests. [Join](../../src/traffic/repair/inventory/report.rs)
+them to one charged page by caller, peer and receipt time. Only the
+scorer knows the actual missing copies. Keep [processor counters](../../src/traffic/repair/inventory/cpu.rs)
+out of [the decision](../../src/traffic/repair/inventory/comparison.rs)
+and replay hashes. See [tests](../../src/traffic/repair/inventory/tests.rs)
+and [results](../external/inventory-experiment.md#development-result).
+
 ## Trace competing repairs
 
 The [fixture](../../src/traffic/repair/coordination/fixture.rs) projects

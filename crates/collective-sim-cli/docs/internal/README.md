@@ -70,6 +70,8 @@ The [absence study](./stage2.md#separate-sleep-from-loss) compares that
 same control with one diagnostic-only deferral after a real root probe.
 The [coordination study](./stage2.md#trace-competing-repairs) uses only
 local observations to decide whether to start a competing repair.
+The [inventory study](./stage2.md#price-inventory-checks) separates
+discovery from repeated root and descendant probes on five hosts.
 The [90-day calendar](./stage2.md#replay-a-synthetic-calendar) uses the
 same simulator and lifecycle actions outside the scorecard suites.
 The [population trial](./stage2.md#compare-correlated-availability)

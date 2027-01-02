@@ -73,6 +73,7 @@ struct Attempt {
     start_ns: u64,
     end_ns: Option<u64>,
     retry_of: Option<usize>,
+    alternate_source: bool,
     duplicate_of: Option<usize>,
     outcome: Outcome,
     last: Option<RequestWireSnapshot>,
@@ -254,6 +255,7 @@ impl Monitor {
         });
 
         let mut retry_of = None;
+        let mut alternate_source = false;
         let mut duplicate_of = None;
         let lane = (caller, task);
         let previous = ledger.previous_get.remove(&lane);
@@ -268,6 +270,7 @@ impl Monitor {
             {
                 let last = &ledger.attempts[prev];
                 origin = last.origin;
+                alternate_source = last_peer != *peer;
                 if last_peer == *peer && last.outcome.retryable() {
                     retry_of = Some(prev);
                 }
@@ -292,6 +295,7 @@ impl Monitor {
             start_ns,
             end_ns: None,
             retry_of,
+            alternate_source,
             duplicate_of,
             outcome: Outcome::InFlight,
             last: None,

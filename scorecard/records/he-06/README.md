@@ -52,6 +52,11 @@ Even on small objects, repeated identifiers fell short of 10%. With
 on simulated Tor. Some ceilings exceeded 5%, so neither inconclusive
 family qualifies for no-go. **Net savings are unknown** for all three.
 
+**Follow-up:** [HE-19](../../../crates/collective-sim-cli/docs/external/inventory-experiment.md#development-result)
+extends the small-object screen to 16 roots. Repeated root identifiers
+qualified for an experiment, but exact batches missed the total traffic
+requirement for control operations on all three profiles.
+
 ## Matched costs
 
 Each row has 20 seeds and 700 offered reads. Disk is the community's

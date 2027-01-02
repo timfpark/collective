@@ -111,12 +111,13 @@ fn generate_deterministic_page(book_title: &str, page_number: u64, page_bytes: u
 pub(super) fn publish_initial_dataset(
     manifest: &ScenarioManifest,
     sim: &mut Simulator,
-    primary_pub_idx: usize,
+    first_leaf: usize,
     primary_pub: &Arc<Host>,
     primary_store: &SimLocalStore,
     envelope_recipient_keys: Option<&Vec<ObjectKey>>,
     envelope_resolvers: Option<&Arc<BTreeMap<usize, Arc<DraftAccessGrantResolver>>>>,
 ) -> Result<(ActiveEdition, Option<CollectionReadTruth>), RunError> {
+    let primary_pub_idx = manifest.dataset.publisher_hosts()[0];
     match &manifest.dataset {
         DatasetSpec::Collection(col_spec) => {
             let fixture = build_collection_fixture(col_spec);
@@ -235,7 +236,8 @@ pub(super) fn publish_initial_dataset(
             let spec_clone = dag_spec.clone();
             let published = sim
                 .block_on(async move {
-                    publish_synthetic_dag(&pub_host, &spec_clone, &mut size_rng, env_spec).await
+                    publish_synthetic_dag(&pub_host, &spec_clone, &mut size_rng, env_spec, first_leaf)
+                        .await
                 })?
                 .map_err(|err| {
                     RunError::new(format!(
@@ -266,7 +268,7 @@ pub(super) fn publish_initial_dataset(
                 }
                 leaf_entries.push(LogicalLeafEntry {
                     cid: r.cid().clone(),
-                    leaf_position: pos,
+                    leaf_position: first_leaf + pos,
                     revision: 0,
                     logical_bytes: p.len() as u64,
                     path_cids,
