@@ -42,7 +42,8 @@ use crate::stage2::{
 };
 use crate::suite::run_parallel_tasks;
 use crate::traffic::{
-    Origin, Probe, repair::absence::Diagnostic, repair::coordination::Race, resilience,
+    Origin, Probe, repair::absence::Diagnostic, repair::coordination::Race,
+    repair::inventory::Catalog, resilience,
 };
 
 use self::lifecycle::{
@@ -203,6 +204,7 @@ pub(crate) enum Experiment<'a> {
         isolation: Option<Isolation>,
         diagnostic: Option<&'a Diagnostic>,
         race: Option<&'a Race>,
+        catalog: Option<&'a Catalog>,
     },
     Fairness(&'a mut Option<fairness::Report>),
     Resilience(&'a mut resilience::Capture),
@@ -216,14 +218,15 @@ pub(super) fn run_single_seed_inner(
     experiment: Option<Experiment<'_>>,
     #[cfg(test)] force_noop_edit: bool,
 ) -> Result<SeedRunResult, RunError> {
-    let (isolation, diagnostic, race) = match &experiment {
+    let (isolation, diagnostic, race, catalog) = match &experiment {
         Some(Experiment::Repairs {
             isolation,
             diagnostic,
             race,
+            catalog,
             ..
-        }) => (*isolation, *diagnostic, *race),
-        _ => (None, None, None),
+        }) => (*isolation, *diagnostic, *race, *catalog),
+        _ => (None, None, None, None),
     };
     let mut service = None;
     let (trial, replica_report, storage_report, traffic, fairness_report) = match experiment {
@@ -420,6 +423,10 @@ pub(super) fn run_single_seed_inner(
             ));
         }
         let scoped_transport: Arc<dyn PeerTransport> = Arc::new(transport);
+        let scoped_transport = match catalog {
+            Some(c) => c.client(ctx, &ordered_known_peers, scoped_transport, traffic),
+            None => scoped_transport,
+        };
         let sampled_store: Arc<dyn LocalStore> = Arc::new(SamplingLocalStore::new(
             ctx.host_id(),
             ctx.store().clone(),
@@ -458,10 +465,14 @@ pub(super) fn run_single_seed_inner(
             host_cfg = host_cfg.with_replication(rep_cfg);
         }
 
+        let cpu = catalog.filter(|_| traffic.is_none());
         let caps = HostCapabilities::new(
             ctx.clock_arc(),
             ctx.rng_source_arc(),
-            ctx.tasks().child_group(),
+            cpu.map_or_else(
+                || ctx.tasks().child_group(),
+                |c| c.tasks(spec.index, ctx.tasks()),
+            ),
             Arc::clone(&scoped_transport),
             sampled_store,
         );
@@ -486,6 +497,14 @@ pub(super) fn run_single_seed_inner(
         } else {
             let handler = host.peer_handler();
             (host, handler)
+        };
+        let handler = match catalog {
+            Some(c) => c.server(host.known_peers(), handler),
+            None => handler,
+        };
+        let handler = match cpu {
+            Some(c) => c.handler(spec.index, handler),
+            None => handler,
         };
         let host = Arc::new(host);
         if !ctx.register_handler(handler) {
@@ -559,18 +578,41 @@ pub(super) fn run_single_seed_inner(
     let primary_pub = Arc::clone(&honest_hosts[primary_pub_idx]);
     let primary_store = sim.host_store(honest_ids[primary_pub_idx])?;
 
-    let (initial_edition, collection_truth) = publish_initial_dataset(
+    let (mut initial_edition, collection_truth) = publish_initial_dataset(
         manifest,
         &mut sim,
-        primary_pub_idx,
+        0,
         &primary_pub,
         &primary_store,
         envelope_recipient_keys.as_ref(),
         envelope_resolvers.as_ref(),
     )?;
 
-    let root_cids_to_pin = initial_edition.all_root_cids();
+    let mut root_cids_to_pin = initial_edition.all_root_cids();
     let advertised_initial_root = initial_edition.advertised_root_cid().clone();
+    let mut advertised = vec![advertised_initial_root.clone()];
+    let mut retained = Vec::new();
+    if let Some(catalog) = catalog {
+        let leaves = manifest
+            .dag()
+            .ok_or_else(|| RunError::new("catalog requires DAGs"))?
+            .leaf_count;
+        for slot in 1..catalog.roots {
+            let (mut edition, _) = publish_initial_dataset(
+                manifest,
+                &mut sim,
+                slot * leaves,
+                &primary_pub,
+                &primary_store,
+                None,
+                None,
+            )?;
+            edition.edition_index = retained.len();
+            advertised.push(edition.advertised_root_cid().clone());
+            root_cids_to_pin.extend(edition.all_root_cids());
+            retained.push(edition);
+        }
+    }
     if let Some(race) = race {
         race.install(&mut sim, &advertised_initial_root);
     }
@@ -586,12 +628,19 @@ pub(super) fn run_single_seed_inner(
         &hostile_instances,
         &replication_participating,
         &root_cids_to_pin,
-        &advertised_initial_root,
+        &advertised,
     )?;
 
     // Record initial edition, initial durable storage sample, and initially
     // pinned CIDs/objects across honest hosts at t = 0.
-    observer.register_initial_edition(initial_edition, 0);
+    if retained.is_empty() {
+        observer.register_initial_edition(initial_edition, 0);
+    } else {
+        // Keep the same active tree and read/edit targets as the one-root fixture.
+        initial_edition.edition_index = retained.len();
+        retained.push(initial_edition);
+        observer.register_initial_catalog(retained, 0);
+    }
     observer.record_initial_pins();
     if fairness_report.is_some() {
         observer.observe_fairness(&sim, manifest, profile, &replication_participating)?;
@@ -619,6 +668,9 @@ pub(super) fn run_single_seed_inner(
     }
 
     let fatal_error: Arc<Mutex<Option<RunError>>> = Arc::new(Mutex::new(None));
+    if let Some(catalog) = catalog {
+        catalog.schedule(&mut sim, &honest_hosts, &fatal_error)?;
+    }
     let placement = trial
         .map(|trial| {
             trial.start(
@@ -798,6 +850,11 @@ pub(super) fn run_single_seed_inner(
         sim.run_before(InstantNs::from_nanos(t_warm_ns))?;
     }
     observer.snapshot_at_warm(t_warm_ns);
+    if let Some(catalog) = catalog
+        && traffic.is_some()
+    {
+        catalog.snapshot(&honest_hosts);
+    }
     if fairness_report.is_some() {
         observer.begin_fairness_window(&mut sim)?;
     }
@@ -1001,7 +1058,7 @@ fn seed_initial_hosts(
     hostile_instances: &[HostileHostInstance],
     replication_participating: &BTreeSet<usize>,
     root_cids_to_pin: &[Cid],
-    advertised_initial_root: &Cid,
+    advertised_initial_roots: &[Cid],
 ) -> Result<(), RunError> {
     let published_objects: Vec<(Cid, Arc<[u8]>)> = primary_store
         .durable_object_cids()
@@ -1033,7 +1090,9 @@ fn seed_initial_hosts(
                 ))
             })?;
         if replication_participating.contains(&holder_idx)
-            && !honest_hosts[holder_idx].track_root(advertised_initial_root.clone())
+            && !advertised_initial_roots
+                .iter()
+                .all(|root| honest_hosts[holder_idx].track_root(root.clone()))
         {
             return Err(RunError::new(format!(
                 "failed to track initial root on replica host-{holder_idx}: tracked root table full"

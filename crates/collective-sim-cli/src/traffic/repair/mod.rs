@@ -5,6 +5,7 @@
 pub(crate) mod absence;
 pub(crate) mod breakdown;
 pub(crate) mod coordination;
+pub(crate) mod inventory;
 mod report;
 mod score;
 pub(crate) mod sensitivity;
@@ -15,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use collective_host::{
-    FetchStoreIntent as Intent, ReplicationEvent as Signal, ReplicationObserver,
+    FetchStoreIntent as Intent, HasObjectResponse, ReplicationEvent as Signal, ReplicationObserver,
 };
 use collective_object::Cid;
 use collective_runtime::Clock;
@@ -86,7 +87,7 @@ fn replay_under(
     isolation: Option<Isolation>,
     diagnostic: Option<&absence::Diagnostic>,
 ) -> Result<Replay, RunError> {
-    replay_trial(manifest, profile, seed, isolation, diagnostic, None)
+    replay_trial(manifest, profile, seed, isolation, diagnostic, None, None)
 }
 
 fn replay_trial(
@@ -96,6 +97,7 @@ fn replay_trial(
     isolation: Option<Isolation>,
     diagnostic: Option<&absence::Diagnostic>,
     race: Option<&coordination::Race>,
+    catalog: Option<&inventory::Catalog>,
 ) -> Result<Replay, RunError> {
     let probe = Probe::for_repairs();
     let mut replicas = replicas::Report::default();
@@ -114,30 +116,33 @@ fn replay_trial(
             isolation,
             diagnostic,
             race,
+            catalog,
         }),
         #[cfg(test)]
         false,
     )?;
     let fresh = diagnostic.map(absence::Diagnostic::fresh);
     let rerun = race.map(coordination::Race::fresh);
-    let unmetered = if isolation.is_none() && diagnostic.is_none() && race.is_none() {
-        run_single_seed(manifest, profile, seed)?
-    } else {
-        run_single_seed_inner(
-            manifest,
-            profile,
-            seed,
-            None,
-            Some(Experiment::Repairs {
-                capture: None,
-                isolation,
-                diagnostic: fresh.as_ref(),
-                race: rerun.as_ref(),
-            }),
-            #[cfg(test)]
-            false,
-        )?
-    };
+    let unmetered =
+        if isolation.is_none() && diagnostic.is_none() && race.is_none() && catalog.is_none() {
+            run_single_seed(manifest, profile, seed)?
+        } else {
+            run_single_seed_inner(
+                manifest,
+                profile,
+                seed,
+                None,
+                Some(Experiment::Repairs {
+                    capture: None,
+                    isolation,
+                    diagnostic: fresh.as_ref(),
+                    race: rerun.as_ref(),
+                    catalog,
+                }),
+                #[cfg(test)]
+                false,
+            )?
+        };
     if !result.safety.all_passed()
         || result != unmetered
         || diagnostic.map(absence::Diagnostic::audit).transpose()?
@@ -166,6 +171,9 @@ fn replay_trial(
 enum Event {
     Local(HostId, u64, Cid, Cid, Signal),
     Call(usize, PeerId, Cid),
+    // A consumed page answer, or the reason for a point fallback. Only
+    // physical transport calls appear on the interface bill.
+    Batch(HostId, PeerId, Cid, inventory::Answer),
     Boundary,
 }
 
@@ -289,13 +297,34 @@ struct Call {
     peer: HostId,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Observation {
     start_ns: u64,
     at_ns: u64,
     present: usize,
     complete: usize,
     probes: Vec<Call>,
+    batched: BTreeMap<HostId, (u64, HasObjectResponse)>,
+}
+
+impl Observation {
+    fn replies<'a>(
+        &'a self,
+        ledger: &'a Ledger,
+    ) -> impl Iterator<Item = (HostId, Outcome, Option<u64>)> + 'a {
+        let direct = self.probes.iter().map(|p| {
+            let attempt = &ledger.attempts[p.id];
+            (p.peer, attempt.outcome, attempt.end_ns)
+        });
+        direct.chain(self.batched.iter().map(|(&peer, &(at, reply))| {
+            let result = if reply.is_present() {
+                Outcome::Ok
+            } else {
+                Outcome::Absent
+            };
+            (peer, result, Some(at))
+        }))
+    }
 }
 
 #[derive(Debug)]
@@ -338,13 +367,25 @@ impl Log {
             .map(|&id| (id.to_peer_id(), id))
             .collect();
         let mismatch = || RunError::new("repair event does not match the reconciler's calls");
-        let mut probing = BTreeMap::<HostId, (&Cid, &Cid, u64, Vec<Call>)>::new();
+        let mut probing = BTreeMap::<HostId, (&Cid, &Cid, Observation)>::new();
         let mut observed = BTreeMap::new();
         let mut active = BTreeMap::<HostId, usize>::new();
         let mut pulls = Vec::<Pull>::new();
         for (i, event) in self.events.iter().enumerate() {
             match event {
                 Event::Boundary => {}
+                Event::Batch(host, peer, cid, answer) => {
+                    let (root, key, observation) = probing.get_mut(host).ok_or_else(mismatch)?;
+                    let peer = *peers.get(peer).ok_or_else(mismatch)?;
+                    if *root != cid || *key != cid {
+                        return Err(mismatch());
+                    }
+                    if let Ok(reply) = answer
+                        && observation.batched.insert(peer, *reply).is_some()
+                    {
+                        return Err(mismatch());
+                    }
+                }
                 Event::Call(id, peer, cid) => {
                     let a = &ledger.attempts[*id];
                     let peer = *peers.get(peer).ok_or_else(mismatch)?;
@@ -353,11 +394,12 @@ impl Log {
                     }
                     let call = Call { id: *id, peer };
                     if a.op == OP_HAS_OBJECT {
-                        let (_, key, _, calls) = probing.get_mut(&a.caller).ok_or_else(mismatch)?;
-                        if *key != cid {
+                        let (_, key, observation) =
+                            probing.get_mut(&a.caller).ok_or_else(mismatch)?;
+                        if *key != cid || observation.batched.contains_key(&peer) {
                             return Err(mismatch());
                         }
-                        calls.push(call);
+                        observation.probes.push(call);
                     } else {
                         let pull = &mut pulls[*active.get(&a.caller).ok_or_else(mismatch)?];
                         if a.op != OP_GET_OBJECT || &pull.cid != cid {
@@ -371,25 +413,31 @@ impl Log {
                     match *signal {
                         Signal::Probing => {
                             observed.remove(host);
-                            probing.insert(*host, (root, cid, *ns, Vec::new()));
+                            probing.insert(
+                                *host,
+                                (
+                                    root,
+                                    cid,
+                                    Observation {
+                                        start_ns: *ns,
+                                        ..Observation::default()
+                                    },
+                                ),
+                            );
                         }
                         Signal::Probed { present, complete } => {
-                            let (r, key, start_ns, probes) =
+                            let (r, key, mut evidence) =
                                 probing.remove(host).ok_or_else(mismatch)?;
-                            let claims = probes
-                                .iter()
-                                .filter(|p| ledger.attempts[p.id].outcome == Outcome::Ok)
+                            let claims = evidence
+                                .replies(ledger)
+                                .filter(|(_, outcome, _)| *outcome == Outcome::Ok)
                                 .count();
                             if (r, key) != (root, cid) || present != claims || complete > present {
                                 return Err(mismatch());
                             }
-                            let evidence = Observation {
-                                start_ns,
-                                at_ns: *ns,
-                                present,
-                                complete,
-                                probes,
-                            };
+                            evidence.at_ns = *ns;
+                            evidence.present = present;
+                            evidence.complete = complete;
                             observed.insert(*host, (root, cid, evidence));
                         }
                         Signal::Pull(intent) => {

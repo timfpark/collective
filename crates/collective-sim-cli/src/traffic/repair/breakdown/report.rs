@@ -159,14 +159,26 @@ impl Decision {
         samples: &[Sample],
         valid: bool,
     ) -> Result<Json, Error> {
+        let charges = samples.iter().map(|row| {
+            let t = &row.totals;
+            (t[screen.bill], t[screen.ceiling], t[screen.supported])
+        });
+        self.shares(screen.metric, case, profile, charges, valid)
+    }
+
+    fn shares(
+        &mut self,
+        metric: &str,
+        case: &str,
+        profile: &str,
+        charges: impl Iterator<Item = (u128, u128, u128)>,
+        valid: bool,
+    ) -> Result<Json, Error> {
         let mut upper = Vec::new();
         let mut subset = Vec::new();
-        for row in samples {
-            let t = &row.totals;
-            let (den, ceiling, supported) =
-                (t[screen.bill], t[screen.ceiling], t[screen.supported]);
+        for (den, ceiling, supported) in charges {
             if supported > ceiling || ceiling > den {
-                return Err(format!("unreconciled {} charge", screen.metric).into());
+                return Err(format!("unreconciled {metric} charge").into());
             }
             if den == 0 {
                 self.incomplete = true;
@@ -178,15 +190,15 @@ impl Decision {
         let delta = paired(
             case,
             profile,
-            screen.metric,
-            vec![Ratio::new(0, 1); samples.len()],
+            metric,
+            vec![Ratio::new(0, 1); subset.len()],
             subset.clone(),
         )?;
         let sort = |r: &mut Vec<Ratio>| r.sort_by(|a, b| a.cmp_valid(*b));
         sort(&mut upper);
         sort(&mut subset);
-        let median = nearest_rank_index(samples.len(), 50);
-        let max = upper[samples.len() - 1];
+        let median = nearest_rank_index(subset.len(), 50);
+        let max = upper[subset.len() - 1];
         self.incomplete |= !valid;
         self.material_ceiling |= max.cmp_valid(Ratio::new(NO_GO_PERCENT, 100)).is_ge();
         if valid
@@ -196,7 +208,7 @@ impl Decision {
             && delta.ci95_low > 0.0
         {
             self.qualifying
-                .push(Json::string(format!("{case}/{profile}/{}", screen.metric)));
+                .push(Json::string(format!("{case}/{profile}/{metric}")));
         }
         Ok(object([
             ("ceiling_p50", Json::opt_float(upper[median].as_f64())),
@@ -204,6 +216,21 @@ impl Decision {
             ("subset", interval(delta)),
         ]))
     }
+}
+
+/// Apply the same inventory thresholds and paired interval to a new cell.
+pub(in crate::traffic::repair) fn inventory_screen(
+    case: &str,
+    profile: &str,
+    charges: impl ExactSizeIterator<Item = (u128, u128, u128)>,
+    valid: bool,
+) -> Result<(&'static str, Json), Error> {
+    if charges.len() != SEEDS.len() {
+        return Ok(("inconclusive", Json::Null));
+    }
+    let mut decision = Decision::default();
+    let shares = decision.shares("inventory_wire", case, profile, charges, valid)?;
+    Ok((decision.verdict(), shares))
 }
 
 fn effects(

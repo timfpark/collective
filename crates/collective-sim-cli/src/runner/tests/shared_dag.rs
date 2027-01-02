@@ -282,7 +282,7 @@ fn shared_dag_parent_loss_breaks_only_affected_path_and_separates_surviving_logi
         let mut size_rng = sim.scenario_rng().derive_chacha("dag-workload-gen");
         let published = sim
             .block_on(async move {
-                publish_synthetic_dag(&pub_host, &dag_spec, &mut size_rng, None).await
+                publish_synthetic_dag(&pub_host, &dag_spec, &mut size_rng, None, 0).await
             })
             .unwrap()
             .expect("publish keyed shared DAG");
@@ -471,6 +471,7 @@ fn shared_dag_parent_loss_breaks_only_affected_path_and_separates_surviving_logi
                     &dag_spec,
                     &mut size_rng,
                     Some(PublishAccessEnvelope::for_draft_recipients(vec![recip_key])),
+                    0,
                 )
                 .await
             })
@@ -923,7 +924,7 @@ fn public_short_leaf_sharing_enforces_cid_branch_uniqueness_and_max_fan_in_while
         );
         let mut size_rng = sim.scenario_rng().derive_chacha("dag-workload-gen");
         sim.block_on(async move {
-            publish_synthetic_dag(&pub_host, &dag_spec, &mut size_rng, None).await
+            publish_synthetic_dag(&pub_host, &dag_spec, &mut size_rng, None, 0).await
         })
         .expect("sim block_on")
         .map(|_| ())

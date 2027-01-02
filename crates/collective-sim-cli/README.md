@@ -41,6 +41,7 @@ Opt-in
 [whole-DAG replica timelines](./docs/external/replica-experiment.md),
 [repair decisions and costs](./docs/external/repair-experiment.md),
 [competing repairs](./docs/external/coordination-experiment.md),
+[checking many roots at once](./docs/external/inventory-experiment.md),
 [sleep versus permanent loss](./docs/external/absence-experiment.md),
 [transport sensitivity](./docs/external/sensitivity-experiment.md),
 [90-day sleep and return schedules](./docs/external/calendar-experiment.md),

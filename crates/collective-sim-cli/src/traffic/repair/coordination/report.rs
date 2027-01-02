@@ -267,7 +267,7 @@ impl Observation {
     ) -> Result<Self, Error> {
         let race = Race::new(arm, trial.fault);
         let m = &trial.manifest;
-        let run = replay_trial(m, link, seed, trial.isolation, None, Some(&race))?;
+        let run = replay_trial(m, link, seed, trial.isolation, None, Some(&race), None)?;
         let stage = &run.result.stage2;
         let time = &stage.storage_timeline;
         if stage.replication.k_target != 3

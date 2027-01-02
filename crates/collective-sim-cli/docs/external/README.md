@@ -187,6 +187,9 @@ These commands produce separate reports, never inputs to `compare`:
 - [`coordination-experiment`](./coordination-experiment.md) compares
   independent repairs with waiting, a preferred volunteer and short-lived
   repair offers. Follow the replacement when the first volunteer leaves.
+- [`inventory-experiment`](./inventory-experiment.md) measures which
+  identifiers recur in individual probes before testing a bounded batch
+  on the same one-root and 16-root catalogs.
 - [`absence-experiment`](./absence-experiment.md) measures what a volunteer
   could save by distinguishing sleep from loss, and what happens when a
   second disk fails before the first wakes. [HE-13 keeps the current loop](./absence-experiment.md#he-13-keep-a-as-the-reference)

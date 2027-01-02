@@ -25,10 +25,12 @@ pub(super) struct Sample {
 /// A fresh answer can be necessary even for an unchanged inventory. Count
 /// only the repeated CID literal in an acknowledged maintenance request to
 /// the same peer. Keep the first mention, version, and every reply.
-fn repeated_literals(run: &Replay) -> Result<u128, Error> {
+pub(in crate::traffic::repair) fn repeated_literals(
+    run: &Replay,
+) -> Result<BTreeMap<usize, u128>, Error> {
     let mut known = BTreeSet::new();
     let mut ids = BTreeSet::new();
-    let mut repeated = 0;
+    let mut repeated = BTreeMap::new();
     let log = run.ledger.repairs.as_ref().ok_or("missing HE-04 log")?;
     for event in &log.events {
         let Event::Call(id, peer, cid) = event else {
@@ -56,7 +58,7 @@ fn repeated_literals(run: &Replay) -> Result<u128, Error> {
             return Err("inventory field does not match both charged interfaces".into());
         }
         if !known.insert((a.caller, peer, cid)) {
-            repeated += 2 * cid.as_canonical_bytes().len() as u128;
+            repeated.insert(*id, 2 * cid.as_canonical_bytes().len() as u128);
         }
     }
     if ids.len()
@@ -147,7 +149,7 @@ fn traffic(run: &Replay) -> Result<Totals, Error> {
         stage.community_window_wire.total_rx_bytes().into(),
     );
     t.insert("inventory_bytes", t["has_bytes"] + t["announce_bytes"]);
-    t.insert("repeated_cid_bytes", repeated_literals(run)?);
+    t.insert("repeated_cid_bytes", repeated_literals(run)?.values().sum());
     if t["warmup_bytes"] + t["interface_bytes"]
         != u128::from(stage.community_total_wire.total_wire_bytes())
     {

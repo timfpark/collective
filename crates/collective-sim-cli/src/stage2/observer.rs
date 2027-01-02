@@ -569,8 +569,24 @@ impl Stage2Observer {
     }
 
     pub(crate) fn register_initial_edition(&self, edition: ActiveEdition, at_ns: u64) {
+        self.register_initial_catalog(std::iter::once(edition), at_ns);
+    }
+
+    /// Sample once: no single root can close a multi-root placement goal.
+    pub(crate) fn register_initial_catalog(
+        &self,
+        editions: impl IntoIterator<Item = ActiveEdition>,
+        at_ns: u64,
+    ) {
         let mut state = self.inner.lock().expect("stage2 observer lock poisoned");
-        state.initial_target_cids = edition.all_object_cids();
+        let mut editions = editions.into_iter();
+        let first = editions.next().expect("nonempty initial catalog");
+        state.initial_target_cids = first.all_object_cids();
+        state.editions.push(first);
+        for edition in editions {
+            state.initial_target_cids.extend(edition.all_object_cids());
+            state.editions.push(edition);
+        }
         if let Some(probe) = &state.traffic {
             probe.publish(
                 Origin::Initial,
@@ -578,7 +594,6 @@ impl Stage2Observer {
                 state.warmup_convergence_deadline_ns,
             );
         }
-        state.editions.push(edition);
         state.record_storage_sample_locked(at_ns);
         state.check_warmup_convergence_locked(at_ns);
     }
