@@ -271,9 +271,11 @@ counts independent sites with an entire edition, not replies or partial
 copies. Start the access clock even when there is no durable deficit.
 Keep the first loss clock through cancelled work. See the
 [paired cases and reproduction steps](../external/absence-experiment.md).
-For the [HE-13 decision](../external/absence-experiment.md#he-13-keep-a-as-the-reference),
-compare `maintenance_bytes` across arms, not just the control portion
-of the maintenance bill.
+For [HE-13](../external/absence-experiment.md#he-13-keep-a-as-the-reference)
+and [HE-14](../external/absence-experiment.md#he-14-no-go-for-predicting-return-times),
+compare `maintenance_bytes` across arms, not just control traffic. Check
+`protection.below_two_accessible_independent_ns` per pair even when
+`below_two_independent_ns` is zero.
 
 ```sh
 cargo test --locked -p collective-sim-cli --bin collective-sim-cli \

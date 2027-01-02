@@ -184,3 +184,48 @@ ruled out waits of 1 h, 8 h, 24 h or 72 h. First freeze a separate matched
 multi-day workload with nightly and Friday-to-Monday returns, edits and
 failures. Rerun the diagnostic to establish avoidable replacements and
 safe time to wait before testing delays.
+
+## HE-14: no-go for predicting return times
+
+**C not run.** This workload does not justify a duration model. For
+[#464](https://github.com/timfpark/collective/issues/464), retain
+[HE-13's reference](#he-13-keep-a-as-the-reference): unchanged whole-graph
+replication (A). This is not a new policy result or permission to proceed.
+Fixed grace (B) was never built. The HE-12 diagnostic knows why a peer
+is absent. Its 180-second claim lifetime is not a policy limit.
+
+At `db29379d482077aa3a9e9f11f0d87319c3474dae`, the [replay commands](#reproduce-or-resume)
+for development seeds `1000..=1004` produced byte-identical resumed and
+fresh reports (`observation_parity: true`). Each profile's 40 pairs
+matched the [evidence hash](#five-seed-development-result) checked by
+HE-13. All three verdicts and `timing_opportunity` were `no-go`.
+
+The 540-second fixture has no edits. Both gaps in `ordinary-sleep` last
+150 seconds. The diagnostic cut excess byte-hours but avoided **zero
+replacement bytes in every pair**. Instead of the required 30% cut,
+maintenance rose **4.08% on direct, 25.45% on simulated Tor and 4.07% on
+mixed links**. This counts sent and received payload and control bytes,
+including probes and retries.
+
+In `second-loss`, A had already made a replacement when disk 4 failed
+at 220 seconds. Deferral left only one independent copy accessible until
+disk 2 woke at 270 seconds. That's 50 seconds below two on every seed
+and profile versus zero for A, despite two durable copies. Repairs took
+longer and two more direct reads failed (seeds 1001 and 1004).
+
+In the [irregular runs](#he-13-keep-a-as-the-reference), only simulated
+Tor saved replacement bytes: at 232, 253 and 265 seconds, not 262 or 290.
+Each seed has just one irregular sleep and a different read schedule.
+We cannot separate duration from demand, fit a return curve or draw
+conclusions about multi-day waits.
+
+**Candidate checks: not run, not passed.** These include learning,
+calibration, state costs, gaps still open at cutoff (censored), changes
+in routine or peer identity and returns without data. Neither a prediction
+nor a stale claim proves possession or [permits deletion](../../../../docs/adrs/0017-shard-redundancy-placement-and-repair.md).
+
+Revisit duration only if the diagnostic on matched, repeated outages
+with edits and failures shows both avoidable work and time to wait safely.
+[#743](https://github.com/timfpark/collective/issues/743) is a separate,
+unqueued follow-up, not a prerequisite. Before building any candidate,
+define the control, local observation rules, repair limits and probe budget.
