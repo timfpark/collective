@@ -42,19 +42,58 @@ the frozen object framing. Its [offline examples](./vectors/candidate-public-fil
 use a test namespace only. They do not change the preview or authorize
 durable filesystem writes.
 
+Run the [independent Node.js 24 tests](./verifiers/filesystem.test.mjs)
+and the [test-only Rust candidate](../crates/collective-fs/docs/external/README.md#offline-public-filesystem-candidate)
+against the same inputs:
+
 ```sh
-node --test spec/verifiers/candidate-public-filesystem.test.mjs
-cargo test --locked -p collective-fs --lib candidate
+node --test spec/verifiers/filesystem.test.mjs
+cargo test --locked --offline -p collective-fs --lib candidate
+./tools/check-spec-conformance
+./tools/check
 ```
 
-`./tools/check-spec-conformance` runs the Node.js fixture checks.
-`./tools/check` also runs the [test-only Rust implementation](../crates/collective-fs/docs/external/README.md#offline-public-filesystem-candidate)
-against the same objects, builds, proofs and edit histories. It compares
-every reachable byte after each edit with a clean import and the committed
-graph. The Node.js checks share fixture helpers and are **not** independent
-qualification. Separate verification (#352) and
+The [reader](./verifiers/filesystem.mjs) pins the test table before
+reading the manifest. It uses the [independent public verifier](./verifiers/public.mjs)
+for framing and checks all seven schemas, required links and first
+failures. The [builder](./verifiers/filesystem-build.mjs) reproduces exact
+bytes and the [proof walker](./verifiers/filesystem-walk.mjs) checks only
+the requested paths, pages and ranges. A missing page cannot prove absence.
+
+`./tools/check-spec-conformance` runs these tests separately from the
+[original fixture checks](./verifiers/candidate-public-filesystem.test.mjs).
+The independent tests use neither their helpers nor Rust. `./tools/check`
+also runs Rust. Any disagreement fails conformance. Rust checks edit
+histories too; independent historical reads and edit comparisons (F5b)
+and [#352](https://github.com/timfpark/collective/issues/352)'s
 [review of final bytes](../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers)
 remain required.
+
+### Candidate filesystem conformance record
+
+For #717 (F5a), Node.js 24.24.0 and Rust 1.100.0 agreed on 43 valid,
+60 boundary, 34 contextual and 79 malformed objects, 6 Gear split
+cases, 28 builds and 81 proof traces, including failed visits. The base
+`8c89ed3e533a08dcba5bd1187a46616d577f24dc` contains both the unchanged
+examples (`560caa0faf44e9369c4149edd446a4230788305f`) and the Rust
+candidate (`bad276b17da31cafb17fdc26861719d3ab0d709c`).
+
+| Input | SHA-256 |
+| --- | --- |
+| Candidate specification | `0d348250d3bc9266079c634c0cd9d8bacf076427716f6d97b5c0bac5695ac815` |
+| Test bindings | `95d1ae58e20116df246c2d49a4fadd128308bdd908d4200473bea734c8a5d424` |
+| Manifest | `f5c76a8c5d3f936d0e4efacd37a05be3ac139e328c81a807a4ffdb57af3165cd` |
+| Entire vector directory (219 tracked files) | `235acc870a5bc35871bc7b71afecfee2257856b2d7c82044cb7c27ead94a056b` |
+
+Reproduce the digests from the repository root. The last command hashes
+the checksum lines in bytewise path order, including the vector guide.
+
+```sh
+shasum -a 256 spec/formats/candidate-public-filesystem-v1.md
+cd spec/vectors/candidate-public-filesystem-v1
+shasum -a 256 bindings.json manifest.json
+git ls-files | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256
+```
 
 ## Check public object reads
 

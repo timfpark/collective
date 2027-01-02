@@ -47,8 +47,12 @@ pin the durable assignments. Node.js and Rust check the same records,
 signature inputs, update traces and policy chain limit offline.
 
 The [filesystem candidate checks](../README.md#check-the-candidate-public-filesystem)
-use a separate test UUID. They neither assign a durable schema nor
-promote a simulation draft.
+use a separate test UUID. The [independent Node.js suite](../verifiers/filesystem.test.mjs)
+and Rust check the same objects, Gear cuts, builds and partial reads.
+Keep the [fixture tests](../verifiers/candidate-public-filesystem.test.mjs)
+separate: their builders and proof helpers are not an independent reader.
+The [conformance record](../README.md#candidate-filesystem-conformance-record)
+does not qualify edit histories, assign a durable schema or promote a draft.
 
 `draft-object-v0`, `draft-entity-v0`, `draft-namespaced-library-v0`,
 `draft-file-v0`, `draft-file-cutoffs-v0`,
