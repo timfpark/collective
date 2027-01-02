@@ -198,8 +198,8 @@ These commands produce separate reports, never inputs to `compare`:
   on the same one-root and 16-root catalogs.
 - [`absence-experiment`](./absence-experiment.md) measures what a volunteer
   could save by distinguishing sleep from loss, and what happens when a
-  second disk fails before the first wakes. [HE-13 keeps the current loop](./absence-experiment.md#he-13-keep-a-as-the-reference)
-  as the reference for later comparisons.
+  second disk fails before the first wakes. See why [HE-13 kept the current loop](./absence-experiment.md#he-13-keep-a-as-the-reference)
+  and [HE-14 stopped before testing a return-time predictor](./absence-experiment.md#he-14-no-go-for-predicting-return-times).
 - [`sensitivity-experiment`](./sensitivity-experiment.md) changes one
   link or timer setting at a time. Separate earlier flushes from extra
   copies still on disk after a laptop returns.
