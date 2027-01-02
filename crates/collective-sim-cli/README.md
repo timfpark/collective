@@ -28,6 +28,7 @@ Opt-in
 [offline recipient envelopes](./docs/external/recipient-experiment.md),
 [traffic attribution](./docs/external/traffic-experiment.md),
 [per-host capacity and sender load](./docs/external/fairness-experiment.md),
+[paired clean and degraded service](./docs/external/resilience-experiment.md),
 [durable storage breakdowns](./docs/external/storage-experiment.md),
 [hosting costs at different scales](./docs/external/hosting-experiment.md),
 [cost calibration and sparse reads at scale](./docs/external/scale-experiment.md),

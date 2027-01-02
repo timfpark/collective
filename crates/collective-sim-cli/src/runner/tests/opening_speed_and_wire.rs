@@ -368,6 +368,7 @@ fn excluded_warmup_and_tail_corrupt_reads_fail_safety_without_altering_opening_s
 
     // 1. Valid eligible remote read.
     acc.record_completed(CompletedReadEvent {
+        seq: 0,
         eligible: true,
         ttfp_ns: 25_000_000,
         wire_bytes: 5_000,
@@ -382,6 +383,7 @@ fn excluded_warmup_and_tail_corrupt_reads_fail_safety_without_altering_opening_s
 
     // 2. Excluded warmup read returning mismatched plaintext bytes.
     acc.record_completed(CompletedReadEvent {
+        seq: 1,
         eligible: false,
         ttfp_ns: 10_000_000,
         wire_bytes: 4_500,
@@ -396,6 +398,7 @@ fn excluded_warmup_and_tail_corrupt_reads_fail_safety_without_altering_opening_s
 
     // 3. Excluded tail read returning mismatched verified CID path.
     acc.record_completed(CompletedReadEvent {
+        seq: 2,
         eligible: false,
         ttfp_ns: 15_000_000,
         wire_bytes: 4_600,
@@ -410,6 +413,7 @@ fn excluded_warmup_and_tail_corrupt_reads_fail_safety_without_altering_opening_s
 
     // 4. Excluded read observing local store corruption.
     acc.record_completed(CompletedReadEvent {
+        seq: 3,
         eligible: false,
         ttfp_ns: 5_000_000,
         wire_bytes: 0,

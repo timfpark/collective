@@ -75,6 +75,12 @@ pub(crate) struct Report {
     honest_rx: u64,
 }
 
+impl Report {
+    pub(crate) fn into_loads(self) -> Vec<Load> {
+        self.hosts.into_values().collect()
+    }
+}
+
 pub(crate) struct Load {
     pub(crate) slot: Slot,
     pub(crate) activity: HostActivity,

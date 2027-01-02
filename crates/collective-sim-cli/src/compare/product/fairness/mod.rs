@@ -14,9 +14,12 @@ use std::collections::BTreeMap;
 use super::plan::{Metric, Plan, Schedule, Source, Suite};
 use super::{Error, Json, digest, object, profile, sha256_hex};
 use crate::compare::{MetricDirection, MetricUnit};
+use crate::config::LoadedLinkProfile;
 use crate::scorecard::{NANOS_PER_SEC, SIMULATOR_VERSION};
+use crate::stage2::fairness::Load;
 
 pub(super) const ID: &str = "fairness-v1";
+pub(crate) const COHORTS: [&str; 5] = fixture::COHORTS;
 const BITS_NS_PER_BYTE: u128 = 8 * NANOS_PER_SEC as u128;
 
 fn gcd(mut a: u128, mut b: u128) -> u128 {
@@ -52,6 +55,15 @@ const MEASURES: &[(&str, Measure, Option<u8>)] = &[
 ];
 
 impl Measure {
+    fn applies(self, cohort: Option<&str>, percentile: Option<u8>) -> bool {
+        match self {
+            Self::Bill => cohort.is_none(),
+            Self::Serve => cohort.is_some(),
+            Self::Storage if percentile.is_some() => cohort.is_some(),
+            _ => true,
+        }
+    }
+
     fn named(name: &str) -> Result<Self, Error> {
         MEASURES
             .iter()
@@ -135,13 +147,7 @@ pub(super) fn plan(suite: Suite) -> Result<Plan, Error> {
                 .filter(|h| cohort.is_none() || cohort == h.cohort.as_deref())
                 .count() as u64;
             for &(name, measure, percentile) in MEASURES {
-                let scheduled = match measure {
-                    Measure::Bill => cohort.is_none(),
-                    Measure::Serve => cohort.is_some(),
-                    Measure::Storage if percentile.is_some() => cohort.is_some(),
-                    _ => true,
-                };
-                if !scheduled {
+                if !measure.applies(cohort, percentile) {
                     continue;
                 }
                 let (definition_id, definition, population, exclusions) = measure.definition();
@@ -206,6 +212,42 @@ pub(super) fn plan(suite: Suite) -> Result<Plan, Error> {
         metrics,
         observe: audit::observe,
     })
+}
+
+pub(crate) fn cohort_links(name: &str) -> Result<LoadedLinkProfile, Error> {
+    Ok(LoadedLinkProfile {
+        config: fixture::links(name)?,
+        sha256: sha256_hex(profile(name)?.as_bytes()),
+    })
+}
+
+/// Project the same measures from another workload's checked sender bill,
+/// without borrowing the fairness-v1 schedule, population or thresholds.
+pub(crate) fn paired_scores(hosts: &[Load]) -> Result<Json, Error> {
+    let (scores, diagnostics) = score::Scores::compute(hosts)?;
+    let mut groups = BTreeMap::new();
+    for cohort in std::iter::once(None).chain(COHORTS.map(Some)) {
+        let mut metrics = BTreeMap::new();
+        let mut unavailable = BTreeMap::new();
+        for &(name, measure, percentile) in MEASURES {
+            if measure.applies(cohort, percentile) {
+                let reading = scores.measure(measure, cohort, percentile)?;
+                let value = if let Some(reason) = reading.reason {
+                    unavailable.insert(name.into(), Json::string(reason));
+                    Json::Null
+                } else {
+                    reading.raw
+                };
+                metrics.insert(name.into(), value);
+            }
+        }
+        metrics.insert("unavailable".into(), Json::Object(unavailable));
+        groups.insert(cohort.unwrap_or("community").into(), Json::Object(metrics));
+    }
+    Ok(object([
+        ("diagnostics", diagnostics),
+        ("measures", Json::Object(groups)),
+    ]))
 }
 
 #[derive(Default)]

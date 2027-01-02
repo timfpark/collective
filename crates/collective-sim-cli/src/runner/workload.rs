@@ -320,14 +320,25 @@ pub(super) enum ReadAttemptOutcome {
 
 #[derive(Clone, Debug)]
 pub(super) struct CompletedReadEvent {
+    pub(super) seq: u64,
     pub(super) eligible: bool,
     pub(super) ttfp_ns: u64,
     pub(super) wire_bytes: u64,
     pub(super) outcome: ReadAttemptOutcome,
 }
 
+/// One eligible logical read, independent of how many peer calls it took.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ReadReceipt {
+    pub seq: u64,
+    pub elapsed_ns: u64,
+    pub wire_bytes: u64,
+    pub verified: bool,
+}
+
 #[derive(Default)]
 pub(super) struct OpeningSpeedAccumulator {
+    pub(super) receipts: Option<Vec<ReadReceipt>>,
     pub(super) eligible_read_attempts: u64,
     pub(super) verified_complete_reads: u64,
     pub(super) completed_remote_reads: u64,
@@ -371,6 +382,15 @@ impl OpeningSpeedAccumulator {
 
         if !ev.eligible {
             return;
+        }
+
+        if let Some(receipts) = &mut self.receipts {
+            receipts.push(ReadReceipt {
+                seq: ev.seq,
+                elapsed_ns: ev.ttfp_ns,
+                wire_bytes: ev.wire_bytes,
+                verified: integrity_ok,
+            });
         }
 
         self.pending_eligible_reads = self.pending_eligible_reads.saturating_sub(1);
@@ -947,6 +967,7 @@ pub(super) fn schedule_reader_workload(
                         .lock()
                         .expect("completed read queue lock poisoned")
                         .push_back(CompletedReadEvent {
+                            seq: item.seq,
                             eligible,
                             ttfp_ns,
                             wire_bytes,
@@ -965,6 +986,7 @@ pub(super) fn schedule_reader_workload(
                     .lock()
                     .expect("completed read queue lock poisoned")
                     .push_back(CompletedReadEvent {
+                        seq: item.seq,
                         eligible,
                         ttfp_ns: 0,
                         wire_bytes: 0,
@@ -1022,6 +1044,7 @@ pub(super) fn schedule_reader_workload(
                         .lock()
                         .expect("completed read queue lock poisoned")
                         .push_back(CompletedReadEvent {
+                            seq: item.seq,
                             eligible,
                             ttfp_ns: end_ns.saturating_sub(start_ns),
                             wire_bytes: host_wire.total_wire_bytes(),
@@ -1036,6 +1059,7 @@ pub(super) fn schedule_reader_workload(
                         .lock()
                         .expect("completed read queue lock poisoned")
                         .push_back(CompletedReadEvent {
+                            seq: item.seq,
                             eligible,
                             ttfp_ns: 0,
                             wire_bytes: 0,
@@ -1092,6 +1116,7 @@ pub(super) fn schedule_reader_workload(
                         .lock()
                         .expect("completed read queue lock poisoned")
                         .push_back(CompletedReadEvent {
+                            seq: item.seq,
                             eligible,
                             ttfp_ns: end_ns.saturating_sub(start_ns),
                             wire_bytes: attempt_wire.total_wire_bytes(),
