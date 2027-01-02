@@ -7,6 +7,9 @@ same `reader>` prompt. No second terminal, listing or separate path
 transfer is needed. With the files provided, the owner separately
 installs, runs `serve` and confirms the share.
 
+For timed visits, use the separate [facilitator forms](./trials.md).
+Neither of the following commands collects human observations.
+
 ## Run the installed preview
 
 From the repository root on Linux or macOS with dependencies cached:

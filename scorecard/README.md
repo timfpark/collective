@@ -41,6 +41,8 @@ Stage 2 ("Edits & departures") is active (`active_stage = 2`):
   [installed preview walkthrough](../scenarios/walkthrough/README.md#run-the-installed-preview)
   produces separate advisory evidence. The offline counter checks synthetic
   actions only. Neither is a human trial or input to Stage 2 `compare`.
+  The [human trial validator](../scenarios/walkthrough/trials.md) reports
+  unassisted completion and censored first-page time separately.
 - **Pre-sharding Edit Cost unit:** `shards_changed_per_edit_p50` and
   `shards_changed_per_edit_p95` use `unit: "objects_pre_sharding"` in both
   baselines and `thresholds.json`. Switching to shard IDs requires a

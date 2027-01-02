@@ -13,6 +13,7 @@ mod report;
 mod synthetic;
 #[cfg(test)]
 mod tests;
+mod trials;
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -21,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cli::{CliCommand, CliError, take_flag_value};
 use crate::config::sha256_hex;
-use crate::evidence::{MAX_RECORD_BYTES, code_revision, save};
+use crate::evidence::{MAX_RECORD_BYTES, bounded_read, code_revision, save};
 use crate::experiment::object;
 use crate::json::JsonValue as Json;
 
@@ -59,10 +60,17 @@ enum Action {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Args {
+pub(crate) struct Registered {
     suite: Suite,
     case: Case,
     action: Action,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Args {
+    Registered(Registered),
+    TrialTemplate(String),
+    Trials(PathBuf),
 }
 
 impl Args {
@@ -70,10 +78,24 @@ impl Args {
         if items.iter().any(|s| matches!(s.as_str(), "--help" | "-h")) {
             return Ok(CliCommand::Help);
         }
+        if let [mode, rest @ ..] = items
+            && mode == "trials"
+        {
+            let args = match rest {
+                [flag, task] if flag == "--template" => Self::TrialTemplate(task.clone()),
+                [flag, input] if flag == "--input" => Self::Trials(input.into()),
+                _ => {
+                    return Err(CliError::new(
+                        "expected trials --template <task> or --input <json>",
+                    ));
+                }
+            };
+            return Ok(CliCommand::ProductEvidence(args));
+        }
         let Some(mode @ ("collect" | "validate" | "compare")) = items.first().map(String::as_str)
         else {
             return Err(CliError::new(
-                "expected product-evidence collect, validate or compare",
+                "expected product-evidence collect, validate, compare or trials",
             ));
         };
         let (mut case, mut suite, mut baseline_case) = (None, None, None);
@@ -133,14 +155,30 @@ impl Args {
             },
             _ => Action::Validate(input()?),
         };
-        Ok(CliCommand::ProductEvidence(Self {
+        Ok(CliCommand::ProductEvidence(Self::Registered(Registered {
             suite,
             case,
             action,
-        }))
+        })))
     }
 
     pub(crate) fn execute(&self) -> Result<(), Error> {
+        let report = match self {
+            Self::Registered(args) => return args.execute(),
+            Self::TrialTemplate(task) => trials::template(task)?,
+            Self::Trials(path) => {
+                let input = bounded_read(path, 64 * 1024)
+                    .map_err(|_| "cannot read a UTF-8 trial record of at most 64 KiB")?;
+                trials::summarize(&input)?
+            }
+        };
+        print!("{}", report.to_canonical_pretty()?);
+        Ok(())
+    }
+}
+
+impl Registered {
+    fn execute(&self) -> Result<(), Error> {
         let plan = self.case.plan(self.suite)?;
         let report = match &self.action {
             Action::Collect { output, control } => {

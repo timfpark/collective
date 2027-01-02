@@ -1,0 +1,7 @@
+{
+  "id": "two-collections",
+  "rubric": "adr-0008-v1",
+  "schema_version": 1,
+  "task": {"scope": "real_machine"},
+  "task_version": 1
+}

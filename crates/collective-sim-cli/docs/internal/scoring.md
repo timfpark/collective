@@ -110,6 +110,19 @@ roles, peer checkpoints and verified pages on read. Recompute the sample
 from `walkthrough` before comparing the saved row. A scheduled visit with
 no capture is missing. A failed visit counts as an attempt with no value.
 
+The offline [human trial reducer](../../src/compare/product/trials.rs)
+shares the preview's task, manifest and guide but never dispatches a
+producer or changes its unscheduled human rows. Recount the closed
+step tags. Rank unassisted finishes with the **full** start count and
+never echo input keys, participant rows or parser text. Run the
+[synthetic cases](../../src/compare/product/tests.rs) and
+[CLI check](../../tests/sim_cli_e2e/smoke_and_compare.rs) together:
+
+```sh
+cargo test --locked -p collective-sim-cli \
+  --bin collective-sim-cli --test sim_cli_e2e human_trials
+```
+
 The [retained access registration](../../src/compare/product/access/mod.rs)
 fixes the expected paths by role and phase independently of the
 [draft writer and readers](../../src/compare/product/access/fixture.rs).

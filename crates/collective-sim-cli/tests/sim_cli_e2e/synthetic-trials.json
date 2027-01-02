@@ -1,0 +1,64 @@
+{
+  "arm": null,
+  "attempts_started": 5,
+  "cap_s": 900,
+  "executable_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "git_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "platform": "linux",
+  "protocol": {
+    "guide_sha256": "1479c097b361a25a17a7943e2a37781aaf828f2f60a59803331f790d54ba9278",
+    "help_policy": "published_guide_only",
+    "rubric": "adr-0008-v1",
+    "task": "day1-public-first-page-v1",
+    "walkthrough_manifest_sha256": "1917e24cd7a97777aac24aa846e2d38fcbfb1783c404e3cc3f5b29fdb2a6f6ce"
+  },
+  "schema_version": 1,
+  "source": "synthetic",
+  "trials": [
+    {
+      "clean_account": true,
+      "completed": true,
+      "comprehension": {"consent": true, "copy_status": false, "persistence": true, "source": true},
+      "elapsed_s": 240,
+      "first_time": true,
+      "steps": {"copy-link": ["action"], "install": ["action"], "join": ["error", "recovery"], "open": ["action"]},
+      "trial_id": 1
+    },
+    {
+      "clean_account": true,
+      "completed": true,
+      "comprehension": {"consent": true, "copy_status": true, "persistence": true, "source": true},
+      "elapsed_s": 125,
+      "first_time": true,
+      "steps": {"copy-link": ["action"], "install": ["action"], "join": ["action"], "open": ["action"]},
+      "trial_id": 2
+    },
+    {
+      "clean_account": true,
+      "completed": true,
+      "comprehension": {"consent": false, "copy_status": false, "persistence": true, "source": true},
+      "elapsed_s": 60,
+      "first_time": true,
+      "steps": {"copy-link": ["action"], "install": ["action"], "join": ["help_request", "intervention", "action"], "open": ["action"]},
+      "trial_id": 3
+    },
+    {
+      "clean_account": true,
+      "completed": false,
+      "comprehension": {"consent": null, "copy_status": null, "persistence": null, "source": false},
+      "elapsed_s": 900,
+      "first_time": true,
+      "steps": {"copy-link": ["action"], "install": ["action"], "join": ["error"], "open": []},
+      "trial_id": 4
+    },
+    {
+      "clean_account": true,
+      "completed": true,
+      "comprehension": {"consent": true, "copy_status": true, "persistence": false, "source": true},
+      "elapsed_s": 180,
+      "first_time": true,
+      "steps": {"copy-link": ["action"], "install": ["action"], "join": ["action"], "open": ["action"]},
+      "trial_id": 5
+    }
+  ]
+}

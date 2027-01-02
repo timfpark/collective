@@ -23,16 +23,16 @@ pub(super) struct Build {
     pub control: bool,
 }
 
+pub(super) fn is_git_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 impl Build {
     fn parse(value: &Json) -> Result<Self, Error> {
         let obj = require_object(value, "build")?;
         let revision = require_str(obj, "revision", "build")?;
         let git_id = revision.strip_suffix("-dirty").unwrap_or(revision);
-        if !matches!(git_id.len(), 40 | 64)
-            || !git_id
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
+        if !is_git_id(git_id) {
             return Err("invalid build revision".into());
         }
         Ok(Self {

@@ -15,8 +15,11 @@ use crate::compare::json_helpers::{
 use crate::compare::{MetricDirection, MetricUnit};
 
 pub(super) const ID: &str = "public-preview-v1";
-const MANIFEST: &[u8] = include_bytes!("../../../../../scenarios/walkthrough/day1-public.json");
-const GUIDE: &[u8] = include_bytes!("../../../../collective-cli/docs/external/README.md");
+pub(super) const TASK: &str = "day1-public-first-page-v1";
+pub(super) const MANIFEST: &[u8] =
+    include_bytes!("../../../../../scenarios/walkthrough/day1-public.json");
+pub(super) const GUIDE: &[u8] =
+    include_bytes!("../../../../collective-cli/docs/external/README.md");
 const OWNER: &str = "owner";
 const VISITOR: &str = "newcomer";
 
@@ -273,7 +276,7 @@ pub(super) fn plan(suite: Suite) -> Result<Plan, Error> {
         id: ID,
         family: "public-preview",
         owner: "cli",
-        task: "day1-public-first-page-v1",
+        task: TASK,
         suite,
         seed_set: "none",
         seeds: &[],

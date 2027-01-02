@@ -21,6 +21,73 @@ fn assert_stage2_golden(out: &Output, json: &Path, code: i32, markdown_sha: &str
 }
 
 #[test]
+fn human_trials_emit_only_deterministic_aggregates_and_reject_scripted_or_private_input() {
+    let dir = TempTestDir::new("human-trials");
+    let run = |input: &str| {
+        let path = dir.write_file("private-marker.json", input);
+        run_cli(&[
+            "product-evidence",
+            "trials",
+            "--input",
+            path.to_str().unwrap(),
+        ])
+    };
+    let fixture = include_str!("synthetic-trials.json");
+    let out = run(fixture);
+    assert_compare_succeeded("five synthetic attempts", &out);
+    assert_eq!(out.stdout, run(fixture).stdout);
+    let text = std::str::from_utf8(&out.stdout).unwrap();
+    let report = TestJson::parse_and_assert_canonical_key_order(text);
+    let summary = report.obj()["summary"].obj();
+    assert_eq!(report.obj()["source"].as_str(), "synthetic");
+    assert_eq!(
+        report.obj()["product_evidence_case"].as_str(),
+        "public-preview-v1"
+    );
+    assert_eq!(summary["cohort_status"].as_str(), "synthetic");
+    assert_eq!(summary["unassisted_completions"].as_u64(), 3);
+    assert_eq!(summary["incomplete_attempts"].as_u64(), 2);
+    assert_eq!(summary["human_completion_rate"].as_f64(), 0.6);
+    assert_eq!(summary["human_ttfp_p50_s"].as_u64(), 240);
+    assert_eq!(summary["totals"].obj()["actions"].as_u64(), 20);
+    let join = summary["by_step"].obj()["join"].obj();
+    assert_eq!(join["errors"].as_u64(), 2);
+    for key in ["help_requests", "interventions", "recoveries"] {
+        assert_eq!(join[key].as_u64(), 1);
+    }
+    let copy = summary["comprehension"].obj()["copy_status"].obj();
+    assert_eq!(copy["correct"].as_u64(), 2);
+    assert_eq!(copy["incorrect"].as_u64(), 2);
+    assert_eq!(copy["not_asked"].as_u64(), 1);
+    for field in [
+        "trials",
+        "trial_id",
+        "elapsed_s",
+        "steps",
+        "ci_scripted_duration_ms",
+    ] {
+        assert!(!text.contains(&format!("\"{field}\":")));
+    }
+
+    for invalid in [
+        r#"{"source":"installed_preview","ci_scripted_duration_ms":12}"#.to_owned(),
+        fixture.replacen("\"elapsed_s\": 240", "\"ci_scripted_duration_ms\": 240", 1),
+        fixture.replacen(
+            "\"trial_id\": 1",
+            "\"trial_id\": 1, \"private-marker\": 1",
+            1,
+        ),
+        r#"{"private-marker":1,"private-marker":2}"#.to_owned(),
+        " ".repeat(65_537),
+    ] {
+        let rejected = run(&invalid);
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(rejected.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&rejected.stderr).contains("private-marker"));
+    }
+}
+
+#[test]
 fn product_evidence_round_trip_keeps_advisory_regressions_out_of_stage2() {
     let dir = TempTestDir::new("product-evidence");
     let control = dir.path("control.json");
