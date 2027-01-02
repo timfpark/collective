@@ -28,7 +28,9 @@ amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
 amended 2026-12-30 by
 [ADR 0036](./0036-private-saves-and-adaptive-compression.md);
 amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md);
-amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md)
+amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md);
+amended 2027-01-01 by [ADR 0049](./0049-public-direct-handoff.md)
+(pending human approval)
 
 **Start in the folder you already use.** Run `collective create` once.
 Edit files with ordinary applications. From anywhere inside the folder,
@@ -75,6 +77,11 @@ of another offer changes that permission.*
 *ADR 0041 adds a separate first-use question before the registration
 examples below. Preparing storage does not register the folder, and
 declining registration leaves a prepared store intact.*
+
+*In ADR 0049's proposed direct mode, `share --publication` needs its
+own confirmation for one public commit, its proofs and its verified
+tree. Signing grants no access. Directory and `--edition` shares stay
+tree-only and never expose local history or gain a wider route.*
 
 ## A volunteer's first correction
 
