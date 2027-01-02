@@ -64,6 +64,16 @@ and task hashes, observed actions, verification and peer counts. Compare
 only like environments. Changes are descriptive, not paired seed results.
 There is no `--control`, human trial or clean-machine qualification.
 
+`product-evidence trials --template <task>` prints a blank facilitator
+form. `trials --input <json>` checks one form offline and prints a
+sorted-key `human_trial_summary`, **not** a scheduled `product_evidence`
+report. See the [rubric and synthetic example](../../../../scenarios/walkthrough/trials.md).
+For Day 1, match `protocol.task`, `walkthrough_manifest_sha256` and
+`guide_sha256` to the preview's `provenance.context.task` and
+`input_sha256` entries `walkthrough_manifest` and `instructions`.
+Match the platform and tested executable to `walkthrough`, not the
+collector's build hash. Never substitute `ci_scripted_duration_ms`.
+
 The **synthetic example** below is not a measurement of Collective.
 Run it from the repository root with unused output paths:
 

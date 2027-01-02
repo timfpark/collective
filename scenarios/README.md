@@ -21,8 +21,9 @@ same order
   development, `collective-sim-cli smoke`, `collective-sim-cli full`, or
   default `cargo test`).
 - [`walkthrough/`](./walkthrough/README.md) — versioned CLI tasks and
-  synthetic action traces. Both the installed preview checks and offline
-  counter are separate from the simulator and all three suites.
+  synthetic action traces. The installed preview checks, offline counter
+  and [human trial forms](./walkthrough/trials.md) are separate from
+  the simulator and all three suites.
 
 ## Status
 

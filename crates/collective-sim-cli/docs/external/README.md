@@ -55,7 +55,9 @@ Choose the synthetic example, [upload fairness by cohort](./fairness-experiment.
 [retained access after revocation](./reports.md#retained-access-and-revocation),
 [simulated reader linkability](./reports.md#simulated-reader-linkability),
 [snapshot switching](./membership-experiment.md#compare-revisions) or the
-installed public CLI walkthrough. None runs a scorecard suite.
+installed public CLI walkthrough. The separate
+[trial forms](../../../../scenarios/walkthrough/trials.md) are for human
+facilitators. None runs a scorecard suite.
 
 ## Supplemental runs
 
