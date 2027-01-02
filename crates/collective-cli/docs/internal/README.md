@@ -3,8 +3,7 @@
 The [public preview](../external/README.md#commands-and-exit-codes) keeps
 readers and up to four separately confirmed shares in memory on loopback.
 [Protected storage](../external/storage.md) is independent of the preview.
-**Working-folder saves are internal only.** No command registers a folder
-or saves an edition.
+`create` registers a working folder. **Saves are internal only.**
 
 | Task | Implementation | Tests |
 | --- | --- | --- |
@@ -14,6 +13,7 @@ or saves an edition.
 | [Share a snapshot](#sharing-and-withdrawal) | [`share::review`](../../src/session/share.rs) checks the [frozen directory](../../src/session/share/tree.rs) before the [catalog](../../src/session/share/catalog.rs) can activate a [peer listener](../../src/session/share/peer.rs). | [Import limits](../../src/import/tests.rs), [consent and withdrawal](../../src/session/tests/serve.rs), [grant isolation](../../src/session/share/catalog/tests.rs) |
 | [Choose or stop the session owner](#account-only-control) | [`registry::select`](../../src/session/registry.rs) and [private control](../../src/control.rs) | [Ownership and shutdown](../../src/session/tests.rs), [socket safety](../../src/control/tests.rs) |
 | [Manage protected storage](#protected-storage) | [`storage::run`](../../src/session/storage/mod.rs) | [Consent, locking, rotation and retirement](../../src/session/storage/tests.rs) |
+| [Register the caller's folder](#working-folders) | [First use and registration](../../src/session/storage/create.rs) | [Separate decisions, reopen, conflicts and unchanged sessions](../../src/session/storage/tests/creating.rs) |
 | [Review publisher authority (internal only)](#publisher-identity) | [Publisher owner](../../src/session/storage/publisher/mod.rs) | [Isolated custody, release and recovery](../../src/session/storage/tests/publishing.rs) |
 | [Review a working folder (internal only)](#reviewing-the-whole-folder) | [`Base::read`](../../src/working_folder/review/base.rs), then [`ReviewFolder::review` and `Review::revalidate`](../../src/working_folder/review.rs) | [Offline base, exclusions and changed files](../../src/working_folder/tests/review.rs) |
 | [Save or check an interrupted save (internal only)](#saving-and-recovering) | [Save coordinator](../../src/session/storage/save.rs) and [caller review](../../src/session/storage/save/review.rs) | [Concurrent decisions, interruptions and exact retained bytes](../../src/session/storage/tests/saving.rs) |
@@ -88,6 +88,16 @@ borrows this in-memory view, not the session registry. Only a protected
 account owner can reconstruct it from the [catalog](../../../collective-working-folder/docs/external/README.md).
 The preview neither opens an account store nor persists its draft snapshots.
 
+- For [`create`](../../src/session/storage/create.rs), reject overlap with
+  account, enrollment and control paths before setup. For an apparently
+  unused location, check the provider with the selected owner before
+  `offer_setup`. The probe cannot initialize storage. Keep the same
+  private stream through review, vault confirmation and registration.
+- Only after verifying storage, borrow the checked catalog's locations
+  for an in-memory binding. Review against `Base::empty()`. Release the
+  write gate while the caller decides. On approval, recheck the store,
+  directory, exclusions and exact bytes, then `Catalog::register` checks
+  current conflicts and flushes just the binding. Discard the snapshot.
 - Capture `Directory::current()` in the caller. Keep a directory handle
   and recheck the device and inode at the resolved location without following
   links. Even an empty replacement is a different folder. Reject overlap
@@ -266,6 +276,8 @@ Other platforms have no control channel or network fallback.
   rotation, retirement and new publisher setup ask separately for each
   created or deleted key. Send only bounded operations, settings, location
   identities, reviews, confirmations and a closed result across the socket.
+  Large registration requests and whole-folder reviews use 16 KiB
+  frames. A yes must identify the complete review on this exchange.
   Reject lost replies without trying another owner. Map failures to
   [safe guidance](../../src/session/storage/failure.rs) before sending.
 - The [owner](../../src/session/storage/owner.rs) moves the handle and

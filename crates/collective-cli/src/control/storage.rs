@@ -9,9 +9,12 @@ pub(super) const HEADER: [u8; 4] = [b'A', VERSION, 0, 0];
 const CREATED: u8 = b'V';
 const DELETED: u8 = b'D';
 const PUBLISHER: u8 = b'P';
-const SAVE: u8 = b'S';
+const FOLDER: u8 = b'S';
+const LARGE_REQUEST: [u8; 4] = [VERSION, FOLDER, 0, 0];
+// 4,096 exclusions of up to 4 KiB, plus locations, settings and framing.
+const MAX_FOLDER_REQUEST: usize = 17 << 20;
 // Two sets of 4,096 paths, up to 4,096 exclusions, and bounded comparisons.
-const MAX_SAVE_REVIEW: usize = 64 << 20;
+const MAX_FOLDER_REVIEW: usize = 64 << 20;
 const REVIEW: Duration = Duration::from_secs(300);
 pub(super) const WINDOW: Duration = Duration::from_secs(900);
 
@@ -26,7 +29,7 @@ pub(crate) enum VaultQuestion {
 pub(crate) enum StorageQuestion {
     Vault(VaultQuestion),
     Publisher(Vec<u8>),
-    Save(Vec<u8>),
+    Folder(Vec<u8>),
 }
 
 impl Attachment {
@@ -43,6 +46,20 @@ impl Attachment {
 }
 
 impl StorageClient {
+    /// Only READY invites a setup decision on this same stream. Any
+    /// ordinary reply ends the exchange, including a failed key lookup.
+    pub(crate) async fn check_setup(&mut self, body: &[u8]) -> io::Result<Option<Reply>> {
+        timeout(REVIEW, async {
+            write_request(&mut self.0, body).await?;
+            let tag = self.0.read_u8().await?;
+            if tag == READY {
+                return Ok(None);
+            }
+            self.finish(tag).await.map(Some)
+        })
+        .await?
+    }
+
     pub(crate) async fn review<T>(&mut self, work: impl Future<Output = T>) -> io::Result<T> {
         timeout(REVIEW, connected(&mut self.0, work)).await?
     }
@@ -64,7 +81,7 @@ impl StorageClient {
         mut confirm: impl AsyncFnMut(StorageQuestion) -> io::Result<bool>,
     ) -> io::Result<Reply> {
         timeout(WINDOW, async {
-            write_body(&mut self.0, VERSION, 0, body).await?;
+            write_request(&mut self.0, body).await?;
             let mut tag = self.0.read_u8().await?;
             // At most one review and two vault changes.
             for _ in 0..3 {
@@ -81,10 +98,10 @@ impl StorageClient {
                         self.0.read_exact(&mut body).await?;
                         StorageQuestion::Publisher(body)
                     }
-                    SAVE => {
-                        let body = read_save_review(&mut self.0).await?;
+                    FOLDER => {
+                        let body = read_chunks(&mut self.0, MAX_FOLDER_REVIEW).await?;
                         binding = Some(Sha256::digest(&body));
-                        StorageQuestion::Save(body)
+                        StorageQuestion::Folder(body)
                     }
                     _ => break,
                 };
@@ -95,17 +112,41 @@ impl StorageClient {
                 }
                 tag = self.0.read_u8().await?;
             }
-            let mut frame = vec![tag];
-            frame.extend(read_bounded(&mut self.0, 3 + MAX_BODY).await?);
-            decode_reply(&frame)
+            self.finish(tag).await
         })
         .await?
     }
+
+    async fn finish(&mut self, tag: u8) -> io::Result<Reply> {
+        let mut frame = vec![tag];
+        frame.extend(read_bounded(&mut self.0, 3 + MAX_BODY).await?);
+        decode_reply(&frame)
+    }
 }
 
-async fn read_save_review(stream: &mut UnixStream) -> io::Result<Vec<u8>> {
+async fn write_request(stream: &mut UnixStream, body: &[u8]) -> io::Result<()> {
+    if body.len() <= MAX_BODY {
+        return write_body(stream, VERSION, 0, body).await;
+    }
+    stream.write_all(&LARGE_REQUEST).await?;
+    write_chunks(stream, body, MAX_FOLDER_REQUEST).await
+}
+
+async fn write_chunks(stream: &mut UnixStream, body: &[u8], limit: usize) -> io::Result<()> {
+    if !(1..=limit).contains(&body.len()) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    stream.write_u32(body.len() as u32).await?;
+    for frame in body.chunks(MAX_BODY) {
+        stream.write_u16(frame.len() as u16).await?;
+        stream.write_all(frame).await?;
+    }
+    Ok(())
+}
+
+async fn read_chunks(stream: &mut UnixStream, limit: usize) -> io::Result<Vec<u8>> {
     let length = stream.read_u32().await? as usize;
-    if !(1..=MAX_SAVE_REVIEW).contains(&length) {
+    if !(1..=limit).contains(&length) {
         return Err(ErrorKind::InvalidData.into());
     }
     let mut body = Vec::new();
@@ -126,6 +167,13 @@ impl Confirmation<'_> {
         self.0.write_u8(READY).await?;
         let mut header = [0; 4];
         timeout(REVIEW, self.0.read_exact(&mut header)).await??;
+        if header == LARGE_REQUEST {
+            let body = timeout(DEADLINE, read_chunks(self.0, MAX_FOLDER_REQUEST)).await??;
+            if body.len() <= MAX_BODY {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            return Ok(Some(body));
+        }
         let [VERSION, 0, hi, lo] = header else {
             return Err(ErrorKind::InvalidData.into());
         };
@@ -166,16 +214,9 @@ impl Confirmation<'_> {
 
     /// A positive answer must name the entire review on this exchange.
     /// Neither a prefix nor a queued bare "yes" authorizes the write.
-    pub(crate) async fn save_review(&mut self, review: &[u8]) -> io::Result<bool> {
-        if !(1..=MAX_SAVE_REVIEW).contains(&review.len()) {
-            return Err(ErrorKind::InvalidInput.into());
-        }
-        self.0.write_u8(SAVE).await?;
-        self.0.write_u32(review.len() as u32).await?;
-        for frame in review.chunks(MAX_BODY) {
-            self.0.write_u16(frame.len() as u16).await?;
-            self.0.write_all(frame).await?;
-        }
+    pub(crate) async fn folder_review(&mut self, review: &[u8]) -> io::Result<bool> {
+        self.0.write_u8(FOLDER).await?;
+        write_chunks(self.0, review, MAX_FOLDER_REVIEW).await?;
         if !self.question_answer().await? {
             return Ok(false);
         }
@@ -201,10 +242,10 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_truncated_or_oversized_save_frame_never_reaches_confirmation() {
+    async fn a_truncated_or_oversized_folder_frame_never_reaches_confirmation() {
         for (total, size) in [
             (MAX_BODY + 1, MAX_BODY + 1),
-            (MAX_SAVE_REVIEW + 1, 1),
+            (MAX_FOLDER_REVIEW + 1, 1),
             (2, 2),
         ] {
             let (mut client, mut owner) = UnixStream::pair().unwrap();
@@ -212,7 +253,7 @@ mod tests {
             owner.write_u16(size as u16).await.unwrap();
             owner.write_u8(1).await.unwrap();
             owner.shutdown().await.unwrap();
-            assert!(read_save_review(&mut client).await.is_err());
+            assert!(read_chunks(&mut client, MAX_FOLDER_REVIEW).await.is_err());
         }
     }
 
@@ -220,10 +261,13 @@ mod tests {
     async fn eof_and_a_yes_for_a_different_review_are_not_approval() {
         for answer in [false, true] {
             let (mut client, mut owner) = UnixStream::pair().unwrap();
-            let show = async { Confirmation(&mut owner).save_review(b"whole tree").await };
+            let show = async { Confirmation(&mut owner).folder_review(b"whole tree").await };
             let reply = async {
-                assert_eq!(client.read_u8().await.unwrap(), SAVE);
-                assert_eq!(read_save_review(&mut client).await.unwrap(), b"whole tree");
+                assert_eq!(client.read_u8().await.unwrap(), FOLDER);
+                assert_eq!(
+                    read_chunks(&mut client, MAX_FOLDER_REVIEW).await.unwrap(),
+                    b"whole tree"
+                );
                 if answer {
                     client.write_u8(1).await.unwrap();
                     client.write_all(&Sha256::digest(b"other")).await.unwrap();

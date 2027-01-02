@@ -95,6 +95,20 @@ fn reader_input(bytes: &[u8]) -> String {
     .to_string()
 }
 
+/// The join itself needs the root. Any subsequent request, even for a
+/// missing file, would make a local operation depend on the reader's peer.
+pub(super) async fn with_root_only_peer(clients: impl AsyncFnOnce(PublicLink) + Send + 'static) {
+    let (root, objects) = join::snapshot();
+    let expected = root.clone();
+    let (dials, requests) = join::publish(objects, move |address| {
+        let link = PublicLink::new(root, "web", address).unwrap();
+        Handle::current().block_on(clients(link));
+    })
+    .await;
+    assert_eq!(dials, 1);
+    assert_eq!(requests, [expected]);
+}
+
 #[test]
 #[ignore = "invoked by the isolated process tests"]
 fn process_entry() {

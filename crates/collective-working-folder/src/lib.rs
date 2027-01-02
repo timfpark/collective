@@ -307,7 +307,12 @@ impl Registry {
     }
 }
 
-fn validate_exclusions(exclusions: &[&str]) -> Result<(), Error> {
+/// Check the fixed paths before asking for consent or opening an account.
+/// Binding also checks each boundary against the live directory.
+pub fn validate_exclusions(exclusions: &[&str]) -> Result<(), Error> {
+    if exclusions.len() > catalog::MAX_EXCLUSIONS {
+        return Err(Error::UnsafePath);
+    }
     for (i, &path) in exclusions.iter().enumerate() {
         let _ = path_components(path).map_err(|_| Error::UnsafePath)?;
         if exclusions[..i].iter().any(|prior| conflict(prior, path)) {

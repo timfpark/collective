@@ -30,6 +30,46 @@ standard error. Check them before typing `y`. Return, end of input or
 An existing verified store needs no setup. Running `init` again cannot
 replace a key, change settings or resize it.
 
+## Register this folder
+
+In a terminal, change to the empty or existing folder where you work.
+[Prepare the key service](#prepare-the-key-service-first) before first use.
+Run `collective create` there. To leave out exact paths, for example:
+
+```sh
+collective create --exclude scratch.txt --exclude drafts
+```
+
+1. **Storage.** On first use check the location, limits and key service.
+   Type `y` to prepare storage. Linux also asks about the vault. Run
+   `collective storage init` separately first to customize limits or
+   supply vault settings as options. A verified store needs no setup.
+   A failed check stops the command; it never offers to replace a key.
+2. **Folder.** Check the resolved folder, included names and file sizes,
+   hidden entries, empty directories and fixed exclusions. Type `y` to
+   register. Keep the folder still during review. If anything changes,
+   check your files and review again.
+
+Return, end of input or `no` declines either question. Declining setup
+writes nothing. Declining registration keeps storage ready. Piped answers,
+redirected prompts and `--non-interactive` cannot approve either step,
+even with a host. Prompts, errors and the receipt go to standard error.
+
+Each `--exclude` names one relative path and everything below it, even
+if the name doesn't exist yet. `drafts` does not match `drafts.txt`.
+Use exact spelling, not patterns. Don't repeat or nest exclusions.
+Use regular files and directories without links. [Name and path limits](../../../../docs/adrs/0018-read-only-filesystem.md#names-and-confinement)
+apply. Review allows 4,096 included entries, 16 MiB of file contents and
+4,096 exclusions. Don't register the same folder twice or nest folders,
+even below an exclusion. Keep [account storage and Linux settings](#paths-and-space)
+outside the folder and the folder outside them.
+
+**Files unchanged. No editions yet.** Add files here or keep editing them
+normally. Only the folder location, identity and exclusions are recorded.
+There's no marker in your folder, no backup, no peer access and no change
+to readers or shares. A separate `share` of a directory **does not apply
+these exclusions**.
+
 ## Prepare the key service first
 
 **macOS:** Use the executable inside the [signed app bundle](../../../../platform/macos/README.md)
@@ -63,10 +103,11 @@ Defaults use the effective user's system home, not shell settings:
 
 `--store-dir <absolute-directory>` selects the account directory, **not**
 its `store/` child. Linux also accepts `--enrollment-file <absolute-file>`.
-Repeat overrides on each storage command. Use dedicated private directories
-(`0700`) and files (`0600`) without links or access control lists on the
-local account volume (APFS with ownership, ext4 or Btrfs). Keep settings
-outside the account directory and both outside folders you share.
+Repeat overrides on `create` and each storage command. Use dedicated
+private directories (`0700`) and files (`0600`) without links or access
+control lists on the local account volume (APFS with ownership, ext4 or
+Btrfs). Keep settings outside the account directory and both outside
+folders you share.
 Changing a directory does not isolate keys. For isolated Linux use,
 specify both overrides and a separate vault.
 
@@ -189,8 +230,8 @@ writes. Both restore and reconciliation default to **no**.
 ## Owners and recovery
 
 `collective status` shows owners without using the key service. Setup,
-status, rotation and retirement use the running foreground host or open
-and close the store themselves. The host keeps one verified store until
+registration, status, rotation and retirement use the running foreground
+host or open and close the store themselves. The host keeps one verified store until
 retirement, loss of access or shutdown.
 `collective stop` releases access, not saved work. On Linux an owner
 without a terminal, or a check with `--non-interactive`, needs an already

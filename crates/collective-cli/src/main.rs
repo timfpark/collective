@@ -35,6 +35,9 @@ Read or share a frozen public snapshot on Linux or macOS:
   shares                    List active shares, not joined readers
   link [--share] <name>     Print an active share's existing link
   host                      Keep readers and shares in this foreground host
+
+Protected local storage on Linux or macOS:
+  create [--exclude <relative-path>]...  Register this folder, without saving files
   storage init              Review protected local storage in a terminal
   storage status            Verify local storage without setting it up
   storage rotate            Change the local storage key or finish pending cleanup
@@ -42,6 +45,8 @@ Read or share a frozen public snapshot on Linux or macOS:
   storage backup <archive> --key-fd <fd>   Export an encrypted account snapshot
   storage restore <archive> --key-fd <fd> --store-dir <new-directory>
   storage reconcile         Check a restored store before enabling writes
+
+Manage sessions or get help:
   status                    See what's running and who owns it
   leave <alias>             Close one reader, not a share
   unshare [name]            Withdraw one share; name it when there are several
@@ -84,8 +89,15 @@ Linux looks in /run/user/<euid>/collective, using /tmp/collective-<euid>
 only if the runtime directory is absent. macOS uses the collective folder
 under the directory reported by '/usr/bin/getconf DARWIN_USER_TEMP_DIR'.
 
+Start a local collection in an empty or existing folder with 'collective create'.
+Review hidden files too. Repeat --exclude for exact paths and their contents.
+These exclusions are fixed. They do not apply to a directory share.
+First use asks separately about protected storage. Registration always needs
+a terminal, never --non-interactive. Use 'collective storage init' first
+to customize setup.
+
 Storage is separate from the preview. To override the account directory,
-repeat --store-dir <absolute-directory> on each storage command.
+repeat --store-dir <absolute-directory> on create and each storage command.
 Check with storage status --non-interactive to
 forbid prompts. Setup, rotation and retirement always need a terminal.
 Stopping or uninstalling never retires storage. Optional init limits:
@@ -250,7 +262,7 @@ fn parse_command(args: impl Iterator<Item = OsString>) -> Result<(Command, bool)
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         Some(
             "host" | "share" | "serve" | "shares" | "link" | "unshare" | "unserve" | "status"
-            | "stop" | "storage",
+            | "stop" | "storage" | "create",
         ) => {
             return Err(UNAVAILABLE);
         }
@@ -259,8 +271,13 @@ fn parse_command(args: impl Iterator<Item = OsString>) -> Result<(Command, bool)
             return Ok((parse_reader(action, args)?, verbose));
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        Some("storage") => {
-            let command = session::storage::Command::parse(args).map_err(CommandError::Usage)?;
+        Some(action @ ("storage" | "create")) => {
+            let command = if action == "create" {
+                session::storage::Command::create(args)
+            } else {
+                session::storage::Command::parse(args)
+            }
+            .map_err(CommandError::Usage)?;
             return Ok((
                 Command::Local(Operation::Storage(Box::new(command))),
                 verbose,

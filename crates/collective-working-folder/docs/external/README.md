@@ -10,6 +10,11 @@ Pass the checked root handle and entry filter to the
 
 ## Open or register
 
+For [`collective create`](../../../collective-cli/docs/external/storage.md#register-this-folder),
+check syntax with `validate_exclusions` before setup. After verifying
+storage, take the catalog's `into_registry()` view and `bind` the proposed
+folder **in memory** for review. This does not persist a registration.
+
 Use the [catalog](../../src/catalog.rs) with the same trusted account
 directory and [protected store](../../../collective-storage-fs/docs/external/README.md#use-the-account-store).
 The store holds the exclusive process lock. Use the owner's write gate
@@ -46,7 +51,8 @@ fails, preserve the files and account for recovery. There is no override.
 For a **new** folder, choose a local volume that reports stable identity
 before registering. A copy cannot recover an existing history. See the
 [compatibility matrix and proposed recovery policy](../internal/identity.md).
-The preview CLI does not open this catalog or offer a rebind command.
+`create` cannot rebind a missing folder. The preview's readers and
+shares never open this catalog.
 
 ## Prepare one save
 

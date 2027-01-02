@@ -135,9 +135,11 @@ or an [enrolled KeePassXC vault on Linux](./crates/collective-storage-fs/docs/ex
 Its SQLite adapter flushes verified objects, metadata, pins and deletions
 together. After an interruption it checks a protected copy before
 recovering the account. It enforces both a logical byte budget and a
-disk limit. The [working-folder catalog](./crates/collective-working-folder/README.md)
-uses protected account records to recognize a folder after restart and
-keep each local edition number tied to its original commit. The internal
+disk limit. [Run `collective create`](./crates/collective-cli/docs/external/storage.md#register-this-folder)
+in an empty or existing folder to register it without saving or sharing
+files. The [working-folder catalog](./crates/collective-working-folder/README.md)
+keeps the location, directory identity and fixed exclusions in protected
+account records outside the folder. The internal
 [save operation](./crates/collective-cli/docs/internal/README.md#saving-and-recovering)
 checks a whole folder against its last saved edition and keeps the reviewed
 files, history and protection against eviction together. The separate
@@ -146,8 +148,7 @@ can prepare, verify and back up a protected account store, rotate its
 local key or permanently retire that store after confirmation. An
 offline restore uses a new location and key and stays read-only until
 the original history and folder identities can be checked. No command
-yet registers a folder or saves an edition. The preview needs no storage
-setup.
+yet saves an edition. The preview needs no storage setup.
 The [storage parity check](./crates/collective-parity/docs/external/storage-parity.md)
 compares the same public test objects in memory, in simulation and on
 disk. It interrupts real SQLite writes using disposable keys, not a
