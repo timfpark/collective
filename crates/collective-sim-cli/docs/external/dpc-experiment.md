@@ -20,7 +20,8 @@ run or independent review took place.
 
 The [DPC-6a implementation check](./dpc-implementation-path.md) found
 matching Brotli and recipient examples but no maintained second-language
-CTX decoder. Screen a replacement before reviewing the combination.
+CTX decoder. The [replacement screen](./dpc-implementation-path.md#draft-aegis-256-path)
+proposes a separate trial. None of the CTX results below measures it.
 
 ### Isolated local measurements
 
