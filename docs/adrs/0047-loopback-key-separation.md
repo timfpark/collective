@@ -18,9 +18,7 @@ subsystems:
 
 ## Decision summary
 
-Status: Proposed. Amendment to [ADR 0043](./0043-direct-loopback-sessions.md)
-pending independent security review and human acceptance in
-[#702](https://github.com/timfpark/collective/issues/702).
+Status: Accepted; amends [ADR 0043](./0043-direct-loopback-sessions.md)
 
 **Keep two keys. Qualify a serving signature tied to the TLS connection.**
 Maya reveals what she wants as soon as she sends a content identifier
@@ -36,9 +34,11 @@ Collective exchange **inside TLS, before HTTP**. Sam signs the selection
 and a value both sides derive from this connection (a *channel binding*).
 Maya verifies it with the serving key she confirmed independently.
 
-**This is a proposal, not a qualified protocol.** It would change only
-the serving proof in Q1 and the corresponding [gate for #556](./0043-direct-loopback-sessions.md#what-blocks-556).
-ADR 0043 governs until acceptance. Then #650 must qualify the binding
+**This amendment is accepted, not a qualified protocol.** It replaces only
+the serving proof in Q1 of [ADR 0043](./0043-direct-loopback-sessions.md#prove-the-separate-serving-key)
+and updates the corresponding [qualification gate for #556](./0043-direct-loopback-sessions.md#what-blocks-556).
+ADR 0043's TLS endpoint checks, Q2 through Q4 and required traces remain
+in force. #650 must now specify and independently qualify the binding
 before #556 can start. Track RFC 9261 separately in #649, not as a
 prerequisite or a fallback.
 
@@ -206,7 +206,8 @@ on this connection from authorizing even the first read.
    only this anchor, never system or handshake roots. Keep normal chain
    and signature checks. Separately check CA status and signing usage,
    direct non-CA issuance, server authentication and digital signature
-   usage, dates, algorithms, known revocations and exact adapter SPKI.
+   usage, dates, algorithms, known revocations without online lookups
+   and exact adapter SPKI.
    Use [`ServerName::IpAddress`](https://docs.rs/rustls-pki-types/1.16.0/rustls_pki_types/enum.ServerName.html#variant.IpAddress)
    and the exact IP subject alternative name (SAN), no DNS or server
    name indication. Maya's [remote](https://docs.rs/tokio/1.55.0/tokio/net/struct.TcpStream.html#method.peer_addr)
@@ -311,27 +312,62 @@ already sent bytes cannot be recalled.
 
 ## Review and handoff
 
-No review or conformance pass is claimed. Record the reviewer, exact
-revision, verdict, limitations and resolution of findings at each gate.
-Missing evidence, disagreement or an unproved property means **stop**.
-Closing an issue is not a pass.
+No wire conformance or implementation pass is claimed here. Record the
+reviewer, exact revision, verdict, limitations and resolution of findings
+at each gate. Missing evidence, disagreement or an unproved property means
+**stop**. Closing an issue is not a pass.
 
 1. **[#702](https://github.com/timfpark/collective/issues/702), human
-   decision.** Independently review the security of this amendment,
-   including key separation, what each side knows on lost confirmation
-   and the same-address revision change. Only human acceptance of the
-   reviewed amendment permits specification and qualification.
+   decision (passed 2027-01-01).** Independent security review of commit
+   `fc4e8e971d3ef3ba84b7ff81bf33e0e96c009270` (`docs/adrs/0047-loopback-key-separation.md`
+   blob `ea6563ee2c317c435c2752ccd92a41474b9b539f`) by `security-review`
+   with human acceptance (`@tpark_microsoft`).
+   - **Verdict:** Approved with caveats (0 blocking findings; 7
+     non-blocking invariants carried forward into `#650`).
+   - **Limitations:** Design-level manual adversarial and cryptographic
+     state-machine inspection only. No concrete wire format, byte-level
+     parser or implementation exists yet to audit; no symbolic prover or
+     runtime TLS stack tests were executed. Security properties depend on
+     the explicit single-machine numeric-loopback, anonymous-reader,
+     memory-only, trusted-clock scope.
+   - **Resolution of findings:** Local-only revocation checks without
+     online lookups are clarified above; all seven non-blocking review
+     invariants (explicit Step 3/4 exchange binding and causal linkage,
+     exact unbuffered framing across Step 4 to HTTP/1.1 handoff,
+     server `send_half_rtt_data = false` / SNI rejection / both-end TLS
+     1.3 post-handshake checks, verifier key-distinctness and single-leaf
+     `pathLenConstraint=0` checks, local-only revocation checks, disjoint
+     domain-separation prefixes / canonical fixed-or-length-prefixed
+     signed bytes / strict Ed25519 profile / IPv4-mapped IPv6 rejection,
+     and serialization of Sam's Step 4 write/flush with invalidation) are
+     mandatory inputs to `#650` below. `#650` is unblocked for
+     specification and qualification; `#556` remains blocked until `#650`
+     passes independent review.
 2. **[#650](https://github.com/timfpark/collective/issues/650), binding
    qualification.** Specify names, signatures, exact contact identity,
    history, withdrawal, certificate and adapter binding, ALPN, canonical
    signed bytes, bounded framing, order, confirmations, failures and HTTP
-   handoff in a versioned language-neutral specification. Demonstrate
-   success and refusal on the locked stack with synthetic inputs. Rust
-   and an independent second language must agree on exact bytes, verdicts
-   and first failures for positive, boundary, malformed, substitution and
-   replay vectors. Include lost confirmations, cancellation and a move
-   during setup or between acceptance and writing. Independently review
-   the exact binding and evidence. No product wiring.
+   handoff in a versioned language-neutral specification. Close every
+   `#702` carry-forward invariant: distinct message tags and explicit
+   exchange binding/causal linkage for Steps 3 and 4 (never transmitting
+   or keying on `tls-exporter`); exact unbuffered framing across the
+   Step 4 to HTTP/1.1 handoff; server `send_half_rtt_data = false`,
+   ClientHello SNI rejection and both-end TLS 1.3 `HandshakeKind::Full`
+   and ALPN post-handshake checks; verifier key-distinctness across
+   serving, CA and adapter keys plus single-leaf `pathLenConstraint=0`
+   checks; strictly local revocation checks with zero online lookups;
+   disjoint domain-separation prefixes across contacts, withdrawals and
+   serving proofs, canonical fixed-width or length-prefixed signed bytes
+   with fixed-length CSPRNG challenges and exact RFC 9266 parameters,
+   strict Ed25519 verification profile and IPv4-mapped IPv6 rejection; and
+   serialization of Sam's Step 4 write/flush with invalidation.
+   Demonstrate success and refusal on the locked stack with synthetic
+   inputs. Rust and an independent second language must agree on exact
+   bytes, verdicts and first failures for positive, boundary, malformed,
+   substitution and replay vectors. Include lost confirmations,
+   cancellation and a move during setup or between acceptance and
+   writing. Independently review the exact binding and evidence. No
+   product wiring.
 3. **[#556](https://github.com/timfpark/collective/issues/556), implementation
    only after reviewed qualification.** [#635](https://github.com/timfpark/collective/issues/635)
    and [#642](https://github.com/timfpark/collective/pull/642) resolved the

@@ -36,7 +36,7 @@ pool, private admission, Tor or Iroh. It changes no command or default.
 
 This test uses RFC 9266 channel binding, not TLS Exported Authenticators.
 See the [RFC 9261 discovery report](../../../../docs/direct-loopback-rfc9261-qualification.md).
-Passing this test does not qualify [ADR 0047's proposed exchange](../../../../docs/adrs/0047-loopback-key-separation.md#one-exchange-before-http)
+Passing this test does not qualify [ADR 0047's exchange](../../../../docs/adrs/0047-loopback-key-separation.md#one-exchange-before-http)
 or its checks before signing and before HTTP.
 
 **Human review required before merge.** Follow
