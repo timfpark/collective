@@ -16,6 +16,11 @@ separate grants. The [registry](./public-object-read-v1.md#operation-and-peer-wi
 is independent of every stored format below. The preview still uses
 draft `0x81`.
 
+The [loopback binding candidate](./candidate-loopback-v1.md) proposes
+how to confirm a server and its current contact inside TLS **before**
+HTTP. Its [offline examples](../vectors/candidate-loopback-v1/README.md)
+are unqualified. No assignment, listener or change to `v1.object.get`.
+
 ## Specifications
 
 | Specification | Stability | Scope |

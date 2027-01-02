@@ -3,12 +3,14 @@
 
 extern crate alloc;
 
+#[path = "support/ed25519.rs"]
+mod ed25519;
 #[path = "../../collective-object/tests/support/public_collection.rs"]
 mod fixtures;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aws_lc_rs::signature::{ED25519 as PURE_ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use collective_object::public_collection::{
     Authority, Endorsement, Error, Evidence, Failure, Fault, Head, Key, Linkage, Outcome, Policy,
     Reader, Request, Signature, Step, collection_id,
@@ -18,30 +20,12 @@ use collective_object::{
     ObjectBounds, POLICY_ENDORSEMENT_SIGNING_DOMAIN, SIGNED_HEAD_SIGNING_DOMAIN,
     decode_commit_object,
 };
-use curve25519_dalek::edwards::CompressedEdwardsY;
-use curve25519_dalek::scalar::Scalar;
+use ed25519::{canonical_point, verify};
 use fixtures::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const PROOF_BYTES: usize = 64 * 1024 * 1024;
-
-fn canonical_point(bytes: &[u8; 32]) -> bool {
-    let encoded = CompressedEdwardsY(*bytes);
-    encoded
-        .decompress()
-        .is_some_and(|point| point.compress() == encoded && !point.is_small_order())
-}
-
-fn verify(key: &Key, input: &[u8], signature: &Signature) -> bool {
-    let (r, s) = signature.split_at(32);
-    canonical_point(key)
-        && canonical_point(r.try_into().unwrap())
-        && bool::from(Scalar::from_canonical_bytes(s.try_into().unwrap()).is_some())
-        && UnparsedPublicKey::new(&PURE_ED25519, key)
-            .verify(input, signature)
-            .is_ok()
-}
 
 #[test]
 fn pure_ed25519_inputs_and_strict_point_checks() {

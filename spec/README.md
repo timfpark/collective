@@ -34,6 +34,77 @@ reconstructs the objects from their fields and checks history walks and
 the first failure of each negative example. No package install, Rust build
 or network access is needed. [The full check](../tools/check) runs both suites.
 
+## Check the loopback binding candidate
+
+**Unqualified, human merge required.** The [v1 proposal](./formats/candidate-loopback-v1.md)
+lets an anonymous reader check a server and its current signed contact
+before sending an object request. It reserves nothing. It does not change
+[public object reads](#check-public-object-reads) or enable a listener.
+The [seven review requirements](./vectors/candidate-loopback-v1/README.md#seven-review-requirements)
+separate byte checks from the locked-stack work in #745. Only #650 can
+record independent security review and human acceptance. #556 remains
+blocked. Stop on disagreement or missing support; recheck changed inputs.
+
+From the repository root, run the [independent Node.js reader](./verifiers/loopback.mjs)
+and [Rust test target](../crates/collective-parity/tests/candidate_loopback_v1/main.rs)
+on the same [synthetic examples](./vectors/candidate-loopback-v1/README.md):
+
+```sh
+node --test spec/verifiers/loopback.test.mjs
+cargo test --locked --offline -p collective-parity --test candidate_loopback_v1
+./tools/check-spec-conformance
+./tools/check
+```
+
+### Loopback candidate evidence for #744
+
+Base `7d310de9fa710cd9ac44a8bd7e05b23fa10a6cc8` includes the accepted
+[ADR 0047](../docs/adrs/0047-loopback-key-separation.md) from #732.
+Rust and Cargo 1.100.0 used aws-lc-rs 1.20.0 and curve25519-dalek 5.1.1.
+The [Node.js suite](./verifiers/loopback.test.mjs) ran on 26.15.1
+(OpenSSL 4.1.1). Its author worked from the specification and examples,
+using built-ins and the independent [Ed25519 verifier](./verifiers/ed25519.mjs)
+without reading, generating from or invoking Rust.
+
+Both reproduced the exact valid bytes and agreed on all first failures:
+52 signed records (11 valid), 18 leaf certificates (9 valid), 37
+decisions in 11 histories, five complete exchanges and 109 setup cases
+over 52 frame files. Six cases reached the next authorization check,
+103 stopped earlier. These are offline results on supplied observations,
+not evidence of a TLS handshake, scheduling, HTTP writes or authorization.
+The locked versions of rustls (0.23.49) and tokio-rustls (0.26.6)
+still need demonstration in #745.
+
+Identify these inputs by SHA-256, not issue status. Both checks pin
+the manifest before reading examples; it binds the specification and
+every binary. For file sets, hash the checksum lines including paths
+and line feeds in the order below.
+
+| Input | SHA-256 |
+| --- | --- |
+| `candidate-loopback-v1.md` | `a894ef1bb8e9c39bde1896661bfbb2a1d1ccfa7fdbe15c91c90ce09ae64c302e` |
+| `manifest.json` | `8b1cec977c09c8a81f5f88d97eb90b477228b99d4e77e11a5ff25637429eb24c` |
+| 122 binaries (checksum lines) | `bcc476b67bffc016edcfda7feecdf0d023cd51bba86ade6c6cdacaeaad6b3d16` |
+| `Cargo.lock` | `526d1878187aa2c9c0bb551444b7ef135f298e2aa164c4f123ca72020d7c1c1a` |
+| Rust test sources | `b588463d1ba0dc6375605c489212dc415ac1a11575ab6b30b2b19b7d7eee0f67` |
+| Node.js verifier and test sources | `3a25cf982a2b01379e35566fbabc3fb2803043e5e948b39ed3c316febf027c46` |
+
+```sh
+node -p '[process.versions.node, process.versions.openssl]'
+rustc --version
+cargo --version
+export LC_ALL=C
+shasum -a 256 crates/collective-parity/tests/candidate_loopback_v1/*.rs \
+  crates/collective-parity/tests/support/ed25519.rs | shasum -a 256
+shasum -a 256 spec/verifiers/ed25519.mjs spec/verifiers/loopback*.mjs |
+  shasum -a 256
+shasum -a 256 Cargo.lock spec/formats/candidate-loopback-v1.md
+cd spec/vectors/candidate-loopback-v1
+shasum -a 256 manifest.json
+find records leaves frames -type f -name '*.bin' | sort |
+  xargs shasum -a 256 | shasum -a 256
+```
+
 ## Check public filesystem v1
 
 The [public filesystem](./formats/public-filesystem-v1.md) specifies

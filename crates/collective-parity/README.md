@@ -32,7 +32,9 @@ registration and reopen retained editions in another process.
 
 The [offline collection test](./docs/external/README.md#public-collection-v1)
 verifies synthetic Ed25519 signatures and replays public collection v1
-proofs through `collective-object`. It adds no command.
+proofs through `collective-object`. A separate
+[loopback candidate check](./docs/external/README.md#loopback-binding-candidate)
+compares setup bytes offline. Neither adds a command.
 
 - [Running the checks](./docs/external/README.md)
 - [Wiring and cleanup](./docs/internal/README.md)
