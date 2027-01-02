@@ -77,10 +77,11 @@ of another offer changes that permission.*
 examples below. Preparing storage does not register the folder, and
 declining registration leaves a prepared store intact.*
 
-*ADR 0049 proposes one exception after losing the computer. Transfer
-an enrolled local history to a newly verified folder only with proof
-of the last save and exclusive writer authority. Ordinary copies and
-remounts do not qualify. Never rebind during folder discovery.*
+*ADR 0049 proposes a new working copy from a verified backup of Sam's
+own history. Give the folder a new identity but keep the saved editions
+and their numbers. The next save builds on the recovered edition.
+This is neither a files-only copy from a reader nor a way to rebind
+a missing folder during discovery.*
 
 ## A volunteer's first correction
 

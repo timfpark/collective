@@ -67,6 +67,12 @@ when Sam's computers are offline.
 
 ## Our goals
 
+**Git's data model, not Git's user experience.** A collection is a body of
+work, not the computer it lives on. Anyone with an authorized copy should
+be able to build on it offline without managing branches or overwriting
+someone else's work. Only an authorized publisher can choose the next
+release for followers. Sharing files from a computer is a separate choice.
+
 - **Share the cost of hosting.** Let each participant decide how much storage
   to contribute and which data to keep close. No one should have to host a
   complete copy to participate.

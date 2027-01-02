@@ -44,10 +44,10 @@ user's ordinary files, make public data private on the wire or change the
 platforms. Keep Linux enrollment settings outside the store. Unattended
 access can reopen an existing store, never provision one.*
 
-*ADR 0049 proposes how to reconcile without the original computer.
-Only a separately witnessed history can transfer to a new writer.
-The archive and fresh local key alone never establish the latest save
-or authorize a new folder binding.*
+*ADR 0049 proposes keeping the restore read-only when the original
+computer is lost. With separate consent, use the verified editions in
+a new working copy in a different protected store. This neither clears
+the restore's write block nor restores publishing or serving authority.*
 
 ## Why protect a public book?
 

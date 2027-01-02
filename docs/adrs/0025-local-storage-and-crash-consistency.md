@@ -46,10 +46,10 @@ loopback addresses only. Reject private and Tor-only inputs before dialing.
 release, not the folder's pending tip or saved base. The same recovery
 and flush requirements apply.*
 
-*ADR 0049 proposes an additional condition only for histories enrolled
-for continuation after computer loss. Before acknowledging a change,
-require the independent witness and the flushed local decision to agree.
-Block further changes while either outcome is uncertain.*
+*ADR 0049 proposes applying the same durability rule to a new working
+copy. Install the verified history, pins, folder binding and saved base
+together before allowing a save. Serialize writes within each store.
+Independent copies can save different successors to the same edition.*
 
 ## What must survive?
 
