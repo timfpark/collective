@@ -178,6 +178,68 @@ the [exhaustive safety checks](./reconnect-experiment.md#bounded-privacy-fixture
 and independent human review separate. Live calibration would require
 separate authorization.
 
+## Simulated holders and publishers
+
+Can two sampled peers link services in unrelated collections to one
+simulated machine? Can they match a new publication to its author's
+serving identity? Run the two [ADR 0012 estimates](../../../../docs/adrs/0012-threat-model-and-privacy-goals.md#2b-sampled-passive-observer-attribution-estimators)
+separately from reader privacy and the [exhaustive audits](./reconnect-experiment.md#bounded-privacy-fixture):
+
+```sh
+dir=$(mktemp -d "$TMPDIR/role-privacy.XXXXXX") && (
+  set -e
+  for study in holder-privacy-v1 publisher-privacy-v1; do
+    cargo run --locked -q -p collective-sim-cli -- product-evidence collect \
+      --case "$study" --suite pr_smoke --output "$dir/$study.json"
+    cargo run --locked -q -p collective-sim-cli -- product-evidence validate \
+      --case "$study" --suite pr_smoke --candidate "$dir/$study.json"
+  done
+)
+```
+
+`pr_smoke` uses five ordered seeds on `direct` and simulated `tor`.
+Use `--suite nightly` in both commands for the 20 public Full seeds and
+separate `dual` results. Each seed samples one peer in each group of ten.
+Only those peers' own verified replies and incoming announcements inform
+the estimates. No real people, traffic, live Tor, stem relay or Holdout.
+
+**Holders.** On `tor`, compare a Tor-only public service with an admitted
+private service. On `dual`, compare direct and Tor-only public services.
+`direct` alone has one scope: **unsupported**, not a pass. Fourteen
+machines serve both collections. Four others serve just one each. Of the
+14 eligible unordered pairs, the sample sees both names of four. The
+model links only unique matches across five response times, classified
+as fast, medium or slow. A constant pattern is not enough.
+A false link between different machines lowers `holder_link_precision`
+but earns no credit in `cross_collection_holder_link_rate` (correct / 14).
+
+**Publishers.** Each seed announces 40 new editions and 40 separate
+membership changes. A page, root, commit and co-published access envelope
+count **once**. A later envelope for the same commit is a new event.
+Keep 20 declined announcements and 20 deadlines before delivery in the
+80 events. A retry after a late acknowledgement adds traffic, not a vote.
+Use the first arrival only. Match a direct address label to a verified
+service, or on simulated Tor require one service that replied to that
+listener in the preceding 1.5 seconds. On `dual` ten listeners use each
+route. Divide correct guesses by all 80 for `publisher_origin_traceability_rate`,
+by predictions for `publisher_attribution_precision` and by the six
+observed events for `observed_pub_attribution_rate`.
+
+On the main rate row, `result.population` totals evaluation counts only.
+`coverage` is observed / eligible. `abstentions` includes unseen cases.
+For holders, count eligible pairs not linked. `candidate_abstentions`
+counts unlinked combinations of **observed** names, including those on
+different machines. Inspect `observations[].holder`
+or `observations[].publisher` for each seed's `activity`, `requests` and
+population under `evaluation` and `calibration`.
+
+Each profile must make predictions and get at most 5% wrong on disjoint
+calibration seeds starting at 10200. `result.calibration.controls` shows
+what happens with unrelated owners or withheld evidence. No eligible
+pairs means a null rate. No guesses means null precision. Neither the
+controls nor exact replays add samples. These advisory reports cannot
+establish anonymity or replace independent human review.
+
 ## Retained access and revocation
 
 Can a former reader see a correction? Can a helper read the files just by

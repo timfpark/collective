@@ -10,6 +10,7 @@ mod plan;
 mod preview;
 mod reader;
 mod report;
+mod roles;
 mod synthetic;
 #[cfg(test)]
 mod tests;

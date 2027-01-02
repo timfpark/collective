@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Error, Json, access, digest, fairness, membership, object, preview, reader, synthetic,
+    Error, Json, access, digest, fairness, membership, object, preview, reader, roles, synthetic,
 };
 use crate::cli::CliError;
 use crate::compare::json_helpers::is_sha256_hex;
@@ -51,6 +51,8 @@ pub(super) enum Case {
     PublicPreviewV1,
     AccessRevocationV1,
     ReaderPrivacyV1,
+    HolderPrivacyV1,
+    PublisherPrivacyV1,
     MembershipV1,
     FairnessV1,
 }
@@ -63,6 +65,8 @@ impl Case {
             preview::ID => Ok(Self::PublicPreviewV1),
             access::ID => Ok(Self::AccessRevocationV1),
             reader::ID => Ok(Self::ReaderPrivacyV1),
+            roles::HOLDER => Ok(Self::HolderPrivacyV1),
+            roles::PUBLISHER => Ok(Self::PublisherPrivacyV1),
             membership::ID => Ok(Self::MembershipV1),
             fairness::ID => Ok(Self::FairnessV1),
             _ => Err(CliError::new("unregistered product evidence case")),
@@ -76,6 +80,8 @@ impl Case {
             Self::PublicPreviewV1 => preview::plan(suite)?,
             Self::AccessRevocationV1 => access::plan(suite)?,
             Self::ReaderPrivacyV1 => reader::plan(suite)?,
+            Self::HolderPrivacyV1 => roles::plan(suite, roles::Study::Holder)?,
+            Self::PublisherPrivacyV1 => roles::plan(suite, roles::Study::Publisher)?,
             Self::MembershipV1 => membership::plan(suite)?,
             Self::FairnessV1 => fairness::plan(suite)?,
         };

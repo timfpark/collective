@@ -132,6 +132,15 @@ Reconstruct every companion, interval and offline null from that row
 on read. See the [report guide](../external/reports.md#simulated-reader-linkability)
 and run `cargo test --locked -p collective-sim-cli --bin collective-sim-cli reader_privacy`.
 
+The [two role registrations](../../src/compare/product/roles.rs) use the
+same primary-row projection with independent calibration by study and
+profile. Recheck the full schedule, sample coverage, deadlines and
+negative controls before accepting a rate. The direct-only holder rows
+are unsupported by design. Never supply a guess from the machine roster
+or infer a publication from the number of objects. See the
+[report guide](../external/reports.md#simulated-holders-and-publishers)
+and run `cargo test --locked -p collective-sim-cli --bin collective-sim-cli role_privacy`.
+
 The [membership registration](../../src/compare/product/membership.rs)
 checks the cold first two reads, 14 local repeats, wire charges and idle
 windows against the fixed [switch schedule](../../src/filesystem/corpus/membership/operations.rs).
