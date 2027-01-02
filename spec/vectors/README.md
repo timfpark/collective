@@ -10,6 +10,7 @@ crates and independent decoders verify against these vectors
 
 | Suite | Specification | Coverage |
 | --- | --- | --- |
+| [`candidate-loopback-v1/`](./candidate-loopback-v1/README.md) | [`candidate-loopback-v1.md`](../formats/candidate-loopback-v1.md) | Unqualified: signed contacts, certificates, four setup frames, history, substitution, replay and first refusals |
 | [`public-object-read-v1/`](./public-object-read-v1/README.md) | [`public-object-read-v1.md`](../formats/public-object-read-v1.md) | Peer request framing, exact replies from the frozen object suite, profile isolation and fault attribution |
 | [`public-collection-read-v1/`](./public-collection-read-v1/README.md) | [`public-collection-read-v1.md`](../formats/public-collection-read-v1.md) | Approved policy and head pages, exact commit calls, catch-up, gaps, replay, stale heads, conflicts and denials |
 | [`public-object-v1/`](./public-object-v1/README.md) | [`public-object-v1.md`](../formats/public-object-v1.md) | Frozen public bytes, blind relay, mixed schemas, limits, retired identifiers and ordered failures |

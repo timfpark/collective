@@ -9,6 +9,17 @@ using the [library verifier](../../../collective-object/src/public_collection/ve
 not a test callback. Compare the signed floor, proven body and retained
 votes separately. None establishes a readable directory.
 
+## Loopback binding candidate
+
+The [offline target](../../tests/candidate_loopback_v1/main.rs) pins the
+[candidate examples](../../../../spec/vectors/candidate-loopback-v1/README.md).
+Check [signed bodies and history](../../tests/candidate_loopback_v1/contact.rs),
+[certificate bytes](../../tests/candidate_loopback_v1/certificate.rs) and
+[exchange order](../../tests/candidate_loopback_v1/exchange.rs) separately.
+Only [strict signature checks](../../tests/support/ed25519.rs) are shared
+with the collection test. Injected channel bytes and guard observations
+are not TLS, concurrency or HTTP evidence.
+
 ## Protected storage
 
 - [Trace](../../tests/storage_parity/trace.rs): Specify expected snapshots

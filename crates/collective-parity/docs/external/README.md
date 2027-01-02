@@ -8,6 +8,14 @@ updates. The [synthetic examples](../../../../spec/vectors/public-collection-v1/
 use no live account, peer, clock or user keys. They exercise the
 library, not publication or delivery.
 
+## Loopback binding candidate
+
+Run `cargo test --locked --offline -p collective-parity --test candidate_loopback_v1`
+and the [independent Node.js checks](../../../../spec/README.md#check-the-loopback-binding-candidate)
+on the same public examples. These compare bytes and decisions without
+opening a TLS connection. Neither this unqualified proposal nor the
+separate test bindings below authorize a listener or #556.
+
 ## Protected storage and crash recovery
 
 Run `cargo test --locked -p collective-parity --test storage_parity` for
