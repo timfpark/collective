@@ -20,7 +20,8 @@ subsystems:
 Status: Accepted; amended 2026-12-29 by
 [ADR 0030](./0030-provisional-macos-storage-trial-and-no-winner-stop.md)
 and [ADR 0031](./0031-select-sqlite-wal-for-local-storage.md);
-amended 2026-12-29 by [ADR 0033](./0033-public-releases-and-local-history.md)
+amended 2026-12-29 by [ADR 0033](./0033-public-releases-and-local-history.md);
+amended 2027-01-01 by [ADR 0050](./0050-resuming-local-saves.md) (proposed)
 
 **Say "saved on this computer" only when the edition can be reopened
 offline after a crash.** The bytes, the pin that keeps them and the entry
@@ -44,6 +45,11 @@ loopback addresses only. Reject private and Tor-only inputs before dialing.
 *Under ADR 0033, publishing a selected edition consumes only the pending
 release, not the folder's pending tip or saved base. The same recovery
 and flush requirements apply.*
+
+*ADR 0050 proposes applying the same durability rule to a new working
+copy. Install the verified history, pins, folder binding and saved base
+together before allowing a save. Serialize writes within each store.
+Independent copies can save different successors to the same edition.*
 
 ## What must survive?
 
