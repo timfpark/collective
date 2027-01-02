@@ -3,10 +3,12 @@
 //! result, qualification, safety verdict or total.
 
 use super::plan::{Metric, Plan, Schedule};
-use super::{Error, Json, access, digest, fairness, membership, object, preview, reader, roles};
+use super::{
+    Error, Json, access, digest, fairness, membership, object, preview, reader, resilience, roles,
+};
 use crate::compare::json_helpers::{
-    reject_unknown_keys, require_array, require_bool, require_field, require_object,
-    require_sha256_hex, require_str, require_u64,
+    parse_u64_pairs, reject_unknown_keys, require_array, require_bool, require_field,
+    require_object, require_sha256_hex, require_str, require_u64,
 };
 use crate::compare::{
     DEFAULT_BOOTSTRAP_RESAMPLES, DEFAULT_BOOTSTRAP_SEED, MetricDirection, MetricStatus, MetricUnit,
@@ -23,16 +25,16 @@ pub(super) struct Build {
     pub control: bool,
 }
 
+pub(super) fn is_git_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 impl Build {
     fn parse(value: &Json) -> Result<Self, Error> {
         let obj = require_object(value, "build")?;
         let revision = require_str(obj, "revision", "build")?;
         let git_id = revision.strip_suffix("-dirty").unwrap_or(revision);
-        if !matches!(git_id.len(), 40 | 64)
-            || !git_id
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
+        if !is_git_id(git_id) {
             return Err("invalid build revision".into());
         }
         Ok(Self {
@@ -118,12 +120,12 @@ impl Summary {
         }
     }
 
-    pub fn json(&self, unit: MetricUnit) -> Json {
+    pub fn json(&self, metric: &Metric) -> Json {
         let mut summary = object([
-            ("median", value(unit, self.median)),
-            ("p25", value(unit, self.p25)),
-            ("p75", value(unit, self.p75)),
-            ("worst", value(unit, self.worst)),
+            ("median", value(metric, self.median)),
+            ("p25", value(metric, self.p25)),
+            ("p75", value(metric, self.p75)),
+            ("worst", value(metric, self.worst)),
         ]);
         if let (Some([low, high]), Json::Object(fields)) = (self.median_ci95, &mut summary) {
             fields.insert(
@@ -149,10 +151,11 @@ pub(super) fn in_units(unit: MetricUnit, p: RatioPair) -> f64 {
     }
 }
 
-fn value(unit: MetricUnit, p: RatioPair) -> Json {
-    match unit {
+fn value(metric: &Metric, p: RatioPair) -> Json {
+    match metric.unit {
         MetricUnit::Bytes | MetricUnit::Count => Json::uint(p.numerator),
-        _ => Json::float(in_units(unit, p)),
+        MetricUnit::Rate if resilience::is_shift(metric) => Json::float(resilience::points(p)),
+        unit => Json::float(in_units(unit, p)),
     }
 }
 
@@ -170,10 +173,19 @@ struct Totals {
     completed: u128,
     numerator: u128,
     denominator: u128,
+    clean_numerator: u128,
+    clean_denominator: u128,
 }
 
 impl Totals {
-    fn json(&self, unit: MetricUnit) -> Json {
+    fn json(&self, metric: &Metric) -> Json {
+        let total = |clean, observed| {
+            if resilience::is_shift(metric) {
+                Json::Array(vec![Json::uint128(clean), Json::uint128(observed)])
+            } else {
+                Json::uint128(observed)
+            }
+        };
         object([
             ("checked", Json::uint128(self.checked)),
             ("eligible", Json::uint128(self.eligible)),
@@ -182,11 +194,11 @@ impl Totals {
                 "failed_attempts",
                 Json::uint128(self.eligible - self.completed),
             ),
-            ("numerator", Json::uint128(self.numerator)),
+            ("numerator", total(self.clean_numerator, self.numerator)),
             (
                 "denominator",
-                if matches!(unit, MetricUnit::Rate | MetricUnit::Ratio) {
-                    Json::uint128(self.denominator)
+                if matches!(metric.unit, MetricUnit::Rate | MetricUnit::Ratio) {
+                    total(self.clean_denominator, self.denominator)
                 } else {
                     Json::Null
                 },
@@ -261,6 +273,26 @@ fn inspect(
     totals.eligible += u128::from(eligible);
     totals.completed += u128::from(completed);
     let raw = require_field(data, "raw", ctx)?;
+    if raw.is_null() && metric.rebaseline_id == resilience::ID {
+        if eligible != 0 && completed == eligible {
+            return Err(format!("{ctx}: missing paired measurement").into());
+        }
+        let state = if completed < eligible {
+            Outcome::Censored
+        } else {
+            Outcome::Unmeasurable
+        };
+        return Ok((state, None));
+    }
+    if resilience::is_shift(metric) {
+        let rates = parse_u64_pairs(raw, 2, ctx)?;
+        let (clean, degraded) = (rates[0], rates[1]);
+        totals.clean_numerator += u128::from(clean.numerator);
+        totals.clean_denominator += u128::from(clean.denominator);
+        totals.numerator += u128::from(degraded.numerator);
+        totals.denominator += u128::from(degraded.denominator);
+        return Ok((Outcome::Measured, Some(resilience::shift(clean, degraded)?)));
+    }
     let kind = metric.raw_kind()?;
     // An empty class has no denominator, not a censored completion time.
     let censored = !(eligible == 0 && kind == RawMetricKind::RatioBytes)
@@ -325,6 +357,7 @@ fn observation_input(plan: &Plan) -> &'static str {
         roles::PUBLISHER => "publisher",
         membership::ID => "membership",
         fairness::ID => "fairness",
+        resilience::ID => "resilience",
         _ => "sample",
     }
 }
@@ -357,12 +390,18 @@ fn primary_samples(plan: &Plan, rows: &[Row<'_>], metric: &Metric) -> Result<Vec
         .collect()
 }
 
+#[derive(Default)]
+struct Runs {
+    fairness: fairness::Runs,
+    resilience: resilience::Runs,
+}
+
 impl<'a> Row<'a> {
     fn reduce(
         plan: &Plan,
         metric: &'a Metric,
         build: &Build,
-        runs: &mut fairness::Runs,
+        runs: &mut Runs,
         input: impl Fn(usize, u64) -> Result<Json, Error>,
     ) -> Result<Self, Error> {
         let ids = metric.ids(plan);
@@ -370,7 +409,7 @@ impl<'a> Row<'a> {
             && (sampled(plan)
                 || matches!(
                     plan.id,
-                    preview::ID | access::ID | membership::ID | fairness::ID
+                    preview::ID | access::ID | membership::ID | fairness::ID | resilience::ID
                 ))
         {
             return Err("this case has no synthetic control".into());
@@ -412,7 +451,11 @@ impl<'a> Row<'a> {
         for (index, &id) in ids.iter().enumerate() {
             // Recount case-specific observations on both collection and validation.
             let (sample, evidence) = if plan.id == fairness::ID {
-                let (sample, evidence) = runs.project(metric, id, || input(index, id))?;
+                let (sample, evidence) = runs.fairness.project(metric, id, || input(index, id))?;
+                (sample, Some(evidence))
+            } else if plan.id == resilience::ID {
+                let (sample, evidence) =
+                    runs.resilience.project(metric, id, || input(index, id))?;
                 (sample, Some(evidence))
             } else {
                 let sample = match samples.as_mut() {
@@ -471,7 +514,7 @@ impl<'a> Row<'a> {
                 ),
                 ("outcome", Json::string(state.label())),
                 ("reason", state.reason().map_or(Json::Null, Json::string)),
-                ("value", pair.map_or(Json::Null, |p| value(metric.unit, p))),
+                ("value", pair.map_or(Json::Null, |p| value(metric, p))),
                 ("replay_sha256", replay),
                 ("sample", sample),
             ]);
@@ -552,7 +595,7 @@ impl<'a> Row<'a> {
                 "summary",
                 self.summary
                     .as_ref()
-                    .map_or(Json::Null, |s| s.json(self.metric.unit)),
+                    .map_or(Json::Null, |s| s.json(self.metric)),
             ),
             ("verdict", self.verdict().map_or(Json::Null, Json::string)),
             ("seed_breach_warning", Json::Bool(self.breach_warning())),
@@ -576,7 +619,7 @@ impl<'a> Row<'a> {
                 if self.observations.is_empty() {
                     Json::Null
                 } else {
-                    self.totals.json(self.metric.unit)
+                    self.totals.json(self.metric)
                 },
             ),
         ])
@@ -592,7 +635,7 @@ pub(super) struct Report<'a> {
 impl<'a> Report<'a> {
     pub fn collect(plan: &'a Plan, build: Build) -> Result<Self, Error> {
         let mut rows = Vec::new();
-        let mut runs = fairness::Runs::default();
+        let mut runs = Runs::default();
         for metric in &plan.metrics {
             if sampled(plan) && !metric.ids(plan).is_empty() {
                 let samples = if !primary(metric) {
@@ -637,8 +680,13 @@ impl<'a> Report<'a> {
                 "rows",
                 Json::Array(self.rows.iter().map(Row::json).collect()),
             ),
-        ])
-        .to_canonical_pretty()?;
+        ]);
+        // Keep all four arms and sender timelines within the existing evidence bound.
+        let report = if self.plan.id == resilience::ID {
+            report.to_canonical_compact()?
+        } else {
+            report.to_canonical_pretty()?
+        };
         if report.len() as u64 > MAX_RECORD_BYTES {
             return Err("product evidence exceeds size limit".into());
         }
@@ -663,7 +711,7 @@ impl<'a> Report<'a> {
             return Err("missing or unexpected product evidence rows".into());
         }
         let mut rows = Vec::new();
-        let mut runs = fairness::Runs::default();
+        let mut runs = Runs::default();
         for (record, metric) in records.iter().zip(&plan.metrics) {
             let row = require_object(record, metric.name)?;
             if require_field(row, "measure", ctx)? != &metric.json() {
@@ -690,7 +738,7 @@ impl<'a> Report<'a> {
                         .ok_or_else(|| "missing observer sample".into());
                 }
                 let saved = require_field(require_object(&observations[i], ctx)?, input, ctx)?;
-                if plan.id == fairness::ID {
+                if matches!(plan.id, fairness::ID | resilience::ID) {
                     return Ok(require_field(require_object(saved, input)?, "run", input)?.clone());
                 }
                 Ok(saved.clone())

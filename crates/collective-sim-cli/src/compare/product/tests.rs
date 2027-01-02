@@ -36,6 +36,299 @@ fn change(report: &Json, i: usize) -> &std::collections::BTreeMap<String, Json> 
         .unwrap()
 }
 
+fn trial_fixture() -> Json {
+    Json::parse(include_str!(
+        "../../../tests/sim_cli_e2e/synthetic-trials.json"
+    ))
+    .unwrap()
+}
+
+fn trial_summary(input: &Json) -> Json {
+    let report = trials::summarize(&input.to_canonical_compact().unwrap()).unwrap();
+    report.as_object().unwrap()["summary"].clone()
+}
+
+#[test]
+fn human_trials_rank_early_stops_and_assistance_after_the_cap() {
+    let mut input = trial_fixture();
+    *edit(&mut input, "trials.0.completed") = Json::Bool(false);
+    *edit(&mut input, "trials.0.elapsed_s") = Json::uint(10);
+    let mut result = trial_summary(&input);
+    assert_eq!(
+        edit(&mut result, "human_completion_rate").as_f64(),
+        Some(0.4)
+    );
+    assert_eq!(edit(&mut result, "p50_outcome").as_str(), Some("censored"));
+    assert!(edit(&mut result, "human_ttfp_p50_s").is_null());
+    assert_eq!(edit(&mut result, "timeouts").as_u64(), Some(1));
+
+    for index in [1, 4] {
+        *edit(&mut input, &format!("trials.{index}.completed")) = Json::Bool(false);
+    }
+    let mut result = trial_summary(&input);
+    assert_eq!(
+        edit(&mut result, "human_completion_rate").as_f64(),
+        Some(0.0)
+    );
+    assert!(edit(&mut result, "human_ttfp_p50_s").is_null());
+}
+
+#[test]
+fn human_trials_require_five_clean_first_visits_and_distinguish_empty_from_censored() {
+    let mut input = trial_fixture();
+    *edit(&mut input, "source") = Json::string("human");
+    let status = |record: &Json| edit(&mut trial_summary(record), "cohort_status").clone();
+    assert_eq!(status(&input), Json::string("eligible_for_review"));
+    for key in ["first_time", "clean_account"] {
+        let mut mixed = input.clone();
+        *edit(&mut mixed, &format!("trials.3.{key}")) = Json::Bool(false);
+        assert_eq!(status(&mixed), Json::string("unclean_or_returning"));
+        assert_eq!(
+            edit(&mut trial_summary(&mixed), "attempts").as_u64(),
+            Some(5)
+        );
+    }
+    *edit(&mut input, "trials.0.elapsed_s") = Json::uint(900);
+    *edit(&mut input, "attempts_started") = Json::uint(4);
+    let Json::Array(rows) = edit(&mut input, "trials") else {
+        panic!()
+    };
+    rows.truncate(4);
+    let mut result = trial_summary(&input);
+    assert_eq!(status(&input), Json::string("insufficient_cohort"));
+    // Two of four finished: nearest rank is the second actual time, even at the cap.
+    assert_eq!(edit(&mut result, "human_ttfp_p50_s").as_u64(), Some(900));
+    assert_eq!(edit(&mut result, "p50_outcome").as_str(), Some("measured"));
+
+    *edit(&mut input, "attempts_started") = Json::uint(0);
+    *edit(&mut input, "trials") = Json::Array(vec![]);
+    let mut result = trial_summary(&input);
+    assert_eq!(
+        edit(&mut result, "p50_reason").as_str(),
+        Some("empty_denominator")
+    );
+    assert!(edit(&mut result, "human_completion_rate").is_null());
+    assert!(edit(&mut result, "human_ttfp_p50_s").is_null());
+}
+
+#[test]
+fn human_trials_reject_mismatched_conditions_gaps_and_impossible_observations() {
+    for (field, value) in [
+        (
+            "protocol.walkthrough_manifest_sha256",
+            Json::string("0".repeat(64)),
+        ),
+        ("protocol.guide_sha256", Json::string("0".repeat(64))),
+        ("protocol.help_policy", Json::string("coached")),
+        ("protocol.task", Json::string("two-collections-v1")),
+        ("git_commit", Json::string("abc")),
+        ("executable_sha256", Json::string("unknown")),
+        ("platform", Json::string("any")),
+        ("cap_s", Json::uint(901)),
+        ("source", Json::string("interim_notes")),
+        ("attempts_started", Json::uint(6)),
+        ("trials.1.trial_id", Json::uint(1)),
+        ("trials.1.elapsed_s", Json::Null),
+        ("trials.1.elapsed_s", Json::uint(901)),
+        ("trials.1.steps.open", Json::Array(vec![])),
+        (
+            "trials.1.steps.join",
+            Json::Array(vec![Json::string("recovery")]),
+        ),
+        (
+            "trials.1.comprehension.source",
+            Json::string("private text"),
+        ),
+    ] {
+        let mut input = trial_fixture();
+        *edit(&mut input, field) = value;
+        assert!(
+            trials::summarize(&input.to_canonical_compact().unwrap()).is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn human_trials_never_pool_navigation_or_score_the_future_editions_template() {
+    let mut input = trial_fixture();
+    let mut two = trials::template("two-collections-v1").unwrap();
+    *edit(&mut input, "protocol") = edit(&mut two, "protocol").clone();
+    *edit(&mut input, "arm") = Json::string("alias_second");
+    *edit(&mut input, "cap_s") = Json::uint(1200);
+    assert!(trials::summarize(&input.to_canonical_compact().unwrap()).is_err());
+
+    let Json::Object(steps) = edit(&mut two, "trials.0.steps") else {
+        panic!()
+    };
+    for step in steps.values_mut() {
+        *step = Json::Array(vec![Json::string("action")]);
+    }
+    let Json::Array(rows) = edit(&mut input, "trials") else {
+        panic!()
+    };
+    rows.truncate(1);
+    *edit(&mut input, "attempts_started") = Json::uint(1);
+    *edit(&mut input, "trials.0.steps") = edit(&mut two, "trials.0.steps").clone();
+    let mut result = trial_summary(&input);
+    assert_eq!(
+        edit(&mut result, "human_completion_rate").as_f64(),
+        Some(1.0)
+    );
+    assert!(edit(&mut result, "human_ttfp_p50_s").is_null());
+    assert_eq!(
+        edit(&mut result, "p50_reason").as_str(),
+        Some("not_first_page")
+    );
+
+    let mut local = trials::template("local-editions-v1").unwrap();
+    *edit(&mut input, "protocol") = edit(&mut local, "protocol").clone();
+    assert!(
+        trials::summarize(&input.to_canonical_compact().unwrap())
+            .unwrap_err()
+            .to_string()
+            .contains("template only")
+    );
+}
+
+#[test]
+fn resilience_keeps_the_same_readers_and_separate_outcomes_on_all_three_profiles() {
+    let mut plan = Case::ResilienceV1.plan(Suite::Nightly).unwrap();
+    plan.seeds = &plan.seeds[..1];
+    let text = run(&plan, false).canonical().unwrap();
+    let report = Report::parse(&plan, &text).unwrap();
+    report.check().unwrap();
+    let mut doc = Json::parse(&text).unwrap();
+    let mut workload = None;
+    for (profile, verified, isolated) in [("direct", 24, 2), ("tor", 30, 0), ("dual", 30, 0)] {
+        let path = |arm: &str, name: &str| {
+            let i = plan
+                .metrics
+                .iter()
+                .position(|m| {
+                    m.source == Source::Simulated(profile) && m.arm == Some(arm) && m.name == name
+                })
+                .unwrap();
+            format!("rows.{i}.observations.0")
+        };
+        let clean = edit(&mut doc, &path("clean", "read_success_rate"));
+        let logical = edit(clean, "resilience.run.inputs.workload_sha256").clone();
+        assert_eq!(
+            logical.as_str(),
+            Some(digest(edit(clean, "resilience.workload")).unwrap().as_str())
+        );
+        assert_eq!(&logical, workload.get_or_insert(logical.clone()));
+        assert_eq!(edit(clean, "sample.completed").as_u64(), Some(verified));
+        let cut = edit(&mut doc, &path("interruption", "read_success_rate"));
+        assert_eq!(edit(cut, "sample.completed").as_u64(), Some(verified - 2));
+        assert_eq!(
+            edit(cut, "resilience.lower_traffic_with_fewer_reads").as_bool(),
+            Some(true)
+        );
+        let worst = edit(
+            &mut doc,
+            &path("interruption", "worst_cohort_read_success_delta"),
+        );
+        assert_eq!(
+            edit(worst, "resilience.cohort").as_str(),
+            Some("nat_broadband")
+        );
+        assert_eq!(edit(worst, "value").as_f64(), Some(-100.0 / 3.0));
+        let late = edit(&mut doc, &path("interruption", "ttfp_p95"));
+        assert_eq!(edit(late, "outcome").as_str(), Some("censored"));
+        assert!(edit(late, "value").is_null());
+        for (arm, count) in [
+            ("clean", isolated),
+            ("interruption", isolated + 1),
+            ("invalid_and_silent_replies", isolated),
+        ] {
+            let row = edit(&mut doc, &path(arm, "honest_peer_isolation_rate"));
+            assert_eq!(edit(row, "sample.raw.0").as_u64(), Some(count));
+            assert_eq!(edit(row, "sample.raw.1").as_u64(), Some(12));
+        }
+        let repair = edit(
+            &mut doc,
+            &path("correlated_provider_loss", "recovery_time_ns"),
+        );
+        assert_eq!(
+            edit(repair, "resilience.degradation").as_str(),
+            Some("FAILED")
+        );
+        assert!(edit(repair, "value").is_null());
+        let replies = edit(
+            &mut doc,
+            &path("invalid_and_silent_replies", "longest_slot_occupation_ms"),
+        );
+        assert_eq!(edit(replies, "value").as_f64(), Some(2000.0));
+    }
+    assert!(report.rows.iter().all(|r| r.verdict().is_none()
+        && (r.metric.qualification() == "advisory"
+            || matches!(r.outcome, Outcome::Unsupported(_)))));
+}
+
+#[test]
+fn resilience_rejects_reordered_draws_forged_projections_and_unsafe_arms() {
+    let mut plan = Case::ResilienceV1.plan(Suite::PrSmoke).unwrap();
+    plan.seeds = &plan.seeds[..2];
+    let text = run(&plan, false).canonical().unwrap();
+    let doc = Json::parse(&text).unwrap();
+    let reject = |bad: &Json| {
+        Report::parse(&plan, &bad.to_canonical_compact().unwrap())
+            .err()
+            .unwrap()
+            .to_string()
+    };
+    let mut bad = doc.clone();
+    let Json::Array(rows) = edit(&mut bad, "rows.0.observations") else {
+        panic!()
+    };
+    rows.swap(0, 1);
+    assert!(reject(&bad).contains("INVARIANT_FAIL"));
+    for path in [
+        "rows.1.observations.0.value",
+        "rows.0.observations.0.replay_sha256",
+    ] {
+        let mut bad = doc.clone();
+        *edit(&mut bad, path) = Json::Null;
+        assert!(reject(&bad).contains("inconsistent"));
+    }
+    for (path, value) in [
+        ("safety.corrupt_accepted_count", Json::uint(1)),
+        (
+            "sender_bill.per_host.0.peak_live_bytes",
+            Json::uint(1 << 25),
+        ),
+        (
+            "sender_bill.per_host.0.peak_durable_bytes",
+            Json::uint(1 << 25),
+        ),
+        ("sender_bill.per_host.0.pinned_evictions", Json::uint(1)),
+        ("occupancy.outbound.0.peak_occupied", Json::uint(3)),
+        ("opening_speed.cohorts.mobile.completed", Json::uint(7)),
+        (
+            "opening_speed.cohorts.mobile.deadline_misses",
+            Json::uint(7),
+        ),
+        ("connectivity.heal_ns", Json::uint(0)),
+        ("connectivity.window_ns", Json::uint(0)),
+        ("trace_fingerprint", Json::string("f".repeat(64))),
+    ] {
+        let mut bad = doc.clone();
+        let record = edit(
+            &mut bad,
+            "rows.0.observations.0.resilience.run.paired.interruption",
+        );
+        *edit(record, &format!("observations.{path}")) = value;
+        if path != "trace_fingerprint" {
+            // Check the underlying audit, not just a stale arm digest.
+            *edit(record, "replay_sha256") =
+                Json::string(digest(edit(record, "observations")).unwrap());
+        }
+        let error = reject(&bad);
+        assert!(error.contains("INVARIANT_FAIL"), "{path}: {error}");
+    }
+}
+
 #[test]
 fn reader_privacy_projects_the_same_attempts_including_offline_failures_and_timeouts() {
     let mut plan = Case::ReaderPrivacyV1.plan(Suite::Nightly).unwrap();

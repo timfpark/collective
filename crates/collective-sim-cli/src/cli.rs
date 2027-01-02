@@ -356,6 +356,8 @@ pub fn usage_text() -> &'static str {
      collective-sim-cli product-evidence collect --suite <pr_smoke|nightly> --case <id> [--control] --output <json>\n  \
      collective-sim-cli product-evidence validate --suite <pr_smoke|nightly> --case <id> --candidate <json>\n  \
      collective-sim-cli product-evidence compare --suite <pr_smoke|nightly> --case <id> --baseline <json> [--baseline-case <id>] --candidate <json> [--json-out <json>]\n  \
+     collective-sim-cli product-evidence trials --template <day1-public-first-page-v1|two-collections-v1|local-editions-v1>\n  \
+     collective-sim-cli product-evidence trials --input <json>\n  \
      collective-sim-cli record --id <milestone-id> --title <label> --suite <smoke|full|holdout> --baseline <json> [--previous <json>] --thresholds <json> --out <json> [--adr <ref>] [--pr <ref>] [--rebaseline-id <id>] [--definition-override <sel>=<id>]... [--amendment <ref-or-sel=ref>]... [--notes <text>]\n  \
      collective-sim-cli history [--records-dir <dir>] [--thresholds <json>] [--out <md>] [--check]\n\n\
      Run options:\n  \
@@ -461,7 +463,7 @@ pub fn usage_text() -> &'static str {
        --json-out <path>          Optional output path for canonical JSON comparison record\n  \
        --allow-rebaseline-audit   Permit provenance drift for explicit re-baseline audits\n\n\
      Product evidence (opt-in, separate from compare):\n  \
-       --case <id>                synthetic-v1, synthetic-v2, public-preview-v1, access-revocation-v1, reader-privacy-v1, holder-privacy-v1, publisher-privacy-v1, membership-v1 or fairness-v1\n  \
+       --case <id>                synthetic-v1, synthetic-v2, public-preview-v1, access-revocation-v1, reader-privacy-v1, holder-privacy-v1, publisher-privacy-v1, membership-v1, fairness-v1 or resilience-v1\n  \
        --control                  Produce the synthetic control instead of the change\n  \
        --baseline-case <id>       Validate the reference against a previous registered plan\n\n\
      Record options:\n  \

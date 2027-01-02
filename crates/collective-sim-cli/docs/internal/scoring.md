@@ -110,6 +110,19 @@ roles, peer checkpoints and verified pages on read. Recompute the sample
 from `walkthrough` before comparing the saved row. A scheduled visit with
 no capture is missing. A failed visit counts as an attempt with no value.
 
+The offline [human trial reducer](../../src/compare/product/trials.rs)
+shares the preview's task, manifest and guide but never dispatches a
+producer or changes its unscheduled human rows. Recount the closed
+step tags. Rank unassisted finishes with the **full** start count and
+never echo input keys, participant rows or parser text. Run the
+[synthetic cases](../../src/compare/product/tests.rs) and
+[CLI check](../../tests/sim_cli_e2e/smoke_and_compare.rs) together:
+
+```sh
+cargo test --locked -p collective-sim-cli \
+  --bin collective-sim-cli --test sim_cli_e2e human_trials
+```
+
 The [retained access registration](../../src/compare/product/access/mod.rs)
 fixes the expected paths by role and phase independently of the
 [draft writer and readers](../../src/compare/product/access/fixture.rs).
@@ -156,6 +169,17 @@ host's capacity, intervals, charges and pin expectations. Derive all
 checked population. Don't resimulate per metric, pool the profiles or
 divide a cohort's bytes by its own total. See the
 [rolling-minute and allocation tests](../../src/compare/product/fairness/tests.rs).
+
+The [resilience registration](../../src/compare/product/resilience/mod.rs)
+projects every arm from one [paired draw](./stage2.md#pair-clean-and-degraded-service)
+on the clean read row. The [audit](../../src/compare/product/resilience/audit.rs)
+matches the schedule, recounts receipts and rejoins online intervals,
+outbound permits and sender bills by honest slot. Recompute fairness on
+that roster, not on the separate D5 workload. The [scorer](../../src/compare/product/resilience/score.rs)
+keeps both fractions for signed shifts and ranks them exactly before
+displaying percentage points. Never pool original-unit differences with
+multipliers. See the [hand-counted cases](../../src/compare/product/resilience/tests.rs)
+and [report examples](../external/resilience-experiment.md#score-the-pairs).
 
 1. Add a versioned `Case` in the [registry](../../src/compare/product/plan.rs)
    and a fixed Rust adapter like the [synthetic fixture](../../src/compare/product/synthetic.rs).

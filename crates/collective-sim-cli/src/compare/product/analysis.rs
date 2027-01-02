@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use super::plan::Metric;
 use super::report::{Report, Row, in_units, raw};
-use super::{Error, Json, object, reader, roles, sha256_hex};
+use super::{Error, Json, object, reader, resilience, roles, sha256_hex};
 use crate::compare::exact::build_exact_paired_deltas;
 use crate::compare::{
     DEFAULT_BOOTSTRAP_RESAMPLES, DEFAULT_BOOTSTRAP_SEED, DecimalBound, FULL_ADR_MIN_SEEDS,
@@ -160,6 +160,9 @@ fn describe(row: &Row<'_>) -> String {
         let fmt = |p: RatioPair| match m.unit {
             MetricUnit::Count => p.numerator.to_string(),
             MetricUnit::Bytes => format!("{} B", p.numerator),
+            MetricUnit::Rate if resilience::is_shift(m) => {
+                m.unit.format_delta(resilience::points(p))
+            }
             unit => unit.format_value(in_units(unit, p)),
         };
         text.push_str(&format!(
@@ -203,6 +206,7 @@ fn limitations(id: &str) -> Option<&'static str> {
     match id {
         reader::ID => Some(reader::LIMITATIONS),
         roles::HOLDER | roles::PUBLISHER => Some(roles::LIMITATIONS),
+        resilience::ID => Some(resilience::LIMITATIONS),
         _ => None,
     }
 }

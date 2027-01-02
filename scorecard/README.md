@@ -41,6 +41,8 @@ Stage 2 ("Edits & departures") is active (`active_stage = 2`):
   [installed preview walkthrough](../scenarios/walkthrough/README.md#run-the-installed-preview)
   produces separate advisory evidence. The offline counter checks synthetic
   actions only. Neither is a human trial or input to Stage 2 `compare`.
+  The [human trial validator](../scenarios/walkthrough/trials.md) reports
+  unassisted completion and censored first-page time separately.
 - **Pre-sharding Edit Cost unit:** `shards_changed_per_edit_p50` and
   `shards_changed_per_edit_p95` use `unit: "objects_pre_sharding"` in both
   baselines and `thresholds.json`. Switching to shard IDs requires a
@@ -62,6 +64,10 @@ measures capacity and sender load per simulated host. The opt-in
 [`fairness-v1` report](../crates/collective-sim-cli/docs/external/fairness-experiment.md#score-fairness-by-cohort)
 scores proportional service and peak upload use by cohort on generated
 workloads. It does not activate Dimension 5 or set a floor.
+The advisory [`resilience-v1` report](../crates/collective-sim-cli/docs/external/resilience-experiment.md#score-the-pairs)
+pairs each interruption with clean service. Check verified reads and
+isolation by cohort alongside the change in cost. This public simulation
+does not qualify Dimension 6 or establish real-world resilience.
 The [bounded privacy fixture](../crates/collective-sim-cli/docs/external/reconnect-experiment.md#bounded-privacy-fixture)
 enforces scoped-session safety in tests. The separate
 [reader estimate](../crates/collective-sim-cli/docs/external/reports.md#simulated-reader-linkability)

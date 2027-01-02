@@ -52,11 +52,14 @@ ledger, see [`record` and `history`](./milestones.md).
 To inspect a measure before it has a floor, use the separate
 [`product-evidence` commands](./reports.md#opt-in-product-evidence).
 Choose the synthetic example, [upload fairness by cohort](./fairness-experiment.md#score-fairness-by-cohort),
+[read losses and isolation](./resilience-experiment.md#score-the-pairs),
 [retained access after revocation](./reports.md#retained-access-and-revocation),
 [simulated reader linkability](./reports.md#simulated-reader-linkability),
 [holder links or publisher origins](./reports.md#simulated-holders-and-publishers),
 [snapshot switching](./membership-experiment.md#compare-revisions) or the
-installed public CLI walkthrough. None runs a scorecard suite.
+installed public CLI walkthrough. The separate
+[trial forms](../../../../scenarios/walkthrough/trials.md) are for human
+facilitators. None runs a scorecard suite.
 
 ## Supplemental runs
 

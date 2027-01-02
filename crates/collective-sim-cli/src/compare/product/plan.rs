@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Error, Json, access, digest, fairness, membership, object, preview, reader, roles, synthetic,
+    Error, Json, access, digest, fairness, membership, object, preview, reader, resilience, roles,
+    synthetic,
 };
 use crate::cli::CliError;
 use crate::compare::json_helpers::is_sha256_hex;
@@ -55,6 +56,7 @@ pub(super) enum Case {
     PublisherPrivacyV1,
     MembershipV1,
     FairnessV1,
+    ResilienceV1,
 }
 
 impl Case {
@@ -69,6 +71,7 @@ impl Case {
             roles::PUBLISHER => Ok(Self::PublisherPrivacyV1),
             membership::ID => Ok(Self::MembershipV1),
             fairness::ID => Ok(Self::FairnessV1),
+            resilience::ID => Ok(Self::ResilienceV1),
             _ => Err(CliError::new("unregistered product evidence case")),
         }
     }
@@ -84,6 +87,7 @@ impl Case {
             Self::PublisherPrivacyV1 => roles::plan(suite, roles::Study::Publisher)?,
             Self::MembershipV1 => membership::plan(suite)?,
             Self::FairnessV1 => fairness::plan(suite)?,
+            Self::ResilienceV1 => resilience::plan(suite)?,
         };
         plan.validate()?;
         Ok(plan)
@@ -217,6 +221,7 @@ impl Metric {
             return Err(format!("invalid measurement schedule: {}", self.name).into());
         }
         if self.percentile.is_some_and(|p| !(1..=100).contains(&p))
+            || resilience::is_shift(self) && (self.limits.is_some() || self.min_rel.is_some())
             || [self.min_abs, self.min_rel]
                 .into_iter()
                 .flatten()
@@ -242,7 +247,13 @@ impl Metric {
 
     pub fn raw_kind(&self) -> Result<RawMetricKind, Error> {
         Ok(match self.unit {
-            MetricUnit::Rate if fairness::is_utilization(self) => RawMetricKind::RatioBytes,
+            MetricUnit::Rate
+                if fairness::is_utilization(self)
+                    || resilience::is_shift(self)
+                    || self.name == resilience::ISOLATION =>
+            {
+                RawMetricKind::RatioBytes
+            }
             MetricUnit::Rate => RawMetricKind::RatioCounts,
             MetricUnit::Ratio => RawMetricKind::RatioBytes,
             MetricUnit::Count => RawMetricKind::ScalarCounts,
@@ -293,11 +304,22 @@ impl Metric {
             ("population", Json::string(self.population)),
             ("window", Json::string(self.window)),
             ("exclusions", optional(self.exclusions)),
-            ("unit", Json::string(self.unit.as_str())),
+            (
+                "unit",
+                Json::string(if resilience::is_shift(self) {
+                    "pp"
+                } else {
+                    self.unit.as_str()
+                }),
+            ),
             (
                 "raw_unit",
                 Json::string(match self.unit {
                     MetricUnit::Milliseconds | MetricUnit::Seconds => "ns",
+                    MetricUnit::Rate if resilience::is_shift(self) => {
+                        "[clean fraction, degraded fraction]"
+                    }
+                    MetricUnit::Rate if self.name == resilience::ISOLATION => "isolated/online",
                     MetricUnit::Rate if fairness::is_utilization(self) => "used/available",
                     MetricUnit::Rate => "completed/eligible",
                     MetricUnit::Ratio => "numerator/denominator",
@@ -342,8 +364,8 @@ pub(super) struct Plan {
     pub inputs: BTreeMap<&'static str, String>,
     pub metrics: Vec<Metric>,
     /// One independent attempt (metric, seed or trial ID, control). Return
-    /// bounded inputs, never precomputed aggregates. Derived fairness rows
-    /// reuse the same profile's sender bill. Use `Err` for invalid evidence.
+    /// bounded inputs, never precomputed aggregates. Derived rows reuse the
+    /// same profile's primary observations. Use `Err` for invalid evidence.
     pub observe: fn(&Metric, u64, bool) -> Result<Json, Error>,
 }
 

@@ -16,7 +16,7 @@ use crate::runner::{ReadReceipt, RunError, record_fatal};
 use crate::stage2::{SeedStage2Telemetry, fairness::Load, verified_durable_object};
 
 const CUT: u64 = 30 * SECOND;
-const ISOLATION_WINDOW: u64 = 5 * SECOND;
+pub(crate) const ISOLATION_WINDOW: u64 = 5 * SECOND;
 
 struct MobileLink {
     slots: BTreeSet<HostId>,
@@ -87,21 +87,15 @@ pub(crate) struct Service {
     pub(super) final_min_copies: Option<u64>,
 }
 
-impl Service {
-    pub(super) fn new(draw: &Draw, condition: Condition) -> Result<Self, Error> {
-        let hosts = &draw.manifest.hosts.honest_hosts;
+impl Condition {
+    fn partition(self, draw: &Draw) -> Result<(Vec<HostId>, Option<u64>), Error> {
         let slot = |i: usize| HostId::new(i as u64);
-        let mobile = MobileLink {
-            slots: hosts
-                .iter()
-                .filter(|h| h.cohort.as_deref() == Some("mobile"))
-                .map(|h| slot(h.index))
-                .collect(),
-            seconds: draw.mobile_loss_seconds.clone(),
-        };
-        let (cut, heal) = match condition {
+        Ok(match self {
             Condition::Interruption => {
-                let reader = hosts
+                let reader = draw
+                    .manifest
+                    .hosts
+                    .honest_hosts
                     .iter()
                     .find(|h| {
                         h.cohort.as_deref() == Some("nat_broadband") && h.storage_budget_bytes == 0
@@ -111,7 +105,42 @@ impl Service {
             }
             Condition::ProviderLoss => (PROVIDERS.map(slot).to_vec(), Some(135 * SECOND)),
             _ => (Vec::new(), None),
+        })
+    }
+
+    pub(crate) fn connectivity(self, draw: &Draw, rows: Vec<Json>) -> Result<Json, Error> {
+        let (cut, heal) = self.partition(draw)?;
+        Ok(connectivity(&cut, heal, rows))
+    }
+}
+
+fn connectivity(cut: &[HostId], heal: Option<u64>, rows: Vec<Json>) -> Json {
+    object([
+        ("window_ns", Json::uint(ISOLATION_WINDOW)),
+        (
+            "partitioned_slots",
+            Json::Array(cut.iter().map(|h| Json::uint(h.as_u64())).collect()),
+        ),
+        ("cut_ns", Json::opt_uint(heal.map(|_| CUT))),
+        ("heal_ns", Json::opt_uint(heal)),
+        ("per_host", Json::Array(rows)),
+    ])
+}
+
+impl Service {
+    pub(super) fn new(draw: &Draw, condition: Condition) -> Result<Self, Error> {
+        let mobile = MobileLink {
+            slots: draw
+                .manifest
+                .hosts
+                .honest_hosts
+                .iter()
+                .filter(|h| h.cohort.as_deref() == Some("mobile"))
+                .map(|h| HostId::new(h.index as u64))
+                .collect(),
+            seconds: draw.mobile_loss_seconds.clone(),
         };
+        let (cut, heal) = condition.partition(draw)?;
         Ok(Self {
             mobile: Arc::new(mobile),
             cut,
@@ -258,15 +287,6 @@ impl Service {
                 ),
             ]));
         }
-        Ok(object([
-            ("window_ns", Json::uint(ISOLATION_WINDOW)),
-            (
-                "partitioned_slots",
-                Json::Array(self.cut.iter().map(|h| Json::uint(h.as_u64())).collect()),
-            ),
-            ("cut_ns", Json::opt_uint(self.heal.map(|_| CUT))),
-            ("heal_ns", Json::opt_uint(self.heal)),
-            ("per_host", Json::Array(rows)),
-        ]))
+        Ok(connectivity(&self.cut, self.heal, rows))
     }
 }
