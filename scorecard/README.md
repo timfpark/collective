@@ -38,9 +38,10 @@ Stage 2 ("Edits & departures") is active (`active_stage = 2`):
   their separate qualification decisions.
   [ADR 0034](../docs/adrs/0034-qualifying-scorecard-dimensions.md) requires
   separate review before enforcing any new measure. The
-  [installed preview walkthrough](../scenarios/walkthrough/README.md#run-the-installed-preview)
-  produces separate advisory evidence. The offline counter checks synthetic
-  actions only. Neither is a human trial or input to Stage 2 `compare`.
+  [first visit](../scenarios/walkthrough/README.md#run-the-installed-preview)
+  and [two-collection navigation](../scenarios/walkthrough/README.md#compare-two-collections)
+  produce separate advisory series. The offline counter checks synthetic
+  actions only. None is a human trial or input to Stage 2 `compare`.
   The [human trial validator](../scenarios/walkthrough/trials.md) reports
   unassisted completion and censored first-page time separately.
 - **Pre-sharding Edit Cost unit:** `shards_changed_per_edit_p50` and
@@ -65,6 +66,9 @@ measures capacity and sender load per simulated host. The separate
 [`fairness-v1` report](../crates/collective-sim-cli/docs/external/fairness-experiment.md#score-fairness-by-cohort)
 scores proportional service and peak upload use by cohort on generated
 workloads. It does not activate Dimension 5 or set a floor.
+The advisory [`personal-web-v1` report](../crates/collective-sim-cli/docs/external/personal-web-experiment.md#verify-file-access-across-two-homes)
+checks verified file access and capacity-adjusted load on the same
+simulated disks through sleep, offline edits, device loss and home loss.
 The advisory [`resilience-v1` report](../crates/collective-sim-cli/docs/external/resilience-experiment.md#score-the-pairs)
 pairs each interruption with clean service. Check verified reads and
 isolation by cohort alongside the change in cost. This public simulation
@@ -73,7 +77,10 @@ The [bounded privacy fixture](../crates/collective-sim-cli/docs/external/reconne
 enforces scoped-session safety in tests. The separate
 [reader estimate](../crates/collective-sim-cli/docs/external/reports.md#simulated-reader-linkability)
 measures which requests sampled peers can link to earlier simulated
-visitors. Neither establishes anonymity or activates Dimension 7.
+visitors. The [holder and publisher reports](../crates/collective-sim-cli/docs/external/reports.md#simulated-holders-and-publishers)
+measure cross-collection links between serving identities and attribution
+of logical publications separately. None establishes anonymity or
+activates Dimension 7.
 
 ## PR safeguards
 

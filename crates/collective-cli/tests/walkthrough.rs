@@ -8,6 +8,8 @@ mod crash;
 mod evidence;
 #[path = "../src/control/endpoint/lease.rs"]
 mod lease;
+#[path = "walkthrough/navigation.rs"]
+mod navigation;
 #[path = "walkthrough/peer.rs"]
 mod peer;
 #[path = "support/profile.rs"]
@@ -34,7 +36,9 @@ use collective_fs::draft::file::{File, MAX_DATA_BYTES};
 use collective_fs::draft::snapshot::{SnapshotEntry, SnapshotLimits, build_snapshot};
 use collective_object::{Cid, FormatPolicy, ObjectRef};
 use evidence::Trial;
+use navigation::Navigation;
 use rustix::process::{Pid, Signal, kill_process, test_kill_process_group};
+use serde_json::json;
 use task::schema::{Action, Actor, Observation};
 use task::{CACHE, DIRECT, OTHER, PAGE, ROOT_PROMPT};
 
@@ -154,7 +158,7 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
     let report = trial.first_page().unwrap();
     assert_eq!(report["install_to_first_page_steps"], 4);
     assert_eq!(report["owner_actions"], 3);
-    trial.finish("install_to_first_page_steps");
+    trial.finish(Some("install_to_first_page_steps"));
     println!(
         "Public preview v1: {} visitor actions to first page; {} separate publisher actions",
         report["newcomer_actions"], report["owner_actions"]
@@ -220,7 +224,7 @@ fn one_shot_uses_the_supplied_path_and_keeps_no_session() {
         &receipt,
         &format!("VERIFIED {path} against {root} (5 B)\n{DIRECT} | Standalone, one read\n"),
     );
-    trial.finish("one_shot_steps");
+    trial.finish(Some("one_shot_steps"));
     visitor.stopped();
     assert_entries(&visitor.home, &["collective"]);
     observer.expect_no_dials();
@@ -275,7 +279,7 @@ fn foreground_host_keeps_the_reader_after_the_join_client_exits() {
     visitor.stop("host", host);
     visitor.stopped();
     trial.requests(observer.take_requests(), 0);
-    trial.finish("hosted_reader_steps");
+    trial.finish(Some("hosted_reader_steps"));
     serve.expect_reads(2);
     owner.stop("share", serve);
     peer::assert_closed(address);
@@ -336,7 +340,7 @@ fn host_requires_consent_and_withdraws_the_share_before_stopping() {
     owner.stop("host", host);
     owner.stopped();
     peer::assert_closed(address);
-    trial.finish("sharing_consent_steps");
+    trial.finish(Some("sharing_consent_steps"));
     owner.uninstall("host");
 }
 
@@ -377,7 +381,7 @@ fn a_crashed_share_needs_explicit_recovery_and_fresh_consent() {
     publisher.stop("share", restart);
     peer::assert_closed(address);
     publisher.stopped();
-    trial.finish("crash_recovery_steps");
+    trial.finish(Some("crash_recovery_steps"));
     publisher.uninstall("share");
 }
 
@@ -474,101 +478,81 @@ struct Visit {
     notices: Share,
     prompt: Option<Running>,
     town_directory: Vec<u8>,
+    music_root_bytes: usize,
     song: Cid,
 }
 
-fn join_both(
-    account: &mut Account<'_>,
-    attached: bool,
-    town: &Share,
-    music: &Share,
-    town_peer: &peer::Observer,
-    music_peer: &peer::Observer,
-) -> Visit {
-    let host = attached.then(|| account.host());
+fn join_both(account: &mut Account<'_>, run: &Navigation, town: &Share, music: &Share) -> Visit {
+    run.trial.step("setup");
+    let host = run.attached.then(|| {
+        let host = account.host();
+        run.local("idle");
+        host
+    });
     let (out, hint) = account.run(&["ls"]).finish();
     assert!(out.is_empty() && hint.contains("No collections joined"));
+    run.local("empty");
     let notices = account.share("notices", &[("hours.txt", b"9-12\n")], host);
+    run.confirmed("notices", &notices);
     let mut prompt = None;
     let mut join = |name: &str, source: &Share, route: &peer::Observer| {
         let (directory, notice) =
-            account.join_observed(attached, &mut prompt, name, &source.link, route);
-        assert!(notice.contains("Separate confirmed share"));
+            account.join_observed(run.attached, &mut prompt, name, &source.link, route);
+        run.joined(name, &source.root, &notice);
         directory
     };
-    let town_directory = join("town", town, town_peer);
-    assert_eq!(
-        (town_peer.take_requests(), music_peer.take_requests()),
-        (1, 0)
-    );
-    let music_directory = join("music", music, music_peer);
-    assert_eq!(
-        (town_peer.take_requests(), music_peer.take_requests()),
-        (0, 1)
-    );
+    run.trial.step("join-town");
+    let town_directory = join("town", town, &run.town);
+    run.trial.step("join-music");
+    let music_directory = join("music", music, &run.music);
     let song = child(&music.root, &music_directory, "page-07.txt");
 
     let names = "music\ntown\n";
     assert_eq!(account.run(&["ls"]).finish(), (names.into(), String::new()));
+    run.local("both_aliases");
     let (status, log) = account.run(&["status"]).finish();
     assert!(log.is_empty());
-    for field in [
-        if attached {
-            "Owner: Foreground host"
-        } else {
-            "Owner: Standalone reader and share"
-        },
-        "Readers: 2 joined\n",
-        &format!("Joined music at {} (root verified).", music.root),
-        &format!("Joined town at {} (root verified).", town.root),
-        &format!("Snapshot: notices at {}", notices.root),
-        "Peer listener: 1 (anyone on this machine)",
-        "Donated: 0 B",
-    ] {
-        assert!(status.contains(field), "{status}");
-    }
-    let (help, _) = account.run(&["help"]).finish();
-    assert!(help.contains("List joined names"));
+    let state = run.status(&status, Some(&town.root), &music.root, &notices);
+    run.local(state.clone());
+    let (help, log) = account.run(&["help"]).finish();
+    assert!(log.is_empty() && help.contains("List joined names without contacting peers"));
+    assert!(help.contains("open <alias>/<path>") && help.contains("Close one reader, not a share"));
+    run.local("shell_help");
     if let Some(reader) = &mut prompt {
-        for (command, expected) in [("ls", names), ("status", &status)] {
+        for (command, expected, check) in [
+            ("ls", names, json!("both_aliases")),
+            ("status", &status, state),
+        ] {
             account.enter(reader, command);
             let (out, log) = reader.prompt();
             assert_eq!(out, expected.as_bytes());
             assert_eq!(log, ROOT_PROMPT);
+            run.local(check);
         }
         account.enter(reader, "help");
         let (out, help) = reader.prompt();
         assert!(out.is_empty() && help.contains("open <alias>/<path>"));
+        assert!(
+            help.contains("'cd /' returns here") && help.contains("closes one reader, not a share")
+        );
+        run.local("root_help");
         assert_eq!(peer::network_sockets(reader.child.id()), 0);
     }
     assert_eq!(peer::network_sockets(notices.owner.child.id()), 1);
-    assert_eq!(
-        (town_peer.take_requests(), music_peer.take_requests()),
-        (0, 0)
-    );
     Visit {
         notices,
         prompt,
         town_directory,
+        music_root_bytes: music_directory.len(),
         song,
     }
-}
-
-fn read_notices(visitor: &mut Account<'_>, notices: &Share) {
-    visitor.run(&["open", &notices.link, "hours.txt"]).verified(
-        "hours.txt",
-        &notices.root,
-        b"9-12\n",
-        DIRECT,
-        "Standalone, one read",
-    );
 }
 
 fn lose_owner(
     account: &mut Account<'_>,
     visitor: &mut Account<'_>,
     visit: Visit,
-    music_peer: &peer::Observer,
+    run: &Navigation,
 ) {
     let Visit {
         notices,
@@ -577,41 +561,59 @@ fn lose_owner(
         ..
     } = visit;
     // Wait for dispatch, then lose the control connection before the file reply.
+    run.trial.step("owner-loss");
     let pending = account.run(&["open", "music/page-07.txt"]);
-    let stalled = music_peer.expect_get(&song);
+    let stalled = run.music.expect_get(&song);
     if let Some(mut reader) = prompt {
         drop(reader.child.stdin.take());
         let (out, log) = reader.finish();
         assert!(
             out.is_empty() && log.contains("Standalone reader ended. Still serving 1 snapshot")
         );
-        read_notices(visitor, &notices);
-        account.stop_command();
-        assert!(notices.owner.finish().0.is_empty());
-        account.released_roles(&["reader", "share"]);
     } else {
         kill_process(Pid::from_child(&notices.owner.child), Signal::INT).unwrap();
-        let (out, log) = notices.owner.finish_with(130);
-        assert!(out.is_empty() && log.contains("Its readers and shares are closed."));
-        account.released("host");
     }
     peer::expect_no_reply(stalled);
     pending.fails(1, "UNKNOWN: check the owning terminal");
-    assert_eq!(music_peer.take_requests(), 1);
+    run.check(0, 1, json!({"failure": "owner_lost", "exit": 1}));
+    if run.attached {
+        let (out, log) = notices.owner.finish_with(130);
+        assert!(out.is_empty() && log.contains("Its readers and shares are closed."));
+        account.released("host");
+    } else {
+        run.read_notices(visitor, &notices);
+        account.stop_command();
+        let (out, log) = notices.owner.finish();
+        assert!(out.is_empty());
+        run.check_log(&log);
+        account.released_roles(&["reader", "share"]);
+        run.local("stopped");
+    }
     peer::assert_closed(notices.address);
     account.stopped();
+    run.local(json!({"recovery": "owner_lost"}));
 }
 
 fn reject_file_as_third_join(
     account: &mut Account<'_>,
     visit: &mut Visit,
     music: &Share,
-    route: &peer::Observer,
+    run: &Navigation,
 ) {
     // A valid file is not a directory. The failed join must not claim a
     // slot or pre-populate music's cache with the page.
+    run.trial.step("failed-join");
     let before = account.run(&["status", "--verbose"]).finish();
-    let link = route.named_link("extra", &visit.song);
+    let used = visit.town_directory.len() + visit.music_root_bytes;
+    assert!(before.1.contains("Reader slots: 2/8 occupied"));
+    assert!(
+        before
+            .1
+            .contains(&format!("Cache: {used} B used / {CACHE_LIMIT} B limit"))
+    );
+    run.local("roots_only");
+    let route = &run.music;
+    let link = account.copy_link(&route.named_link("extra", &visit.song));
     let failure = if let Some(reader) = &mut visit.prompt {
         account.enter(reader, &format!("join {link}"));
         route.forward(music.address, &visit.song);
@@ -625,25 +627,64 @@ fn reject_file_as_third_join(
         assert!(out.is_empty());
         err
     };
-    assert!(failure.contains("expected a valid public directory"));
-    assert!(!failure.contains("Waltz") && !failure.contains("Joined"));
+    let (code, prompt) = if run.attached {
+        ("", "")
+    } else {
+        (" (exit 7)", ROOT_PROMPT)
+    };
+    assert_eq!(
+        failure,
+        format!(
+            "Bytes intact; expected a valid public directory. Request a corrected snapshot.{code}\n{DIRECT}\n{prompt}"
+        )
+    );
+    run.check(0, 1, json!({"failure": "invalid_directory", "exit": 7}));
     assert_eq!(account.run(&["status", "--verbose"]).finish(), before);
+    run.local(json!({"recovery": "invalid_directory"}));
+    assert_eq!(
+        account.run(&["ls"]).finish(),
+        ("music\ntown\n".into(), String::new())
+    );
+    run.local("both_aliases");
 }
 
-fn check_relative_paths(account: &mut Account<'_>, reader: &mut Running, town: &Cid) {
+fn check_relative_paths(
+    account: &mut Account<'_>,
+    reader: &mut Running,
+    town: &Cid,
+    run: &Navigation,
+) {
     let archive = "[/town/archive] reader> ";
     account.enter(reader, "cd town/archive");
-    assert!(reader.prompt_at(archive).0.is_empty());
+    assert_eq!(
+        reader.prompt_at(archive),
+        (vec![], format!("{CACHE}\n{archive}"))
+    );
+    run.local("in_archive");
+    account.enter(reader, "help");
+    let (out, help) = reader.prompt_at(archive);
+    assert!(out.is_empty() && help.contains("relative to /town/archive."));
+    assert!(
+        help.contains("'cd /' returns to the joined names")
+            && help.contains("'leave' closes town.")
+    );
+    run.local("relative_help");
     account.enter(reader, "open music/page-07.txt");
     let (out, err) = reader.prompt_at(archive);
-    assert!(out.is_empty() && err.contains("(exit 3)") && !err.contains("VERIFIED"));
-    assert!(err.contains(&format!("Edition: {town}")));
+    assert!(out.is_empty());
+    assert_eq!(
+        err,
+        format!("{ABSENT} (exit 3)\nEdition: {town}\n{CACHE}\n{archive}")
+    );
+    run.local(json!({"failure": "wrong_root", "exit": 3, "root": town.to_text()}));
 
     account.enter(reader, "cd /");
-    assert!(reader.prompt().0.is_empty());
+    assert_eq!(reader.prompt(), (vec![], ROOT_PROMPT.into()));
+    run.local(json!({"recovery": "wrong_root"}));
     let here = "[/town] reader> ";
     account.enter(reader, "cd town");
-    assert!(reader.prompt_at(here).0.is_empty());
+    assert_eq!(reader.prompt_at(here), (vec![], format!("{CACHE}\n{here}")));
+    run.local("in_town");
     account.enter(reader, "open music/page-07.txt");
     let (out, receipt) = reader.prompt_at(here);
     assert_eq!(out, b"Band\n");
@@ -653,100 +694,125 @@ fn check_relative_paths(account: &mut Account<'_>, reader: &mut Running, town: &
             "VERIFIED town/music/page-07.txt against {town} (5 B)\n{CACHE} | Standalone reader\n{here}"
         )
     );
+    run.local(run.trial.page("town/music/page-07.txt", town, &out));
+}
+
+const ABSENT: &str =
+    "No such name in the verified directory. List it with 'ls' and check spelling and case.";
+
+#[test]
+fn two_collections_foreground_host() {
+    two_collections("h", true, false);
 }
 
 #[test]
-fn overlapping_snapshots_and_a_confirmed_share_are_isolated_in_both_modes() {
-    for attached in [false, true] {
-        let mut librarian = Account::new("t");
-        librarian.install();
-        let mut town = librarian.share(
-            "town",
-            &[
-                ("page-07.txt", PAGE),
-                ("archive/notes.txt", &vec![b'N'; MAX_DATA_BYTES + 1]),
-                ("music/page-07.txt", b"Band\n"),
-            ],
-            None,
-        );
-        let mut musician = Account::new("m");
-        musician.install();
-        let mut music = musician.share("music", &[("page-07.txt", b"Waltz\n")], None);
-        let town_peer = peer::Observer::bind();
-        let music_peer = peer::Observer::bind();
-        let requests = |town, music| {
-            assert_eq!(
-                (town_peer.take_requests(), music_peer.take_requests()),
-                (town, music)
-            );
-        };
-        let mut account = Account::new("x");
-        account.install();
-        let start = |account: &mut Account<'_>| {
-            join_both(account, attached, &town, &music, &town_peer, &music_peer)
-        };
-        let first = start(&mut account);
-        lose_owner(&mut account, &mut librarian, first, &music_peer);
-        requests(0, 0);
+fn two_collections_standalone_prompt() {
+    two_collections("s", false, false);
+}
 
-        // A fresh visit needs fresh consent and both root fetches again.
-        let mut visit = start(&mut account);
-        town.owner.expect_reads(2);
-        music.owner.expect_reads(2);
-        reject_file_as_third_join(&mut account, &mut visit, &music, &music_peer);
-        requests(0, 1);
-        let Visit {
-            notices,
-            mut prompt,
-            town_directory,
-            song,
-        } = visit;
-        let mode = if attached {
-            "Attached to host"
-        } else {
-            "Standalone reader"
-        };
+#[test]
+fn two_collections_foreground_host_recovery() {
+    two_collections("hr", true, true);
+}
 
-        let page = child(&town.root, &town_directory, "page-07.txt");
-        let read = account.run(&["open", "town/page-07.txt"]);
-        town_peer.forward(town.address, &page);
-        read.verified("town/page-07.txt", &town.root, PAGE, DIRECT, mode);
-        requests(1, 0);
-        let band = child(&town.root, &town_directory, "music");
-        let read = account.run(&["open", "town/music/page-07.txt"]);
-        let directory = town_peer.forward(town.address, &band);
-        let band_page = child(&band, &directory, "page-07.txt");
-        town_peer.forward(town.address, &band_page);
-        read.verified(
-            "town/music/page-07.txt",
-            &town.root,
-            b"Band\n",
-            DIRECT,
-            mode,
-        );
-        requests(2, 0);
-        let read = account.run(&["open", "music/page-07.txt"]);
-        music_peer.forward(music.address, &song);
-        read.verified("music/page-07.txt", &music.root, b"Waltz\n", DIRECT, mode);
-        requests(0, 1);
+#[test]
+fn two_collections_standalone_prompt_recovery() {
+    two_collections("sr", false, true);
+}
 
-        let archive = child(&town.root, &town_directory, "archive");
-        let listing = account.run(&["ls", "town/archive"]);
-        let directory = town_peer.forward(town.address, &archive);
-        assert_eq!(
-            listing.finish(),
-            ("notes.txt\n".into(), format!("{DIRECT}\n"))
-        );
-        requests(1, 0);
-        if let Some(reader) = &mut prompt {
-            check_relative_paths(&mut account, reader, &town.root);
-        }
-        requests(0, 0);
+fn two_collections(label: &str, attached: bool, recovery: bool) {
+    let run = Navigation::new(attached);
+    let trial = &run.trial;
+    let mut librarian = trial.account(&format!("t{label}"), Actor::Owner);
+    librarian.install();
+    let mut town = librarian.share(
+        "town",
+        &[
+            ("page-07.txt", PAGE),
+            ("archive/notes.txt", &vec![b'N'; MAX_DATA_BYTES + 1]),
+            ("music/page-07.txt", b"Band\n"),
+        ],
+        None,
+    );
+    run.confirmed("town", &town);
+    let mut musician = trial.account(&format!("m{label}"), Actor::Owner);
+    musician.install();
+    let mut music = musician.share("music", &[("page-07.txt", b"Waltz\n")], None);
+    run.confirmed("music", &music);
+    let mut account = trial.account(&format!("x{label}"), Actor::Newcomer);
+    account.install();
+    if recovery {
+        let first = join_both(&mut account, &run, &town, &music);
+        lose_owner(&mut account, &mut librarian, first, &run);
+    }
 
+    // A fresh visit needs fresh consent and both root fetches again.
+    let mut visit = join_both(&mut account, &run, &town, &music);
+    town.owner.expect_reads(1 + usize::from(recovery));
+    music.owner.expect_reads(1 + usize::from(recovery));
+    if recovery {
+        reject_file_as_third_join(&mut account, &mut visit, &music, &run);
+    }
+    let Visit {
+        notices,
+        mut prompt,
+        town_directory,
+        music_root_bytes,
+        song,
+    } = visit;
+
+    trial.step("open-town");
+    let page = child(&town.root, &town_directory, "page-07.txt");
+    run.open(
+        &mut account,
+        prompt.as_mut(),
+        "town/page-07.txt",
+        &town.root,
+        [1, 0],
+        || {
+            run.town.forward(town.address, &page);
+        },
+    );
+    trial.step("open-music");
+    let song_bytes = run.open(
+        &mut account,
+        prompt.as_mut(),
+        "music/page-07.txt",
+        &music.root,
+        [0, 1],
+        || run.music.forward(music.address, &song).len(),
+    );
+    trial.step("find-band");
+    let band = child(&town.root, &town_directory, "music");
+    let band_page = run.open(
+        &mut account,
+        prompt.as_mut(),
+        "town/music/page-07.txt",
+        &town.root,
+        [2, 0],
+        || {
+            let directory = run.town.forward(town.address, &band);
+            let band_page = child(&band, &directory, "page-07.txt");
+            run.town.forward(town.address, &band_page);
+            band_page
+        },
+    );
+    let archive = child(&town.root, &town_directory, "archive");
+    let listing = account.run(&["ls", "town/archive"]);
+    let directory = run.town.forward(town.address, &archive);
+    assert_eq!(
+        listing.finish(),
+        ("notes.txt\n".into(), format!("{DIRECT}\n"))
+    );
+    run.check(1, 0, "notes_listed");
+
+    let mut publisher = Some(town.owner);
+    if recovery {
+        trial.step("outage");
         // Fail the final data part after a complete, verified prefix.
         let notes = child(&archive, &directory, "notes.txt");
         let bad = account.run(&["open", "town/archive/notes.txt"]);
-        let raw = town_peer.forward(town.address, &notes);
+        let raw = run.town.forward(town.address, &notes);
         let file = File::decode(
             &ObjectRef::public(notes.clone()),
             &raw,
@@ -756,114 +822,188 @@ fn overlapping_snapshots_and_a_confirmed_share_are_isolated_in_both_modes() {
         let [first, last] = file.parts() else {
             panic!("expected two data parts")
         };
-        town_peer.forward(town.address, first.child.cid());
-        town_peer.supply(last.child.cid(), b"corrupt-not-for-display");
-        let failed_read = |read: Running, code, reason, source| {
+        run.town.forward(town.address, first.child.cid());
+        run.town
+            .supply(last.child.cid(), b"corrupt-not-for-display");
+        let failed_read = |read: Running, code, reason| {
             let (out, err) = read.finish_with(code);
             assert!(out.is_empty());
-            assert_eq!(err, format!("{reason}\nEdition: {}\n{source}\n", town.root));
+            assert_eq!(err, format!("{reason}\nEdition: {}\n{DIRECT}\n", town.root));
         };
         failed_read(
             bad,
             6,
             "Integrity failure: peer bytes did not match the CID; discarded. Check the source.",
-            DIRECT,
         );
-        requests(3, 0);
-        town.owner.expect_reads(6);
-        librarian.stop("share", town.owner);
+        run.check(
+            3,
+            0,
+            json!({"failure": "integrity", "exit": 6, "root": town.root.to_text()}),
+        );
+        let mut source = publisher.take().unwrap();
+        source.expect_reads(6);
+        librarian.stop("share", source);
+        run.local("town_stopped");
         let miss = account.run(&["open", "town/archive/notes.txt"]);
-        town_peer.unavailable(town.address, last.child.cid());
+        run.town.unavailable(town.address, last.child.cid());
         failed_read(
             miss,
             4,
             "Unavailable from peers: unreachable. Ask for a fresh link to the same snapshot.",
-            DIRECT,
         );
-        requests(1, 0);
-        failed_read(
-            account.run(&["open", "town/archive/music/page-07.txt"]),
-            3,
-            "No such name in the verified directory. List it with 'ls' and check spelling and case.",
-            CACHE,
+        run.check(
+            1,
+            0,
+            json!({"failure": "unavailable", "exit": 4, "root": town.root.to_text()}),
         );
-        requests(0, 0);
-
-        for cid in [
-            &town.root,
-            &page,
-            &band,
-            &band_page,
-            &archive,
-            &notes,
-            first.child.cid(),
-        ] {
+        let (status, details) = account.run(&["status", "--verbose"]).finish();
+        assert!(details.contains("Reader slots: 2/8 occupied"));
+        run.local(run.status(&status, Some(&town.root), &music.root, &notices));
+        assert_eq!(
+            account.run(&["ls"]).finish(),
+            ("music\ntown\n".into(), String::new())
+        );
+        run.local(json!({"recovery": "unavailable"}));
+        for cid in [&notes, first.child.cid()] {
             peer::assert_not_held(notices.address, cid);
         }
-        let (left, log) = account.run(&["leave", "town"]).finish();
-        assert!(
-            log.is_empty()
-                && left.starts_with("Left town.")
-                && left.contains("Still serving 1 snapshot")
+        trial.step("open-town");
+        run.open(
+            &mut account,
+            prompt.as_mut(),
+            "town/page-07.txt",
+            &town.root,
+            [0, 0],
+            || {},
         );
+        trial.step("open-music");
+        run.open(
+            &mut account,
+            prompt.as_mut(),
+            "music/page-07.txt",
+            &music.root,
+            [0, 0],
+            || {},
+        );
+        trial.step("find-band");
+    }
+
+    if let Some(reader) = &mut prompt {
+        check_relative_paths(&mut account, reader, &town.root, &run);
+    } else {
+        let miss = account.run(&["open", "town/archive/music/page-07.txt"]);
+        let (out, err) = miss.finish_with(3);
+        assert!(out.is_empty());
+        assert_eq!(err, format!("{ABSENT}\nEdition: {}\n{CACHE}\n", town.root));
+        run.local(json!({"failure": "wrong_root", "exit": 3, "root": town.root.to_text()}));
+        assert_eq!(
+            account.run(&["ls"]).finish(),
+            ("music\ntown\n".into(), String::new())
+        );
+        run.local(json!({"recovery": "wrong_root"}));
+        run.open(
+            &mut account,
+            None,
+            "town/music/page-07.txt",
+            &town.root,
+            [0, 0],
+            || {},
+        );
+    }
+
+    for cid in [&town.root, &page, &band, &band_page, &archive] {
+        peer::assert_not_held(notices.address, cid);
+    }
+    trial.step("leave-town");
+    let left = if let Some(reader) = &mut prompt
+        && !recovery
+    {
+        account.enter(reader, "leave");
+        let (out, log) = reader.prompt();
+        assert!(out.is_empty());
+        log.strip_suffix(ROOT_PROMPT).unwrap().to_owned()
+    } else {
+        let (left, log) = account.run(&["leave", "town"]).finish();
+        assert!(log.is_empty());
         if let Some(reader) = &mut prompt {
-            let (out, log) = reader.prompt();
-            assert!(out.is_empty());
-            assert_eq!(log, format!("\nLeft town. Returned to /.\n{ROOT_PROMPT}"));
-            account.enter(reader, "open music/page-07.txt");
-            let (out, receipt) = reader.prompt();
-            assert_eq!(out, b"Waltz\n");
             assert_eq!(
-                receipt,
-                format!(
-                    "VERIFIED music/page-07.txt against {} (6 B)\n{CACHE} | Standalone reader\n{ROOT_PROMPT}",
-                    music.root
+                reader.prompt(),
+                (
+                    vec![],
+                    format!("\nLeft town. Returned to /.\n{ROOT_PROMPT}")
                 )
             );
         }
-        assert_eq!(account.run(&["ls"]).finish().0, "music\n");
-        account
-            .run(&["open", "town/page-07.txt"])
-            .fails(1, "Not joined.");
-        account.run(&["open", "music/page-07.txt"]).verified(
+        left
+    };
+    assert!(left.starts_with("Left town. Reader closed."));
+    assert!(left.contains("Readers: 1 joined (music). Still serving 1 snapshot"));
+    assert!(left.contains("collective unshare notices."));
+    run.local("left_town");
+    trial.step("check-music");
+    account
+        .run(&["open", "town/page-07.txt"])
+        .fails(1, "Not joined.");
+    run.local(json!({"failure": "not_joined", "exit": 1}));
+    assert_eq!(
+        account.run(&["ls"]).finish(),
+        ("music\n".into(), String::new())
+    );
+    run.local(json!({"recovery": "not_joined"}));
+    if let Some(reader) = &mut prompt {
+        run.open(
+            &mut account,
+            Some(reader),
             "music/page-07.txt",
             &music.root,
-            b"Waltz\n",
-            CACHE,
-            mode,
+            [0, 0],
+            || {},
         );
-        read_notices(&mut librarian, &notices);
-        for cid in [&music.root, &song] {
-            peer::assert_not_held(notices.address, cid);
-        }
-        requests(0, 0);
-
-        account.stop_command();
-        peer::assert_closed(notices.address);
-        let (out, log) = notices.owner.finish();
-        assert!(out.is_empty());
-        assert_eq!(log.matches("Peer read:").count(), 2);
-        for hidden in [
-            "1890",
-            "Band",
-            "Waltz",
-            "corrupt-not-for-display",
-            "page-07.txt",
-        ] {
-            assert!(!log.contains(hidden), "{log}");
-        }
-        if let Some(reader) = prompt {
-            assert!(reader.finish().0.is_empty());
-            account.released_roles(&["reader", "share"]);
-        } else {
-            account.released("host");
-        }
-        account.stopped();
-        requests(0, 0);
-        music.owner.expect_reads(2);
-        musician.stop("share", music.owner);
-        peer::assert_closed(music.address);
     }
+    run.open(
+        &mut account,
+        None,
+        "music/page-07.txt",
+        &music.root,
+        [0, 0],
+        || {},
+    );
+    trial.step("check-notices");
+    let (status, details) = account.run(&["status", "--verbose"]).finish();
+    let cached = music_root_bytes + song_bytes;
+    assert!(details.contains("Reader slots: 1/8 occupied"));
+    assert!(details.contains(&format!("Cache: {cached} B used / {CACHE_LIMIT} B limit")));
+    assert!(details.contains(&format!("music: {cached} B cached")));
+    assert!(details.contains(&format!("Peer listener: {} | notices:", notices.address)));
+    run.local(run.status(&status, None, &music.root, &notices));
+    run.read_notices(&mut librarian, &notices);
+    for cid in [&music.root, &song] {
+        peer::assert_not_held(notices.address, cid);
+    }
+    trial.finish(None);
+
+    account.stop_command();
+    peer::assert_closed(notices.address);
+    let (out, log) = notices.owner.finish();
+    assert!(out.is_empty());
+    run.check_log(&log);
+    if let Some(reader) = prompt {
+        assert!(reader.finish().0.is_empty());
+        account.released_roles(&["reader", "share"]);
+    } else {
+        account.released("host");
+    }
+    account.stopped();
+    run.town.expect_no_dials();
+    run.music.expect_no_dials();
+    if let Some(mut owner) = publisher {
+        owner.expect_reads(4);
+        librarian.stop("share", owner);
+        peer::assert_closed(town.address);
+    }
+    music.owner.expect_reads(1 + usize::from(recovery));
+    musician.stop("share", music.owner);
+    peer::assert_closed(music.address);
 }
 
 #[test]
@@ -986,7 +1126,7 @@ fn browsing_stays_reader_only_and_publisher_loss_does_not_delete_a_name() {
         .run(&["open", "town/page-07.txt"])
         .fails(1, "Not joined.");
     trial.requests(observer.take_requests(), 0);
-    trial.finish("browse_steps");
+    trial.finish(Some("browse_steps"));
     visitor.uninstall("reader");
     librarian.uninstall("share");
     observer.expect_no_dials();
@@ -1177,11 +1317,20 @@ impl Account<'_> {
         let (mut offer, review) = self.review_files(name, files);
         if let Some(host) = &host {
             assert_eq!(peer::network_sockets(host.child.id()), 0);
+            assert!(review.contains("Closing this tab will NOT stop sharing."));
+            assert!(review.contains("foreground host exits?"));
+        } else {
+            assert!(review.contains("Ctrl-C here or this terminal closes?"));
         }
         self.enter(&mut offer, "y");
         let (owner, link) = if let Some(host) = host {
             let (out, notice) = offer.finish();
-            assert!(notice.contains(&format!("Serving {name}.")));
+            assert_eq!(
+                notice,
+                format!(
+                    "Serving {name}. No live updates. To withdraw: collective unshare {name}\n"
+                )
+            );
             assert_eq!(peer::network_sockets(host.child.id()), 1);
             (host, out.strip_suffix('\n').unwrap().to_owned())
         } else {
@@ -1207,7 +1356,7 @@ impl Account<'_> {
         route: &peer::Observer,
     ) -> (Vec<u8>, String) {
         let (root, address) = named_publication(name, public);
-        let link = route.named_link(name, &root);
+        let link = self.copy_link(&route.named_link(name, &root));
         let mut client = if let Some(mut reader) = prompt.take() {
             self.enter(&mut reader, &format!("join {link}"));
             reader
@@ -1235,14 +1384,7 @@ impl Account<'_> {
         let (stderr, err) = capture();
         if self.trial.is_some() {
             let mut argv = vec!["collective".into()];
-            for &arg in args {
-                if arg.starts_with("collective://") {
-                    published_link(arg);
-                    argv.push("@public_link".into());
-                } else {
-                    argv.push(arg.into());
-                }
-            }
+            argv.extend(args.iter().map(|arg| self.argument(arg)));
             self.record(args[0], Action::CliCommand { argv });
         }
         let _guard = SPAWN_LOCK.lock().unwrap();
@@ -1279,8 +1421,11 @@ impl Account<'_> {
                     answer: line.into(),
                 },
             );
-        } else {
-            let argv: Vec<_> = line.split_ascii_whitespace().map(String::from).collect();
+        } else if self.trial.is_some() {
+            let argv: Vec<_> = line
+                .split_ascii_whitespace()
+                .map(|arg| self.argument(arg))
+                .collect();
             let id = argv[0].clone();
             let action = if id == "open" {
                 Action::OpenAndVerify { argv }

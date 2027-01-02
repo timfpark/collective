@@ -134,9 +134,10 @@ required boundary fails the fixture even if the reads verified. On
 individual `audit` rows, an inapplicable counter and its `coverage` are
 `null`, not zero. For example, a direct-only run has no Tor-only dials.
 
-This checks protocol rules, **not anonymity**. The separate
-[reader estimate](./reports.md#simulated-reader-linkability) never consumes
-this audit. Stage 3 remains inactive. Before adoption, [ADR 0008](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md#scenario-tiers-dual-profiles-paired-seeds-and-holdouts)
+This checks protocol rules, **not anonymity**. The separate estimates for
+[readers](./reports.md#simulated-reader-linkability) and
+[holders and publishers](./reports.md#simulated-holders-and-publishers)
+never consume this audit. Stage 3 remains inactive. Before adoption, [ADR 0008](../../../../docs/adrs/0008-scorecard-for-evaluating-changes.md#scenario-tiers-dual-profiles-paired-seeds-and-holdouts)
 requires paired Full runs (20 seeds), then a frozen candidate and a
 separate protected Holdout (disjoint and unseen seeds). Check gains,
 active floors, integrity, budgets, pins and replay separately on direct,

@@ -281,7 +281,9 @@ pub(super) fn count(manifest: &[u8], trace: &Trace) -> Result<Value, String> {
             target,
             phases,
         } => (preconditions, target, phases),
-        Task::RealMachine {} => return Err("real-machine tasks require separate evidence".into()),
+        Task::RealMachine { .. } => {
+            return Err("real-machine tasks require separate evidence".into());
+        }
         Task::FutureUnsupported {} => return Err("future task unsupported; no count".into()),
     };
     if plan.id != "day1-public-first-page"

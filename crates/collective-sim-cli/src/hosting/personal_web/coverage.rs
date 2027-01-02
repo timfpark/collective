@@ -4,7 +4,7 @@
 use super::workload::{C, DEVICES, Disks, HOMES, by_collection, disk_names};
 use super::{Error, Json, object};
 
-pub(super) fn domains(disks: Disks) -> u32 {
+pub(crate) fn domains(disks: Disks) -> u32 {
     let mut homes = 0u8;
     for (i, d) in DEVICES.iter().enumerate() {
         if disks & (1 << i) != 0 {

@@ -119,6 +119,15 @@ roles, peer checkpoints and verified pages on read. Recompute the sample
 from `walkthrough` before comparing the saved row. A scheduled visit with
 no capture is missing. A failed visit counts as an attempt with no value.
 
+The [navigation schedule](../../src/compare/product/preview/navigation.rs)
+reuses that collector, not the membership benchmark. Match each actor,
+argument, receipt and route to one of four fixed sequences, then check
+the action breakdown against the captured commands. The
+[two-collection task](../../../../scenarios/walkthrough/two-collections.json)
+binds the facilitator step IDs and target bytes. Keep scripted refusals
+separate from observed human wrong turns. Run `cargo test --locked
+-p collective-sim-cli --bin collective-sim-cli two_collections`.
+
 The offline [human trial reducer](../../src/compare/product/trials.rs)
 shares the preview's task, manifest and guide but never dispatches a
 producer or changes its unscheduled human rows. Recount the closed
@@ -154,6 +163,15 @@ Reconstruct every companion, interval and offline null from that row
 on read. See the [report guide](../external/reports.md#simulated-reader-linkability)
 and run `cargo test --locked -p collective-sim-cli --bin collective-sim-cli reader_privacy`.
 
+The [two role registrations](../../src/compare/product/roles.rs) use the
+same primary-row projection with independent calibration by study and
+profile. Recheck the full schedule, sample coverage, deadlines and
+negative controls before accepting a rate. The direct-only holder rows
+are unsupported by design. Never supply a guess from the machine roster
+or infer a publication from the number of objects. See the
+[report guide](../external/reports.md#simulated-holders-and-publishers)
+and run `cargo test --locked -p collective-sim-cli --bin collective-sim-cli role_privacy`.
+
 The [membership registration](../../src/compare/product/membership.rs)
 checks the cold first two reads, 14 local repeats, wire charges and idle
 windows against the fixed [switch schedule](../../src/filesystem/corpus/membership/operations.rs).
@@ -169,6 +187,14 @@ host's capacity, intervals, charges and pin expectations. Derive all
 checked population. Don't resimulate per metric, pool the profiles or
 divide a cohort's bytes by its own total. See the
 [rolling-minute and allocation tests](../../src/compare/product/fairness/tests.rs).
+
+The [personal web registration](../../src/compare/product/personal_web/mod.rs)
+uses one primary row per loss case, profile and seed. The [audit](../../src/compare/product/personal_web/audit.rs)
+matches each receipt to the [fixed path and placement](../../src/filesystem/corpus/homes/mod.rs)
+and each sender to the same operation's upload spans. Rebuild the D5
+denominators before ranking by home. Keep local timings null, failed
+opens in coverage and late repairs out of the deadline numerator.
+See [how to read the evidence](../external/personal-web-experiment.md#verify-file-access-across-two-homes).
 
 The [resilience registration](../../src/compare/product/resilience/mod.rs)
 projects every arm from one [paired draw](./stage2.md#pair-clean-and-degraded-service)

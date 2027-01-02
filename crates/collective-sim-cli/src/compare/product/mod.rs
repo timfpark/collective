@@ -6,11 +6,13 @@ mod access;
 mod analysis;
 pub(crate) mod fairness;
 mod membership;
+mod personal_web;
 mod plan;
 mod preview;
 mod reader;
 mod report;
 mod resilience;
+mod roles;
 mod synthetic;
 #[cfg(test)]
 mod tests;

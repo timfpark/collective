@@ -80,11 +80,22 @@ and task hashes, observed actions, verification and peer counts. Compare
 only like environments. Changes are descriptive, not paired seed results.
 There is no `--control`, human trial or clean-machine qualification.
 
+For [two collections](../../../../scenarios/walkthrough/README.md#compare-two-collections)
+use `--case two-collections-v1` for both collection and validation.
+This is a **new series**, not a change to the Day 1 control. Compare
+`navigation_steps` and `navigation_recovery_steps` only within the same
+owner mode and platform. `walkthrough.commands` holds the observed
+actions, per-source requests, checked roots, output lengths and hashes,
+refusals and visible sharing state. `walkthrough.navigation` groups
+actions and identifies wrong-root attempts, failures and recovery.
+Human comprehension is `null`; scripted completion is not a trial.
+
 `product-evidence trials --template <task>` prints a blank facilitator
 form. `trials --input <json>` checks one form offline and prints a
 sorted-key `human_trial_summary`, **not** a scheduled `product_evidence`
 report. See the [rubric and synthetic example](../../../../scenarios/walkthrough/trials.md).
-For Day 1, match `protocol.task`, `walkthrough_manifest_sha256` and
+For Day 1 and [navigation](../../../../scenarios/walkthrough/trials.md#two-collections),
+match `protocol.task`, `walkthrough_manifest_sha256` and
 `guide_sha256` to the preview's `provenance.context.task` and
 `input_sha256` entries `walkthrough_manifest` and `instructions`.
 Match the platform and tested executable to `walkthrough`, not the
@@ -139,6 +150,10 @@ For `fairness-v1`, [compare the upload burden](./fairness-experiment.md#score-fa
 on different connections. Each seed has one sender bill per profile.
 Utilization rates divide used by available capacity, not completed by
 eligible hosts. A host that served nothing can still be eligible.
+
+For `personal-web-v1`, [join file opens to the two-home replica timeline](./personal-web-experiment.md#verify-file-access-across-two-homes).
+Compare verified answers, attempted requests and contributor load on the
+same disks. A late repair never changes the deadline result.
 
 For `resilience-v1`, [compare the same readers with and without interruptions](./resilience-experiment.md#score-the-pairs).
 Each build supplies its own clean run. `product-evidence compare` pairs
@@ -208,6 +223,68 @@ cross-destination inference. This is **not an anonymity claim**. Keep
 the [exhaustive safety checks](./reconnect-experiment.md#bounded-privacy-fixture)
 and independent human review separate. Live calibration would require
 separate authorization.
+
+## Simulated holders and publishers
+
+Can two sampled peers link services in unrelated collections to one
+simulated machine? Can they match a new publication to its author's
+serving identity? Run the two [ADR 0012 estimates](../../../../docs/adrs/0012-threat-model-and-privacy-goals.md#2b-sampled-passive-observer-attribution-estimators)
+separately from reader privacy and the [exhaustive audits](./reconnect-experiment.md#bounded-privacy-fixture):
+
+```sh
+dir=$(mktemp -d "$TMPDIR/role-privacy.XXXXXX") && (
+  set -e
+  for study in holder-privacy-v1 publisher-privacy-v1; do
+    cargo run --locked -q -p collective-sim-cli -- product-evidence collect \
+      --case "$study" --suite pr_smoke --output "$dir/$study.json"
+    cargo run --locked -q -p collective-sim-cli -- product-evidence validate \
+      --case "$study" --suite pr_smoke --candidate "$dir/$study.json"
+  done
+)
+```
+
+`pr_smoke` uses five ordered seeds on `direct` and simulated `tor`.
+Use `--suite nightly` in both commands for the 20 public Full seeds and
+separate `dual` results. Each seed samples one peer in each group of ten.
+Only those peers' own verified replies and incoming announcements inform
+the estimates. No real people, traffic, live Tor, stem relay or Holdout.
+
+**Holders.** On `tor`, compare a Tor-only public service with an admitted
+private service. On `dual`, compare direct and Tor-only public services.
+`direct` alone has one scope: **unsupported**, not a pass. Fourteen
+machines serve both collections. Four others serve just one each. Of the
+14 eligible unordered pairs, the sample sees both names of four. The
+model links only unique matches across five response times, classified
+as fast, medium or slow. A constant pattern is not enough.
+A false link between different machines lowers `holder_link_precision`
+but earns no credit in `cross_collection_holder_link_rate` (correct / 14).
+
+**Publishers.** Each seed announces 40 new editions and 40 separate
+membership changes. A page, root, commit and co-published access envelope
+count **once**. A later envelope for the same commit is a new event.
+Keep 20 declined announcements and 20 deadlines before delivery in the
+80 events. A retry after a late acknowledgement adds traffic, not a vote.
+Use the first arrival only. Match a direct address label to a verified
+service, or on simulated Tor require one service that replied to that
+listener in the preceding 1.5 seconds. On `dual` ten listeners use each
+route. Divide correct guesses by all 80 for `publisher_origin_traceability_rate`,
+by predictions for `publisher_attribution_precision` and by the six
+observed events for `observed_pub_attribution_rate`.
+
+On the main rate row, `result.population` totals evaluation counts only.
+`coverage` is observed / eligible. `abstentions` includes unseen cases.
+For holders, count eligible pairs not linked. `candidate_abstentions`
+counts unlinked combinations of **observed** names, including those on
+different machines. Inspect `observations[].holder`
+or `observations[].publisher` for each seed's `activity`, `requests` and
+population under `evaluation` and `calibration`.
+
+Each profile must make predictions and get at most 5% wrong on disjoint
+calibration seeds starting at 10200. `result.calibration.controls` shows
+what happens with unrelated owners or withheld evidence. No eligible
+pairs means a null rate. No guesses means null precision. Neither the
+controls nor exact replays add samples. These advisory reports cannot
+establish anonymity or replace independent human review.
 
 ## Retained access and revocation
 
