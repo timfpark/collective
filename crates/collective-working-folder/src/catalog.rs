@@ -30,7 +30,7 @@ use records::{corrupt, decode_tip};
 
 pub const FOLDERS: MetadataNamespace = MetadataNamespace::from_static("working.folders");
 pub const EDITIONS: MetadataNamespace = MetadataNamespace::from_static("working.editions");
-const MAX_EXCLUSIONS: usize = 4_096;
+pub(super) const MAX_EXCLUSIONS: usize = 4_096;
 
 /// A number belongs to one folder, not a position in a history walk.
 #[derive(Clone, PartialEq, Eq)]
@@ -254,6 +254,12 @@ impl Catalog {
         &self.registry
     }
 
+    /// Take the checked locations for a provisional binding and review.
+    /// This view cannot change history or authorize a later registration.
+    pub fn into_registry(self) -> Registry {
+        self.registry
+    }
+
     pub fn history(&self, caller: &Directory) -> Result<&History, Error> {
         let folder = self.registry.require(caller)?;
         self.histories
@@ -272,9 +278,6 @@ impl Catalog {
         rng: &mut dyn CryptoRng,
     ) -> Result<FolderKey, Error> {
         let current = Self::open(account, store).await?;
-        if exclusions.len() > MAX_EXCLUSIONS {
-            return Err(Error::UnsafePath);
-        }
         current.registry.check_registration(&caller, exclusions)?;
         let key = FolderKey::new(rng);
         if current.histories.contains_key(&key) {

@@ -2,6 +2,7 @@
 //! touch a provider or open a store. Nothing here uses a preview host.
 
 mod args;
+mod create;
 mod disk;
 #[cfg(any(target_os = "linux", test))]
 mod enrollment;
@@ -58,7 +59,7 @@ impl Target {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Approval {
     location: Stamp,
@@ -83,8 +84,15 @@ struct Reviewed {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 enum Action {
-    Verify { non_interactive: bool },
+    Verify {
+        non_interactive: bool,
+    },
+    CheckSetup(Box<Approval>),
     Prepare(Box<Approval>),
+    Register {
+        request: Box<create::Request>,
+        setup: Option<Box<Approval>>,
+    },
     Change(Change, Reviewed),
     Publisher(Box<publisher::Request>),
     Save(Box<save::Request>),
@@ -94,7 +102,12 @@ impl Action {
     #[cfg(any(target_os = "linux", test))]
     fn interactive(&self, owner_terminal: bool) -> bool {
         match self {
-            Self::Prepare(_) | Self::Change(..) | Self::Publisher(_) | Self::Save(_) => true,
+            Self::CheckSetup(_)
+            | Self::Prepare(_)
+            | Self::Change(..)
+            | Self::Publisher(_)
+            | Self::Save(_) => true,
+            Self::Register { .. } => owner_terminal,
             Self::Verify { non_interactive } => owner_terminal && !non_interactive,
         }
     }
@@ -102,8 +115,11 @@ impl Action {
     fn questions(&self) -> Questions {
         use VaultQuestion::*;
         let plans: &'static [&'static [VaultQuestion]] = match self {
-            Self::Verify { .. } | Self::Save(_) => &[],
-            Self::Prepare(_) => &[&[Created]],
+            Self::Verify { .. }
+            | Self::CheckSetup(_)
+            | Self::Save(_)
+            | Self::Register { setup: None, .. } => &[],
+            Self::Prepare(_) | Self::Register { setup: Some(_), .. } => &[&[Created]],
             Self::Change(Change::Rotate, _) => &[&[Created, Deleted], &[Deleted]],
             Self::Change(Change::Retire, _) => &[&[Deleted, Deleted]],
             Self::Publisher(request) => match request.destination {
@@ -132,6 +148,7 @@ impl Action {
                 Report::Verified | Report::Absent | Report::Pending(_) | Report::ReadOnly { .. },
             ) => answers.is_empty(),
             (Self::Prepare(_), Report::Prepared) => saved(&[Created]),
+            (Self::Register { .. }, Report::Registered) => reviewed == Some(report),
             (Self::Change(Change::Rotate, _), Report::Rotated) => saved(&[Created, Deleted]),
             (Self::Change(Change::Rotate, _), Report::Cleaned(_)) => saved(&[Deleted]),
             // A retry after the last confirmed removal can have just an empty directory left.
@@ -164,7 +181,7 @@ struct Questions {
 
 impl Questions {
     fn review<T: serde::de::DeserializeOwned>(&self, body: Vec<u8>) -> io::Result<T> {
-        if self.declined || self.reviewed.is_some() || !self.asked.is_empty() {
+        if self.declined || self.reviewed.is_some() {
             return Err(io::ErrorKind::InvalidData.into());
         }
         serde_json::from_slice(&body).map_err(|_| io::ErrorKind::InvalidData.into())
@@ -190,6 +207,14 @@ struct Job {
 }
 
 impl Job {
+    fn validate(&self, root: &Path) -> Result<(), Failure> {
+        self.target.validate(root)?;
+        if let Action::Register { request, .. } = &self.action {
+            request.validate(&self.target, root)?;
+        }
+        Ok(())
+    }
+
     fn check_review(&self, backend: &dyn owner::AccountStoreBackend) -> Result<(), Failure> {
         if let Action::Change(_, reviewed) = self.action
             && review_target(backend, &self.target)? != reviewed
@@ -216,6 +241,7 @@ enum Report {
         revision: u64,
     },
     Prepared,
+    Registered,
     Pending(Selected),
     Rotated,
     Cleaned(Selected),
@@ -267,25 +293,28 @@ impl Terminal for Console {
     }
 }
 
-/// Shared first-use review. An existing entry can only request verification;
-/// this observation never authorizes a write. The owner checks again under
-/// the stable lock, including the provider side of the pair.
-async fn offer_setup(
+struct SetupOffer {
+    location: collective_storage_fs::PrivateLocation,
+    proposal: Box<Approval>,
+    notice: String,
+}
+
+/// An existing entry can only request verification. The owner checks again
+/// under the stable lock, including the provider side of the pair.
+async fn review_setup(
     backend: &dyn owner::AccountStoreBackend,
     target: &Target,
     setup: Setup,
     attached: bool,
-    tty: &mut impl Terminal,
-) -> Result<Action, Error> {
+    _tty: &mut impl Terminal,
+) -> Result<Option<SetupOffer>, Error> {
     let location = backend
         .inspect(&target.account)
         .map_err(|_| Failure::Location)?;
     if let Some(dir) = location.existing().map_err(|_| Failure::Location)?
         && !dir.is_empty().map_err(|_| Failure::Location)?
     {
-        return Ok(Action::Verify {
-            non_interactive: false,
-        });
+        return Ok(None);
     }
     let owner = if attached {
         "Foreground host"
@@ -298,7 +327,7 @@ async fn offer_setup(
     );
     #[cfg(target_os = "linux")]
     let settings =
-        enrollment::review(backend, &target.enrollment, setup.fields, tty, &mut notice).await?;
+        enrollment::review(backend, &target.enrollment, setup.fields, _tty, &mut notice).await?;
     #[cfg(target_os = "linux")]
     let provider = "unlocked local KeePassXC vault. Choose Allow, not Allow Once.";
     #[cfg(target_os = "macos")]
@@ -313,15 +342,30 @@ async fn offer_setup(
         display_size(limits.logical),
         display_size(limits.disk)
     ));
-    if !prompt::yes(&tty.ask(&notice).await?) {
+    Ok(Some(SetupOffer {
+        proposal: Box::new(Approval {
+            location: location.identity().map_err(|_| Failure::Changed)?,
+            limits,
+            #[cfg(target_os = "linux")]
+            settings,
+        }),
+        location,
+        notice,
+    }))
+}
+
+async fn offer_setup(offer: SetupOffer, tty: &mut impl Terminal) -> Result<Box<Approval>, Error> {
+    if !prompt::yes(&tty.ask(&offer.notice).await?) {
         return Err(Failure::Declined.into());
     }
-    Ok(Action::Prepare(Box::new(Approval {
-        location: location.identity().map_err(|_| Failure::Changed)?,
-        limits,
-        #[cfg(target_os = "linux")]
-        settings,
-    })))
+    // Keep the original directory prefix open across consent, even for
+    // a location that does not exist yet.
+    if let Some(dir) = offer.location.existing().map_err(|_| Failure::Changed)?
+        && !dir.is_empty().map_err(|_| Failure::Changed)?
+    {
+        return Err(Failure::Changed.into());
+    }
+    Ok(offer.proposal)
 }
 
 fn review_target(
@@ -387,6 +431,30 @@ async fn review_change(
     Ok(Action::Change(kind, reviewed))
 }
 
+async fn select(root: &Path, target: &Target) -> Result<Option<StorageClient>, Error> {
+    target.validate(root)?;
+    match registry::storage_host(root).await? {
+        Some(attachment) => Ok(Some(attachment.storage().await?)),
+        None => Ok(None),
+    }
+}
+
+async fn caller_review<T>(
+    client: &mut Option<StorageClient>,
+    work: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    let Some(host) = client else {
+        return work.await;
+    };
+    match host.review(work).await? {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            client.take().ok_or(Error::Unknown)?.decline().await?;
+            Err(error)
+        }
+    }
+}
+
 async fn review(
     root: &Path,
     command: Command,
@@ -394,32 +462,26 @@ async fn review(
     tty: &mut impl Terminal,
 ) -> Result<(Job, Option<StorageClient>), Error> {
     let target = command.target()?;
-    target.validate(root)?;
-    let client = match registry::storage_host(root).await? {
-        Some(attachment) => Some(attachment.storage().await?),
-        None => None,
-    };
+    let mut client = select(root, &target).await?;
     let attached = client.is_some();
     let work = async {
         match command.intent {
             Intent::Status => Ok(Action::Verify {
                 non_interactive: command.non_interactive,
             }),
-            Intent::Init(setup) => offer_setup(backend, &target, setup, attached, tty).await,
+            Intent::Init(setup) => {
+                match review_setup(backend, &target, setup, attached, tty).await? {
+                    Some(offer) => Ok(Action::Prepare(offer_setup(offer, tty).await?)),
+                    None => Ok(Action::Verify {
+                        non_interactive: false,
+                    }),
+                }
+            }
             Intent::Change(kind) => review_change(backend, &target, kind, attached, tty).await,
-            Intent::Offline(_) => Err(Error::Unknown),
+            Intent::Create(..) | Intent::Offline(_) => Err(Error::Unknown),
         }
     };
-    let (action, client) = match client {
-        Some(mut host) => match host.review(work).await? {
-            Ok(action) => (action, Some(host)),
-            Err(error) => {
-                host.decline().await?;
-                return Err(error);
-            }
-        },
-        None => (work.await?, None),
-    };
+    let action = caller_review(&mut client, work).await?;
     Ok((Job { target, action }, client))
 }
 
@@ -442,18 +504,29 @@ async fn attached(
                 questions.declined = !review.ask(tty).await?;
                 Ok(!questions.declined)
             }
-            StorageQuestion::Save(bytes) => {
-                let Action::Save(request) = &job.action else {
-                    return Err(io::ErrorKind::InvalidData.into());
+            StorageQuestion::Folder(bytes) => {
+                questions.declined = !match &job.action {
+                    Action::Register { request, setup } => {
+                        let review: create::Review = questions.review(bytes)?;
+                        review.validate(&job.target, request, setup.is_some(), &questions.asked)?;
+                        questions.reviewed = Some(Report::Registered);
+                        review.ask(tty).await?
+                    }
+                    Action::Save(request) => {
+                        let review: save::Review = questions.review(bytes)?;
+                        let status = review.validate(&job.target, request)?;
+                        questions.reviewed = Some(Report::Save(status));
+                        review.ask(tty).await?
+                    }
+                    _ => return Err(io::ErrorKind::InvalidData.into()),
                 };
-                let review: save::Review = questions.review(bytes)?;
-                let status = review.validate(&job.target, request)?;
-                questions.reviewed = Some(Report::Save(status));
-                questions.declined = !review.ask(tty).await?;
                 Ok(!questions.declined)
             }
             StorageQuestion::Vault(change) => {
-                if matches!(job.action, Action::Publisher(_)) && questions.reviewed.is_none() {
+                if (matches!(job.action, Action::Publisher(_)) && questions.reviewed.is_none())
+                    || (matches!(job.action, Action::Register { .. })
+                        && questions.reviewed.is_some())
+                {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
                 questions.check(change)?;
@@ -514,6 +587,11 @@ async fn perform(
     account: Account,
     interrupt: &mut Interrupt,
 ) -> Result<(Report, bool), Error> {
+    if matches!(command.intent, Intent::Create(..)) {
+        let caller =
+            collective_working_folder::Directory::current().map_err(create::folder_error)?;
+        return create::request(root, command, &caller, tty, account, interrupt).await;
+    }
     let init = matches!(command.intent, Intent::Init(_));
     let (job, client) = tokio::select! {
         biased;
@@ -622,14 +700,10 @@ async fn owner_request(
     account: Account,
     interrupt: &mut Interrupt,
 ) -> Result<Report, Error> {
-    job.target.validate(root)?;
     let client = tokio::select! {
         biased;
         () = interrupt.received() => return Err(Error::Interrupted),
-        result = registry::storage_host(root) => match result? {
-            Some(attachment) => Some(attachment.storage().await?),
-            None => None,
-        },
+        result = select(root, &job.target) => result?,
     };
     Ok(dispatch(root, job, client, tty, account, interrupt)
         .await?
@@ -664,6 +738,12 @@ fn write_report(
     match report {
         Report::Publisher(_) | Report::Save(_) => return Err(io::ErrorKind::InvalidData.into()),
         Report::Prepared => return writeln!(err, "Account store ready. No folder registered yet."),
+        Report::Registered => {
+            return writeln!(
+                err,
+                "Files unchanged. No editions yet.\nAdd files here or keep editing them normally."
+            );
+        }
         Report::Rotated => {
             return writeln!(
                 err,

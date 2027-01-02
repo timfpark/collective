@@ -10,6 +10,12 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub(crate) enum Failure {
     Terminal,
+    CreateTerminal,
+    RegistrationDeclined,
+    FolderOverlap,
+    FolderConflict,
+    FolderChanged,
+    FolderInput,
     ChangeTerminal,
     RecoveryTerminal,
     RecoveryDeclined,
@@ -109,6 +115,22 @@ impl Failure {
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Terminal => "Run collective storage init in a terminal first.",
+            Self::CreateTerminal => {
+                "Run collective create in a terminal. No piped approval, even with prepared storage. Need separate setup? Run collective storage init in a terminal first."
+            }
+            Self::RegistrationDeclined => "Storage ready. Folder not registered.",
+            Self::FolderOverlap => {
+                "Keep this folder separate from account storage, enrollment and local control, even for excluded paths. Choose a different folder or storage location."
+            }
+            Self::FolderConflict => {
+                "This folder is already registered, contains a registered folder or is inside one. Choose a separate folder."
+            }
+            Self::FolderChanged => {
+                "The folder or its contents changed. Check the original location and run collective create again."
+            }
+            Self::FolderInput => {
+                "Cannot safely review this folder. Check the original volume, permissions, names and exclusions. Use regular files and directories without links."
+            }
             Self::ChangeTerminal => {
                 "Changing or retiring storage requires confirmation in a terminal."
             }

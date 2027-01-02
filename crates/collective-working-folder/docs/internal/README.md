@@ -5,6 +5,10 @@ locations without following links. `Directory::location()` is evidence
 only while the caller retains the handle. Reject overlapping registrations,
 including the account directory, even below exclusions. Check each
 component before descent. Files in the tree never configure the registry.
+`validate_exclusions` applies the same count, path and conflict checks
+before setup and during binding. A provisional review consumes the
+catalog with `into_registry`; `register` always reopens the current
+catalog under the owner's gate.
 
 - [Records](../../src/catalog/records.rs): Bind an opaque folder key to
   an absolute path, device, inode, creation time and exact exclusions.

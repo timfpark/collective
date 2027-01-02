@@ -8,9 +8,10 @@ changing the snapshot.
 
 You can't create a living collection or edit one in place. This preview
 has no versioned commits, revision history, publishing or durable backup.
-The [working-folder commands](../../../../docs/adrs/0023-working-folders-and-local-editions.md)
-are a design, not part of the preview. `status` reports sessions only.
-The separate [storage commands](./storage.md) can prepare, check, back
+Separately, [`collective create`](./storage.md#register-this-folder)
+registers a local working folder. It doesn't save an edition. `status`
+reports sessions only.
+The [storage commands](./storage.md) can prepare, check, back
 up and restore a protected account store, rotate its key or retire it.
 They never save a preview snapshot.
 `share` doesn't apply working-folder exclusions or Git ignore rules.
@@ -152,6 +153,8 @@ mkdir "$HOME/collective-preview" &&
 - `help`, `-h`, `--help`: show usage and preview limits.
 - `version`, `-V`, `--version`: print the executable name and version.
 - `host` (Linux and macOS): keep a host running in this terminal.
+- `create [--exclude <relative-path>]...` (Linux and macOS):
+  [register this folder](./storage.md#register-this-folder) in a terminal.
 - `storage init` (Linux and macOS): [review protected storage](./storage.md)
   in a terminal. No folder registration or file import.
 - `storage status [--non-interactive]` (Linux and macOS): check access
@@ -194,7 +197,8 @@ for example `open town/--verbose` at `[/] reader>`.
 Shell help, version, listings, status, rename, leave, unshare and stop write
 results to standard output. `share` and `link` write only one public link there,
 and `open` writes only file bytes there. Prompts, reader help, join details
-and all extra diagnostics go to standard error. Normal completion exits `0`.
+and all extra diagnostics go to standard error. `create` writes only to
+standard error. Normal completion exits `0`.
 Invalid input and unavailable commands exit `2`. If writing a result
 fails (exit `1`), check the destination and `collective status` before
 retrying.
@@ -215,8 +219,8 @@ collective status
 ```
 
 A second host reports a conflict (exit `1`). Starting again restores no
-readers, shares or permissions. Only a storage command asks the host
-to open protected storage.
+readers, shares or permissions. Only `create` and storage commands ask
+the host to open protected storage.
 
 ## Check participation and stop just what you intend
 

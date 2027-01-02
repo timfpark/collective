@@ -10,12 +10,13 @@ use super::enrollment::Fields;
 use super::{Change, Failure, Target, terminal};
 
 const USAGE: &str = "Expected 'collective storage init', 'storage status', 'storage rotate', 'storage retire', 'storage backup <archive> --key-fd <fd>', 'storage restore <archive> --key-fd <fd> --store-dir <new-directory>' or 'storage reconcile' with valid storage options. Never supply a password, key or vault filename.";
+const CREATE: &str = "Expected 'collective create [--exclude <relative-path>]... [--store-dir <absolute-directory>]'. Use exact, non-overlapping exclusions. Linux also accepts --enrollment-file <absolute-file>. Customize setup with 'collective storage init'.";
 const SIZE: &str = "Use positive whole bytes, MiB or GiB. The disk limit must cover the logical limit and be at least 4 MiB. Check for overflow.";
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 const FLOOR: u64 = 4 * MIB;
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Ceilings {
     pub logical: u64,
@@ -118,6 +119,7 @@ pub(super) enum Offline {
 pub(super) enum Intent {
     Status,
     Init(Setup),
+    Create(Setup, Vec<String>),
     Change(Change),
     Offline(Offline),
 }
@@ -133,6 +135,10 @@ pub(crate) struct Command {
 }
 
 impl Command {
+    pub(crate) fn create(args: impl Iterator<Item = OsString>) -> Result<Self, &'static str> {
+        Self::options("create", None, args).map_err(|_| CREATE)
+    }
+
     pub(crate) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self, &'static str> {
         let verb = args.next().ok_or(USAGE)?;
         let verb = verb.to_str().ok_or(USAGE)?;
@@ -154,15 +160,24 @@ impl Command {
             }
             _ => return Err(USAGE),
         };
+        Self::options(verb, archive, args)
+    }
+
+    fn options(
+        verb: &str,
+        archive: Option<PathBuf>,
+        mut args: impl Iterator<Item = OsString>,
+    ) -> Result<Self, &'static str> {
         let provisioning = matches!(verb, "init" | "restore");
         let (mut account, mut non_interactive) = (None, false);
+        let mut exclusions = Vec::new();
         let (mut logical, mut disk) = (None, None);
         let (mut key_fd, mut known) = (None, None);
         #[cfg(target_os = "linux")]
         let (mut enrollment, mut fields) = (None, Fields::default());
         let mut seen = BTreeSet::new();
         while let Some(option) = args.next() {
-            if !seen.insert(option.clone()) {
+            if option != "--exclude" && !seen.insert(option.clone()) {
                 return Err(USAGE);
             }
             if option == "--non-interactive" {
@@ -180,6 +195,7 @@ impl Command {
                 return Err(USAGE);
             }
             match option.to_str().ok_or(USAGE)? {
+                "--exclude" if verb == "create" => exclusions.push(value),
                 "--store-dir" if valid_path(Path::new(&value)) => account = Some(value.into()),
                 "--key-fd" if archive.is_some() && value.bytes().all(|b| b.is_ascii_digit()) => {
                     key_fd = Some(value.parse::<i32>().ok().filter(|n| *n > 2).ok_or(USAGE)?);
@@ -205,11 +221,22 @@ impl Command {
             return Err(SIZE);
         }
         let intent = match (verb, archive) {
-            ("init", _) => Intent::Init(Setup {
-                limits: Ceilings::new(logical, disk).ok_or(SIZE)?,
-                #[cfg(target_os = "linux")]
-                fields,
-            }),
+            ("init" | "create", _) => {
+                let setup = Setup {
+                    limits: Ceilings::new(logical, disk).ok_or(SIZE)?,
+                    #[cfg(target_os = "linux")]
+                    fields,
+                };
+                if verb == "create" {
+                    collective_working_folder::validate_exclusions(
+                        &exclusions.iter().map(String::as_str).collect::<Vec<_>>(),
+                    )
+                    .map_err(|_| CREATE)?;
+                    Intent::Create(setup, exclusions)
+                } else {
+                    Intent::Init(setup)
+                }
+            }
             ("status", _) => Intent::Status,
             ("rotate", _) => Intent::Change(Change::Rotate),
             ("retire", _) => Intent::Change(Change::Retire),
@@ -265,6 +292,9 @@ impl Command {
             Intent::Status | Intent::Offline(Offline::Backup(_)) => {}
             Intent::Init(_) if self.non_interactive || !terminal() => {
                 return Err(Failure::Terminal);
+            }
+            Intent::Create(..) if self.non_interactive || !terminal() => {
+                return Err(Failure::CreateTerminal);
             }
             Intent::Change(_) if self.non_interactive || !terminal() => {
                 return Err(Failure::ChangeTerminal);

@@ -104,7 +104,7 @@ impl Enrollment {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Proposal {
     parent: Stamp,

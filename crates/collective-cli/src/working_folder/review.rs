@@ -17,12 +17,13 @@ use crate::import::{Entries, Scan, ScanError, ScanLimits};
 pub use base::{Base, BaseError};
 
 // Review budgets are per tree, not format limits or encoded storage charges.
-const LIMITS: SnapshotLimits = SnapshotLimits {
+pub(crate) const LIMITS: SnapshotLimits = SnapshotLimits {
     max_entries: 4_096,
     max_content_bytes: 16 << 20,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub enum Entry {
     Directory,
     File { bytes: usize },

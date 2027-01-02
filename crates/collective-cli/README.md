@@ -29,9 +29,12 @@ Private local control coordinates sessions per
 [ADR 0019](../../docs/adrs/0019-cli-sessions-and-hosting-consent.md) and
 [ADR 0028](../../docs/adrs/0028-browsing-joined-collections.md).
 
-[Protected storage](./docs/external/storage.md) is separate. `storage init`
-asks before preparing an empty account store. `storage status` checks
-access. `storage rotate` changes its local key or finishes cleanup.
+[Protected storage](./docs/external/storage.md) is separate. `create`
+[registers the caller's folder](./docs/external/storage.md#register-this-folder)
+and fixed exclusions without saving files. First use asks separately
+about preparing storage. `storage init` offers just that setup.
+`storage status` checks access. `storage rotate` changes the local key
+or finishes cleanup.
 `storage retire` separately confirms permanent loss. With the foreground
 host stopped, `storage backup` exports an encrypted snapshot, `storage
 restore` verifies it in a new store, and `storage reconcile` checks the
@@ -42,8 +45,7 @@ only on demand ([ADR 0041](../../docs/adrs/0041-protected-storage-setup.md)).
 The internal [working-folder save](./docs/internal/README.md#saving-and-recovering)
 compares a whole folder with a verified local edition. The account owner
 rechecks the approved public v1 snapshot and saves it with its history
-in one protected transaction. No preview command registers a folder or
-saves an edition.
+in one protected transaction. No command saves an edition yet.
 The internal [publisher review](./docs/internal/README.md#publisher-identity)
 uses the protected account owner to verify signing authority and recover
 a lost publisher. It adds no `publish` command or permission to share.

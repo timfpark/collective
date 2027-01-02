@@ -1,6 +1,7 @@
 //! No login, vault, durable account or provider selector in a test process.
 //! The memory crash model owns the scripted item; locks and IPC are real.
 
+mod creating;
 mod publishing;
 mod saving;
 

@@ -99,9 +99,12 @@ impl AccountStoreBackend for Disk {
                 work,
                 None,
             )?))),
-            Action::Verify { .. } | Action::Change(..) | Action::Publisher(_) | Action::Save(_) => {
-                Open::verify_existing(location, job, work)
-            }
+            Action::Verify { .. }
+            | Action::CheckSetup(_)
+            | Action::Register { .. }
+            | Action::Change(..)
+            | Action::Publisher(_)
+            | Action::Save(_) => Open::verify_existing(location, job, work),
         }
     }
 }
@@ -218,22 +221,31 @@ impl Open {
             Some(locked) => retiring || locked.has_store()?,
             None => false,
         };
+        if let Action::CheckSetup(proposal) = &job.action
+            && (present || location.identity().map_err(|_| Failure::Location)? != proposal.location)
+        {
+            return Err(Failure::Changed);
+        }
         job.check_review(&Disk)?;
         work.check()?;
         #[cfg(target_os = "macos")]
         let provider = provider()?;
         #[cfg(target_os = "linux")]
-        let (provider, settings) = match Settings::inspect(&Disk, &job.target.enrollment)?.saved {
-            Some(saved) => (
-                provider(
-                    &saved.values,
-                    job.action.interactive(super::terminal()),
-                    work,
-                )?,
-                saved,
-            ),
-            None if !present => return Ok(Existing::Absent),
-            None => return Err(Failure::Enrollment),
+        let settings = Settings::inspect(&Disk, &job.target.enrollment)?;
+        #[cfg(target_os = "linux")]
+        let provider = {
+            let values = match &job.action {
+                Action::CheckSetup(proposal) => {
+                    settings.check(&proposal.settings)?;
+                    &proposal.settings.values
+                }
+                _ => match &settings.saved {
+                    Some(saved) => &saved.values,
+                    None if !present => return Ok(Existing::Absent),
+                    None => return Err(Failure::Enrollment),
+                },
+            };
+            provider(values, job.action.interactive(super::terminal()), work)?
         };
         work.check()?;
         if !present {
@@ -258,7 +270,7 @@ impl Open {
         Ok(Existing::Ready(Box::new(Self {
             store: owner.open(&provider)?,
             #[cfg(target_os = "linux")]
-            settings,
+            settings: settings.saved.ok_or(Failure::Enrollment)?,
         })))
     }
 

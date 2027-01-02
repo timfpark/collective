@@ -88,6 +88,8 @@ fn clean_install_runs_without_setup_and_removes_completely() {
         "unserve for unshare",
         "anyone on this machine",
         "stop --recover-stale",
+        "create [--exclude <relative-path>]",
+        "Register this folder, without saving files",
         "storage init",
         "storage status",
         "storage rotate",
@@ -126,6 +128,8 @@ fn clean_install_runs_without_setup_and_removes_completely() {
         "send the new link",
         "Old links do not follow changes",
         "not a commit and saves no past versions",
+        "First use asks separately about protected storage",
+        "These exclusions are fixed",
     ] {
         assert!(
             details.contains(expected),
@@ -135,7 +139,7 @@ fn clean_install_runs_without_setup_and_removes_completely() {
 
     let supported = [
         "help", "version", "host", "join", "rename", "ls", "open", "leave", "share", "unshare",
-        "serve", "unserve", "shares", "link", "status", "stop", "storage",
+        "serve", "unserve", "shares", "link", "status", "stop", "storage", "create",
     ];
     for entry in help.lines().filter_map(|line| line.strip_prefix("  ")) {
         let verb = entry.split([' ', ',']).next().unwrap();
@@ -217,7 +221,7 @@ fn unavailable_commands_never_report_a_session_or_print_a_link() {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     for command in [
         "host", "ls", "status", "stop", "share", "unshare", "serve", "unserve", "shares", "link",
-        "storage",
+        "storage", "create",
     ] {
         assert_rejected(&[command], "Not available in draft preview");
     }
@@ -228,6 +232,111 @@ fn unavailable_commands_never_report_a_session_or_print_a_link() {
         &["join", "collective://envelope/not-for-display?net=tor"],
         "No connection attempted",
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn create_accepts_only_fixed_relative_exclusions_and_account_locations() {
+    for path in [
+        "",
+        "/not-for-display",
+        ".",
+        "..",
+        "a/../b",
+        "a//b",
+        "a/",
+        "a\\b",
+        "*.txt",
+        "NUL",
+        "not-for-display\x1b",
+    ] {
+        assert_rejected(&["create", "--exclude", path], "collective create");
+    }
+    for (first, second) in [
+        ("draft", "draft"),
+        ("draft", "draft/page"),
+        ("draft/page", "draft"),
+        ("draft/a", "Draft/b"),
+    ] {
+        assert_rejected(
+            &["create", "--exclude", first, "--exclude", second],
+            "collective create",
+        );
+    }
+    for options in [
+        &["not-for-display"][..],
+        &["--yes"],
+        &["--exclude"],
+        &["--exclude", "--non-interactive"],
+        &["--store-dir", "not-for-display"],
+        &["--store-dir", "/a/../b"],
+        &["--store-dir", "/a", "--store-dir", "/b"],
+        &["--enrollment-file", "not-for-display"],
+        &["--non-interactive", "--non-interactive"],
+        &["--from", "reader"],
+        &["--logical-limit", "1GiB"],
+        &["--disk-limit", "6GiB"],
+        &["--keepassxc-bin", "/usr/bin/keepassxc"],
+        &[
+            "--secret-collection-path",
+            "/org/freedesktop/secrets/collection/c1",
+        ],
+        &["--secret-collection-label", "Local"],
+        &["--session-bus", "unix:path=/run/user/1/bus"],
+    ] {
+        assert_rejected(&[&["create"], options].concat(), "collective create");
+    }
+    #[cfg(target_os = "macos")]
+    assert_rejected(
+        &["create", "--enrollment-file", "/config/file"],
+        "collective create",
+    );
+    assert_rejected(&["storage", "create"], "storage init");
+    assert_rejected(&["storage", "init", "--exclude", "file"], "storage init");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn create_refuses_without_a_calling_terminal_before_any_discovery_or_writes() {
+    use std::io::Write;
+
+    let folder = env::temp_dir().join(format!("collective-create-{}", process::id()));
+    fs::create_dir(&folder).unwrap();
+    for flags in [&[][..], &["--non-interactive"], &["--verbose"]] {
+        let mut command = profile::command(BIN);
+        command
+            .current_dir(&folder)
+            .env("COLLECTIVE_CONTROL_DIR", BIN)
+            .args([
+                "create",
+                "--exclude",
+                "tmp",
+                "--exclude",
+                "tmp.txt",
+                "--store-dir",
+            ])
+            .arg(folder.join("not-for-display"))
+            .args(flags);
+        #[cfg(target_os = "linux")]
+        command
+            .arg("--enrollment-file")
+            .arg(folder.join("settings"));
+        if flags.is_empty() {
+            command.stdin(process::Stdio::null());
+        } else {
+            let (input, mut answers) = io::pipe().unwrap();
+            answers.write_all(b"yes\nyes\nyes\n").unwrap();
+            drop(answers);
+            command.stdin(input);
+        }
+        let output = run_command(&mut command).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("terminal") && !error.contains("not-for-display"));
+        assert!(!error.contains("[y/N]"));
+    }
+    fs::remove_dir(folder).expect("nothing written");
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -12,7 +12,8 @@ use collective_storage_fs::PrivateLocation;
 use tokio::sync::{Mutex, mpsc};
 
 use super::{
-    Action, Change, Failure, Job, Outcome, Report, Target, Terminal, disk::Disk, publisher, save,
+    Action, Change, Failure, Job, Outcome, Report, Target, Terminal, create, disk::Disk, publisher,
+    save,
 };
 use crate::control::{Confirmation, Rejection, Reply, VaultQuestion};
 
@@ -53,6 +54,7 @@ pub(super) enum Question {
     Vault(VaultQuestion),
     Publisher(Box<publisher::Review>),
     Save(Box<save::Review>),
+    Register(Box<create::Review>),
     // Local-only recovery prompts never cross IPC.
     Recovery(String),
 }
@@ -121,6 +123,7 @@ impl<T: Terminal> Dialog for T {
             Question::Vault(change) => self.saved(change).await,
             Question::Publisher(review) => review.ask(self).await,
             Question::Save(review) => review.ask(self).await,
+            Question::Register(review) => review.ask(self).await,
             Question::Recovery(_) => Err(io::ErrorKind::InvalidData.into()),
         }
     }
@@ -140,7 +143,11 @@ impl Dialog for Confirmation<'_> {
             }
             Question::Save(review) => {
                 let body = serde_json::to_vec(&review).map_err(|_| io::ErrorKind::InvalidData)?;
-                self.save_review(&body).await
+                self.folder_review(&body).await
+            }
+            Question::Register(review) => {
+                let body = serde_json::to_vec(&review).map_err(|_| io::ErrorKind::InvalidData)?;
+                self.folder_review(&body).await
             }
             Question::Recovery(_) => Err(io::ErrorKind::InvalidData.into()),
         }
@@ -156,6 +163,12 @@ struct Active {
 pub(super) enum Step {
     Done(Report),
     Review(Box<save::Review>, Box<save::Pending>),
+    Register(Box<create::Review>, Box<create::Pending>),
+}
+
+enum Approved {
+    Save(Box<save::Pending>),
+    Register(Box<create::Pending>),
 }
 
 pub(crate) struct Account {
@@ -189,17 +202,45 @@ impl Account {
         root: &Path,
         mut connection: Confirmation<'_>,
     ) -> io::Result<Reply> {
-        let Some(body) = connection.storage_request().await? else {
-            return Ok(Ok(Vec::new()));
-        };
-        let Ok(job) = serde_json::from_slice::<Job>(&body) else {
-            return Ok(Err(Rejection::Malformed));
-        };
-        let result = match job.target.validate(root) {
-            Ok(()) => self.execute(job, &mut connection).await?,
-            Err(error) => Err(error),
-        };
-        Ok(serde_json::to_vec(&result).map_err(|_| Rejection::Failed))
+        let mut checked = None;
+        loop {
+            let Some(body) = connection.storage_request().await? else {
+                return Ok(Ok(Vec::new()));
+            };
+            let Ok(job) = serde_json::from_slice::<Job>(&body) else {
+                return Ok(Err(Rejection::Malformed));
+            };
+            if body.len() > crate::control::MAX_BODY
+                && !matches!(job.action, Action::Register { .. } | Action::CheckSetup(_))
+            {
+                return Ok(Err(Rejection::TooLarge));
+            }
+            // The only continuation is the exact proposal the owner
+            // checked on this stream, now approved at the caller.
+            match (&job.action, checked.take()) {
+                (Action::CheckSetup(proposal), None) => {
+                    checked = Some((job.target.clone(), proposal.clone()));
+                }
+                (
+                    Action::Register {
+                        setup: Some(approval),
+                        ..
+                    },
+                    Some((target, proposal)),
+                ) if job.target == target && *approval == proposal => {}
+                (Action::Register { setup: Some(_), .. }, _) | (_, Some(_)) => {
+                    return Ok(Err(Rejection::Malformed));
+                }
+                _ => {}
+            }
+            let result = match job.validate(root) {
+                Ok(()) => self.execute(job, &mut connection).await?,
+                Err(error) => Err(error),
+            };
+            if checked.is_none() || result != Ok(Report::Absent) {
+                return Ok(serde_json::to_vec(&result).map_err(|_| Rejection::Failed));
+            }
+        }
     }
 
     pub(super) async fn execute(&self, job: Job, caller: &mut impl Dialog) -> io::Result<Outcome> {
@@ -215,7 +256,13 @@ impl Account {
                     if !caller.confirm(Question::Save(review)).await? {
                         return Ok(Err(Failure::SaveDeclined));
                     }
-                    approved = Some(pending);
+                    approved = Some(Approved::Save(pending));
+                }
+                Ok(Step::Register(review, pending)) => {
+                    if !caller.confirm(Question::Register(review)).await? {
+                        return Ok(Err(Failure::RegistrationDeclined));
+                    }
+                    approved = Some(Approved::Register(pending));
                 }
             }
         }
@@ -225,7 +272,7 @@ impl Account {
         &self,
         job: Arc<Job>,
         caller: &mut impl Dialog,
-        approved: Option<Box<save::Pending>>,
+        approved: Option<Approved>,
     ) -> io::Result<Result<Step, Failure>> {
         let Ok(mut slot) = self.slot.clone().try_lock_owned() else {
             return Ok(Err(Failure::Busy));
@@ -239,10 +286,26 @@ impl Account {
         let preparing = matches!(job.action, Action::Prepare(_));
         let publishing = matches!(job.action, Action::Publisher(_));
         let mut review = job.action.questions();
-        if let Action::Prepare(approval) = &job.action
+        if let Action::Prepare(approval)
+        | Action::CheckSetup(approval)
+        | Action::Register {
+            setup: Some(approval),
+            ..
+        } = &job.action
             && !approval.limits.valid()
         {
             return Ok(Err(Failure::Changed));
+        }
+        match (&job.action, &approved) {
+            (Action::CheckSetup(_) | Action::Register { setup: Some(_), .. }, None)
+                if slot.is_some() =>
+            {
+                return Ok(Err(Failure::Changed));
+            }
+            (_, Some(Approved::Register(_))) if slot.is_none() => {
+                return Ok(Err(Failure::Changed));
+            }
+            _ => {}
         }
         let current = slot.take();
         let already = current.is_some();
@@ -321,7 +384,7 @@ impl Account {
                         .map_err(|_| io::ErrorKind::Interrupted)?;
                     super::prompt::yes(&answer)
                 }
-                Question::Publisher(_) | Question::Save(_) => {
+                Question::Publisher(_) | Question::Save(_) | Question::Register(_) => {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
             };
@@ -345,16 +408,35 @@ fn access(
     current: Option<Active>,
     backend: &dyn AccountStoreBackend,
     job: &Job,
-    approved: Option<Box<save::Pending>>,
+    approved: Option<Approved>,
     work: &Work,
 ) -> Result<(Step, Option<Active>), Failure> {
     work.check()?;
     let active = match current {
         Some(active) => active,
         None => {
-            let handle = match backend.open(job, work)? {
+            // Setup is a one-time, explicit operation. The registration
+            // itself (including revalidation) can never initialize a store.
+            let preparation;
+            let opening = if let Action::Register {
+                request,
+                setup: Some(approval),
+            } = &job.action
+            {
+                request.before_setup(&job.target)?;
+                preparation = Job {
+                    target: job.target.clone(),
+                    action: Action::Prepare(approval.clone()),
+                };
+                &preparation
+            } else {
+                job
+            };
+            let handle = match backend.open(opening, work)? {
                 Opened::Ready(handle) => handle,
-                Opened::Absent if matches!(job.action, Action::Verify { .. }) => {
+                Opened::Absent
+                    if matches!(job.action, Action::Verify { .. } | Action::CheckSetup(_)) =>
+                {
                     return Ok((Step::Done(Report::Absent), None));
                 }
                 Opened::Absent => return Err(Failure::Missing),
@@ -377,6 +459,7 @@ fn access(
     job.check_review(backend)?;
     work.check()?;
     let report = match &job.action {
+        Action::CheckSetup(_) => return Err(Failure::Changed),
         Action::Prepare(_) => Report::Prepared,
         Action::Verify { .. } => verified,
         Action::Change(Change::Rotate, _) => active.handle.rotate(job, work)?,
@@ -394,10 +477,36 @@ fn access(
             if matches!(verified, Report::ReadOnly { .. }) {
                 return Err(Failure::Pending);
             }
+            let approved = match approved {
+                Some(Approved::Save(pending)) => Some(pending),
+                None => None,
+                _ => return Err(Failure::Changed),
+            };
             let step = tokio::runtime::Handle::current().block_on(save::execute(
                 &job.target,
                 active.handle.as_ref(),
                 request,
+                approved,
+                work,
+            ))?;
+            return Ok((step, Some(active)));
+        }
+        Action::Register { request, setup } => {
+            match verified {
+                Report::Verified | Report::Pending(_) => {}
+                Report::ReadOnly { .. } => return Err(Failure::Pending),
+                _ => return Err(Failure::Changed),
+            }
+            let approved = match approved {
+                Some(Approved::Register(pending)) => Some(pending),
+                None => None,
+                _ => return Err(Failure::Changed),
+            };
+            let step = tokio::runtime::Handle::current().block_on(create::execute(
+                &job.target,
+                active.handle.as_ref(),
+                request,
+                setup.is_some(),
                 approved,
                 work,
             ))?;

@@ -6,7 +6,7 @@
   "git_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "platform": "linux",
   "protocol": {
-    "guide_sha256": "1479c097b361a25a17a7943e2a37781aaf828f2f60a59803331f790d54ba9278",
+    "guide_sha256": "fad4c7c02f7cd3be9dcaf20df7fe71a34aacad44e1b86de5c5e013264c2f47e8",
     "help_policy": "published_guide_only",
     "rubric": "adr-0008-v1",
     "task": "day1-public-first-page-v1",
