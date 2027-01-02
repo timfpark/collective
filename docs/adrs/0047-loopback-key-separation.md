@@ -1,6 +1,6 @@
 ---
 title: Keeping separate keys for a direct loopback read
-description: What a TLS handshake proves and why Maya and Sam still need to agree on the same signed contact before a request.
+description: How Maya could verify Sam's separate serving key and their choice of contact on one TLS connection before asking for an object.
 author: Collective contributors
 ms.date: 2027-01-01
 ms.topic: reference
@@ -18,23 +18,32 @@ subsystems:
 
 ## Decision summary
 
-Status: Proposed. Independent security review and human merge required.
+Status: Proposed. Amendment to [ADR 0043](./0043-direct-loopback-sessions.md)
+pending independent security review and human acceptance in
+[#702](https://github.com/timfpark/collective/issues/702).
 
-**Retain [ADR 0043 Q1](./0043-direct-loopback-sessions.md#q1-how-does-maya-recognize-sam)
-without amendment.** Maya tells Sam what she wants as soon as she sends a
-content identifier (CID). Before that, both must agree on the same current
-**contact**, Sam's signed statement of where and how to reach him. A full
-Transport Layer Security (TLS) 1.3 handshake proves control of the key
-in the server certificate, not agreement on the contact.
+**Keep two keys. Qualify a serving signature tied to the TLS connection.**
+Maya reveals what she wants as soon as she sends a content identifier
+(CID). Before that, she must verify Sam's serving identity and both must
+accept the same current **contact**, Sam's signed statement of where and
+how to reach him. Transport Layer Security (TLS) 1.3 authenticates the
+connection's adapter key. It does not establish either of those facts.
 
-Keep separate keys for the connection and the serving identity. Retain
-rustls with TLS Exported Authenticators
-([RFC 9261](https://www.rfc-editor.org/rfc/rfc9261.html)) as the candidate
-for proving both on one connection. **Neither approach is qualified.**
-Keep #649 on human hold and #650 and #556 blocked.
+Keep rustls and [Q1's endpoint checks](./0043-direct-loopback-sessions.md#verify-the-network-endpoint).
+Instead of a second certificate and TLS Exported Authenticators
+([RFC 9261](https://www.rfc-editor.org/rfc/rfc9261.html)), qualify one
+Collective exchange **inside TLS, before HTTP**. Sam signs the selection
+and a value both sides derive from this connection (a *channel binding*).
+Maya verifies it with the serving key she confirmed independently.
 
-**Scope.** [#693](https://github.com/timfpark/collective/issues/693)
-concerns only two foreground processes on one machine for at most five
+**This is a proposal, not a qualified protocol.** It would change only
+the serving proof in Q1 and the corresponding [gate for #556](./0043-direct-loopback-sessions.md#what-blocks-556).
+ADR 0043 governs until acceptance. Then #650 must qualify the binding
+before #556 can start. Track RFC 9261 separately in #649, not as a
+prerequisite or a fallback.
+
+**Scope.** Keep [#693](https://github.com/timfpark/collective/issues/693)'s
+limit of two foreground processes on one machine for at most five
 minutes: a `PublicDirect` server and an explicitly anonymous `Reader`
 using numeric loopback for one synthetic public v1 object. Keep identities,
 history and objects in memory for this run. No persistent identity, named
@@ -51,7 +60,8 @@ calls for a distinct key for the network adapter on each revision.
 Instead, suppose Maya required the TLS certificate's public key to match
 the independently confirmed serving key exactly, **in addition** to
 normal certificate verification and trust limited to that revision.
-This would save a key, a certificate and a second proof exchange.
+Compared with ADR 0043 this would save a key, a certificate and a
+second proof exchange.
 
 ### What the handshake would prove
 
@@ -105,7 +115,7 @@ ends. Asking in the first HTTP request would already be too late.
 
 For an already selected contact, the adapter key alone cannot make the
 separate live serving proof. The serving key alone cannot complete TLS
-as the pinned adapter, even with its own certificate from the same CA.
+as the pinned adapter.
 A stolen serving key **can** sign false updates naming another adapter.
 Both secrets live in one process, so separation limits the damage of
 losing one key, not takeover of the process. Suspected compromise requires
@@ -118,8 +128,7 @@ require review of key formats, permitted uses and separation of contact
 and handshake signatures. Renewing the certificate does not replace the
 secret. Replacing the serving key changes `PeerId`. Separate keys let
 Sam replace the adapter on every revision without changing his name.
-The cost is extra credential handling, setup bytes and time, and waiting
-for library support.
+The cost is extra key handling, setup bytes and time.
 
 ## What evidence supports the alternatives?
 
@@ -136,37 +145,53 @@ request, not a released interface. The assessment verified no qualifying
 integration and ran no synthetic flows. These are reported findings, not
 a fresh compatibility test or proof that no implementation exists.
 
-The [rustls exporter](https://github.com/rustls/rustls/blob/b2228364e2f5165f81be82d9d1e8f871a22cf190/rustls/src/conn.rs#L474-L500)
-derives connection-specific material. It does not request, produce or
-validate an authenticator. [RFC 9266](https://www.rfc-editor.org/rfc/rfc9266.html)
-identifies a channel, not Sam. Do not substitute either, promote the
-[parity proof](../../crates/collective-parity/docs/internal/README.md#isolated-tls-binding),
-implement RFC 9261 locally or invent a handshake.
+The [discovery report](../direct-loopback-rfc9261-qualification.md)
+found no credible delivery date. Even with RFC 9261, sending a proof
+[does not tell Sam](https://www.rfc-editor.org/rfc/rfc9261.html#section-9)
+whether Maya accepted it. Collective would still have to specify the
+contact selection, completion and handoff to HTTP.
 
 **Change TLS stacks.** The same follow-up found request, generation and
 validation [APIs in browntls-tokio 0.3.0](https://docs.rs/browntls-tokio/0.3.0/browntls_tokio/#exported-authenticators)
 on a [different stack](https://crates.io/api/v1/crates/browntls-tokio/0.3.0/dependencies).
 Its [server test](https://github.com/OxiBelt/browntls/blob/48aca9c551a63fe0e432198579b13ce1fa4ede9c/crates/browntls-core/tests/cases/exported_authenticators.rs#L25-L100)
-reused the handshake credential. [Upstream reported no independent review
-or audit](https://github.com/OxiBelt/browntls/blob/48aca9c551a63fe0e432198579b13ce1fa4ede9c/README.md#L32-L39).
-That evidence establishes neither sustained maintenance nor two-key
-conformance, refusal behavior or support across our target platforms.
+reused the handshake credential. The
+[separate interoperability cases](../direct-loopback-rfc9261-qualification.md#rust-implementation-leads)
+use distinct credentials. They do not show Sam checking Maya's contact
+before signing or both peers stopping before HTTP on refusal.
+[Upstream reported no independent review or audit](https://github.com/OxiBelt/browntls/blob/48aca9c551a63fe0e432198579b13ce1fa4ede9c/README.md#L32-L39).
 Migration would require replacing the TLS integration and rechecking
 dependencies, trust policy, cancellation and interoperability on Linux
 and macOS, plus independent review. Do not switch on API coverage alone.
 
+**Use the existing stack, own the protocol.** The
+[rustls exporter](https://github.com/rustls/rustls/blob/b2228364e2f5165f81be82d9d1e8f871a22cf190/rustls/src/conn.rs#L474-L500)
+can supply the standard [RFC 9266 channel binding](https://www.rfc-editor.org/rfc/rfc9266.html#section-2)
+considered in [ADR 0022](./0022-peer-session-authentication.md#which-binding-to-evaluate).
+It identifies a connection, not Sam. The signature supplies the separate
+proof. This is not RFC 9261, a change to TLS or adoption of the
+[parity exchange](../../crates/collective-parity/docs/internal/README.md#isolated-tls-binding).
+The fixture already knows both selections. Here Sam must check Maya's
+selection **before** signing.
+
+We avoid waiting for upstream or changing TLS providers, but take
+responsibility for specifying, reviewing and maintaining the signed
+bytes, message order and failure behavior indefinitely. If reviewers
+cannot establish the required properties, stop. Do not implement
+RFC 9261 locally or ship a second path.
+
 ## When could Maya ask for the object?
 
-These are requirements for the retained design, **not observed results**.
+These are requirements for qualification, **not observed results**.
 [ADR 0022](./0022-peer-session-authentication.md) separates recognizing Sam
 on this connection from authorizing even the first read.
 
 1. **Offer.** Sam confirms the exact offer before listening. For each
-   revision a fresh in-memory CA issues separate adapter and serving
-   certificates. Sam erases the CA secret and signs the contact binding
-   the public CA certificate and exact adapter SPKI. Record the revision
-   and body identity before export. Never share keys or credentials across
-   pools, roles, publishing, content or account storage.
+   revision a fresh in-memory CA certifies only the adapter key. Sam
+   erases the CA secret and uses the separate serving key to sign the
+   contact binding the public CA certificate and exact adapter SPKI.
+   Record the revision and body identity before export. Never share keys
+   or credentials across pools, roles, publishing, content or account storage.
 2. **Before dialing.** At introduction Maya compares two full fingerprints
    from Sam's live display, independent of the file: the serving key and
    the current statement. Require both to match. Check the
@@ -190,28 +215,51 @@ on this connection from authorizing even the first read.
    dedicated, versioned Application-Layer Protocol Negotiation (ALPN)
    value for authenticated setup then HTTP/1.1. Reject missing, different,
    `http/1.1` or lab values. None is assigned here.
-4. **Before HTTP.** After the full handshake including the client's
-   `Finished`, Maya requests a server authenticator with a fresh,
-   unpredictable, single-use context. Each end checks the context against
-   local facts: purpose, version, negotiated ALPN, `PublicDirect`, intended
-   peer, anonymous `Reader` calling `Server`, direction, direct transport,
-   endpoint, adapter identity, revision and identity of the **entire
-   signed body**. Maya uses her verified selection. Sam produces a proof
-   only on a match with his current contact and listener. Each derives
-   the RFC's role-specific inputs from its own end of this connection.
-   Maya checks the second certificate under the same rules, its SPKI
-   against the introduced serving key, and the signature and `Finished`
-   bound to this request and connection. A recording cannot substitute.
-   Sam leaves `PeerContext::peer_id()` as `None`; anonymous does not
-   mean a hidden address.
-5. **Both must explicitly accept.** RFC 9261 alone does not specify that
-   handoff. Until both accept the same selection and current admission,
-   allow only bounded setup evidence. At revision 2 Sam must refuse
-   Maya's revision 1 context even if TLS succeeded before the move.
-   On substitution, replay, an empty proof, failed admission, expiry,
-   withdrawal or uncertain completion, close the connection with **zero
-   HTTP writes, CIDs, dispatches, lookups or presence answers**. No
-   fallback to another caller mode, route or plaintext.
+
+### One exchange before HTTP
+
+Each end derives the [RFC 9266 `tls-exporter`](https://www.rfc-editor.org/rfc/rfc9266.html#section-2)
+locally from the completed TLS connection. Never accept it from the peer,
+send it or use it as a secret key. Run [one authentication exchange](https://www.rfc-editor.org/rfc/rfc9266.html#section-4.1)
+per connection. Close TLS when this session ends. The following steps
+describe decisions, not assigned wire values.
+
+1. **Maya selects.** Inside TLS she sends only her explicit anonymous
+   reader choice, the revision and identity of the **entire signed
+   contact body**, and a fresh, unpredictable, single-use challenge.
+   No operation or CID. Sam must verify the client's TLS `Finished`
+   before processing the selection.
+2. **Sam checks, then proves.** Match the selection to his current
+   contact, listener and admission before signing. Reject revision 1
+   after a move to 2 even at the same key, IP and port. Sam adds his own
+   fresh single-use challenge. He signs one canonical record built from
+   local facts, never arbitrary bytes supplied by Maya. Use an Ed25519
+   serving signature with a purpose distinct from signing contacts. Bind
+   purpose and version, negotiated ALPN, `PublicDirect`, peer and serving
+   key, anonymous `Reader` and `Server` roles, direction, direct transport,
+   endpoint and adapter, revision and body identity, both challenges and
+   the local channel binding. Return the new challenge and signature.
+3. **Maya accepts the proof.** Reconstruct the record from her verified
+   selection, actual connection and the two challenges. Verify the
+   signature with the introduced serving key. Recheck the route and
+   contact, then confirm this exact exchange inside TLS. **Sending that
+   confirmation does not let Maya write HTTP.**
+4. **Sam confirms acceptance.** Validate Maya's confirmation and recheck
+   the live selection, listener and admission. Send an explicit final
+   acceptance for this exchange on the same stream before handing it to
+   HTTP. Maya must receive and validate that acceptance and recheck her
+   selection before her first HTTP write. Neither a local write nor the
+   first HTTP request substitutes for the other side's confirmation.
+
+Only bounded setup evidence is allowed until acceptance. A missing final
+confirmation must leave Maya unable to send a request, even if Sam thinks
+he sent it. On mismatch, replay, failed admission, expiry, withdrawal,
+cancellation or uncertain setup, close with **zero HTTP writes, CIDs,
+dispatches, lookups or presence answers**. No retry on the connection,
+downgrade or fallback. Sam leaves `PeerContext::peer_id()` as `None`;
+anonymous does not mean a hidden address.
+
+### Each read still needs permission
 
 Only then can Maya send [#554's `v1.object.get`](../../spec/formats/public-object-read-v1.md)
 for the bare CID `C` in `DurableOnly` (36 bytes here, 259 maximum).
@@ -263,40 +311,31 @@ already sent bytes cannot be recalled.
 
 ## Review and handoff
 
-Before human acceptance, record an **independent security review of this
-decision** on [#693](https://github.com/timfpark/collective/issues/693)
-or its pull request: reviewer, exact revision, verdict, limitations and
-resolution of findings. No review is claimed here. Missing support,
-an unproved property or inconclusive evidence means **stop**. Neither
-merging this record nor closing an issue qualifies a mechanism or releases
-work. Keep all three gates unchanged:
+No review or conformance pass is claimed. Record the reviewer, exact
+revision, verdict, limitations and resolution of findings at each gate.
+Missing evidence, disagreement or an unproved property means **stop**.
+Closing an issue is not a pass.
 
-1. **[#649](https://github.com/timfpark/collective/issues/649), compatibility,
-   open on human hold.** Resume only for a concrete first-party or published
-   pure-Rust RFC 9261 integration explicitly compatible with the locked
-   rustls/AWS-LC and tokio-rustls stack. Verify dated API and release
-   references, maintenance within 12 months of assessment and documented
-   conformance tests. Require reviewed, reproducible synthetic success and
-   refusal using upstream tests or a separately pinned in-memory check,
-   not workspace changes. On the same completed full TLS 1.3 connection
-   request, produce and validate the distinct serving credential, single-use
-   context, signature and `Finished`. Refusal hands nothing to HTTP.
-   Record sanitized steps, results and limits. A pass enables only #650.
-2. **[#650](https://github.com/timfpark/collective/issues/650), conformance,
-   blocked by #649.** Specify names, signatures, exact contact identity,
-   history, withdrawal, certificate and adapter binding, ALPN, bounds,
-   order, failures and explicit completion at both ends before HTTP in a
-   versioned language-neutral specification. All context fields together
-   must fit RFC 9261's 255-byte limit. Require exact positive, boundary,
-   malformed, substitution and replay vectors, including the same-address
-   revision change. Rust and an independent second language must agree on
-   bytes, verdicts and first failures. Independently review the exact binding;
-   record reviewer, revision, verdict, limitations and findings resolution.
-   No product wiring.
-3. **[#556](https://github.com/timfpark/collective/issues/556), implementation,
-   blocked by reviewed passes on both.** [#635](https://github.com/timfpark/collective/issues/635)
+1. **[#702](https://github.com/timfpark/collective/issues/702), human
+   decision.** Independently review the security of this amendment,
+   including key separation, what each side knows on lost confirmation
+   and the same-address revision change. Only human acceptance of the
+   reviewed amendment permits specification and qualification.
+2. **[#650](https://github.com/timfpark/collective/issues/650), binding
+   qualification.** Specify names, signatures, exact contact identity,
+   history, withdrawal, certificate and adapter binding, ALPN, canonical
+   signed bytes, bounded framing, order, confirmations, failures and HTTP
+   handoff in a versioned language-neutral specification. Demonstrate
+   success and refusal on the locked stack with synthetic inputs. Rust
+   and an independent second language must agree on exact bytes, verdicts
+   and first failures for positive, boundary, malformed, substitution and
+   replay vectors. Include lost confirmations, cancellation and a move
+   during setup or between acceptance and writing. Independently review
+   the exact binding and evidence. No product wiring.
+3. **[#556](https://github.com/timfpark/collective/issues/556), implementation
+   only after reviewed qualification.** [#635](https://github.com/timfpark/collective/issues/635)
    and [#642](https://github.com/timfpark/collective/pull/642) resolved the
-   earlier clarification hold. Only Q1 was reconsidered; it stands.
+   earlier clarification hold.
    Keep Q2 through Q4: foreground serve/fetch and contact workflow,
    dedicated `collective-cli` I/O adapter, memory-only state and fresh keys,
    introduction and consent on restart. Preserve
@@ -305,3 +344,9 @@ work. Keep all three gates unchanged:
    trust configuration, key handling, results and cleanup. Recheck changed
    builds. [#234](https://github.com/timfpark/collective/issues/234)
    requires separate approval.
+
+**Separate watch, not a gate.** In [#649](https://github.com/timfpark/collective/issues/649),
+check rustls and compatible published Rust crates quarterly and on TLS
+dependency upgrades. Record versions, maintenance and conformance evidence
+or gaps. A credible release warrants a separate human decision about
+migration, not an automatic switch or a second authentication mode.

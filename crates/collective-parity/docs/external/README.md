@@ -34,6 +34,11 @@ reply after authentication. The test supplies the expected contact and
 reader locally. It checks neither contact distribution nor a real HTTP
 pool, private admission, Tor or Iroh. It changes no command or default.
 
+This test uses RFC 9266 channel binding, not TLS Exported Authenticators.
+See the [RFC 9261 discovery report](../../../../docs/direct-loopback-rfc9261-qualification.md).
+Passing this test does not qualify [ADR 0047's proposed exchange](../../../../docs/adrs/0047-loopback-key-separation.md#one-exchange-before-http)
+or its checks before signing and before HTTP.
+
 **Human review required before merge.** Follow
 [ADR 0022's review gate](../../../../docs/adrs/0022-peer-session-authentication.md#review-and-evidence-still-required)
 and the [implementation map](../internal/README.md#isolated-tls-binding).

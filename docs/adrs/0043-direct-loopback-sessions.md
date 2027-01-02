@@ -20,6 +20,17 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amends
+[ADR 0021](./0021-scoped-peer-identities.md);
+amends [ADR 0022](./0022-peer-session-authentication.md);
+proposed amendment: [ADR 0047](./0047-loopback-key-separation.md).
+
+*The rule below still governs. Subject to independent review and human
+acceptance in [#702](https://github.com/timfpark/collective/issues/702),
+ADR 0047 would replace Q1's second certificate and RFC 9261 proof and
+the corresponding [qualification requirement](#what-blocks-556).
+The TLS endpoint checks, Q2 through Q4 and required traces stay in force.*
+
 **Verify Sam before sending the request.** A content identifier (CID)
 lets Maya check the reply. It cannot tell her who will learn what she
 asked for. Confirm Sam's public serving key independently, check his
@@ -40,10 +51,6 @@ the format, not retention.** Keep keys, history and objects in memory
 for this step only. Human merge required. This design assigns no
 identifiers, freezes no bytes and authorizes no implementation,
 listener, lab or deployment.
-
-Status: Accepted; amends
-[ADR 0021](./0021-scoped-peer-identities.md);
-amends [ADR 0022](./0022-peer-session-authentication.md)
 
 ## Q1. How does Maya recognize Sam?
 
