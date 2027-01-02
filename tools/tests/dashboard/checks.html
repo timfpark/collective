@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Collective dashboard fixture checks</title>
+<p id="result">Checking the dashboard at 320 pixels...</p>
+<iframe width="320" height="640" title="Narrow dashboard preview"></iframe>
+<script>
+  "use strict";
+  const frame = document.querySelector("iframe");
+  const result = document.querySelector("#result");
+
+  function check(ok, description) {
+    if (!ok) {
+      result.textContent = `Failed: ${description}`;
+      throw new Error(description);
+    }
+  }
+
+  function verify(doc) {
+    const find = (selector) => doc.querySelector(selector);
+    const rows = () => doc.querySelectorAll("#rows tr");
+    const select = (id, value) => {
+      find(id).value = value;
+      find(id).dispatchEvent(new Event("change"));
+    };
+    for (const [range, count] of [["all", 100], ["90", 90], ["30", 30], ["7", 7]]) {
+      const button = find(`button[value="${range}"]`);
+      button.focus();
+      button.click();
+      check(doc.activeElement === button && button.getAttribute("aria-pressed") === "true", `range focus: ${range}`);
+      check(find("#day").length === count && rows().length === count, `calendar rows: ${range}`);
+    }
+    select("#scope", "collective-cli");
+    check(find("#coverage article:last-child .reading").textContent === "69.95% (1399/2000)", "crate regions");
+    check(doc.querySelectorAll("#coverage article:first-child circle").length === 6, "missing coverage point");
+    select("#compare", "2026-12-27");
+    check(find("#check article").textContent.includes("Not comparable"), "comparison across a break");
+    check(find("#check circle.break title").textContent.startsWith("2026-12-28: 8.1505 s"), "break marker");
+    find("#check a").click();
+    check(doc.activeElement === find("#measure"), "focus from chart to table selector");
+    const row = rows()[0];
+    check(row.children[1].textContent === "7.6505 s" && row.children[2].textContent === "2", "test median and sample count");
+    const links = row.querySelectorAll("a");
+    const repo = "https://github.com/timfpark/collective";
+    check(links.length === 4 && links[0].href === `${repo}/actions/runs/10991` &&
+      links[1].href === `${repo}/commit/${"10991".padEnd(40, "a")}`, "run and revision links");
+    select("#measure", "Line coverage: workspace");
+    check(rows()[2].textContent.includes("missing"), "coverage gap in table");
+    const region = find("[role=region]");
+    region.focus();
+    check(doc.activeElement === region && doc.defaultView.getComputedStyle(region).overflow === "auto", "table focus");
+    check(doc.defaultView.innerWidth === 320 && doc.documentElement.scrollWidth <= doc.documentElement.clientWidth,
+      "only the table scrolls horizontally");
+    result.textContent = "Passed: calendar ranges, plots, table, links, focus and narrow layout.";
+  }
+
+  frame.onload = () => verify(frame.contentDocument);
+  frame.src = "./";
+</script>
+</html>

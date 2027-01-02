@@ -1,0 +1,94 @@
+name: Build benchmark
+run-name: Build benchmark ${{ inputs.revision || github.sha }}
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full commit SHA to measure
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: &image rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+
+      - name: Check the last measured revision and runner time already spent
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DX_JOB: ${{ job.check_run_id }}
+          DX_REVISION: ${{ inputs.revision || github.sha }}
+        run: node tools/dx/benchmark/plan.js
+
+      - name: Measure isolated builds
+        if: steps.plan.outputs.measure == 'true'
+        env:
+          DX_JOB: ${{ job.check_run_id }}
+          DX_IMAGE: *image
+          DX_STARTED: ${{ steps.plan.outputs.started }}
+          DX_REVISION: ${{ steps.plan.outputs.revision }}
+        run: |
+          export CARGO_HOME="$RUNNER_TEMP/benchmark-cargo"
+          mkdir "$CARGO_HOME"
+          cp .github/cargo-proxy.toml "$CARGO_HOME/config.toml"
+          node tools/dx/benchmark --revision "$DX_REVISION"
+
+      - name: Save Cargo timing reports
+        id: timings
+        if: always() && steps.plan.outputs.measure == 'true'
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dx-build-timings-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dx-build/timings/*.html
+          retention-days: 14
+
+      - name: Compare build measurements with main
+        if: always() && steps.plan.outputs.measure == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DX_JOB: ${{ job.check_run_id }}
+          DX_REVISION: ${{ steps.plan.outputs.revision }}
+          DX_DIAGNOSTICS: ${{ steps.timings.outputs.artifact-id }}
+        run: node tools/dx/history.js build
+
+      - name: Save compact build measurements
+        if: always() && steps.plan.outputs.measure == 'true'
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dx-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/dx-build/records/*.json
+            ${{ runner.temp }}/dx-build/records/comparison.dx
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Report cost through artifact uploads
+        if: always() && steps.plan.outputs.started
+        env:
+          DX_STARTED: ${{ steps.plan.outputs.started }}
+        run: |
+          echo "Runner time through reporting: $(( $(date +%s%3N) - DX_STARTED )) ms (20 minute ceiling)." >> "$GITHUB_STEP_SUMMARY"

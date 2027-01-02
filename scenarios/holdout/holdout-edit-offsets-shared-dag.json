@@ -1,0 +1,178 @@
+{
+  "dag": {
+    "depth": 3,
+    "fan_out": 3,
+    "leaf_compression": "draft_v1",
+    "leaf_count": 27,
+    "max_leaf_bytes": 12288,
+    "min_leaf_bytes": 1024,
+    "pin_published_roots": true,
+    "publish_mode": "keyed",
+    "publisher_hosts": [0],
+    "sharing": {
+      "leaf_share_bps": 2500,
+      "max_fan_in": 5,
+      "shared_leaves": [
+        {
+          "source": 0,
+          "targets": [18, 24]
+        }
+      ],
+      "shared_subtrees": [
+        {
+          "source": [0, 1],
+          "targets": [
+            [1, 0]
+          ]
+        }
+      ]
+    }
+  },
+  "description": "ADR 0008 Stage 2 Holdout scenario exercising Edit Cost and Hosting Cost across five sequential quiet-background edits varying in_place and byte-shifting prepend_insert offsets (17 B, 128 B, 512 B) over single leaves, seeded-random leaves, and interior subtrees on a compressed keyed shared Merkle DAG with wide 12:1 leaf size variance (1-12 KiB) and harsher mobile overrides.",
+  "edits": [
+    {
+      "allow_concurrent_reads": false,
+      "allow_remote_fetch": false,
+      "announce": true,
+      "at_ms": 130000,
+      "convergence_deadline_ms": 180000,
+      "editor_host": 0,
+      "leaf_index": 0,
+      "mutation": "in_place",
+      "pin_new_root": true
+    },
+    {
+      "allow_concurrent_reads": false,
+      "allow_remote_fetch": false,
+      "announce": true,
+      "at_ms": 320000,
+      "convergence_deadline_ms": 180000,
+      "editor_host": 0,
+      "insert_bytes": 17,
+      "leaf_index": 4,
+      "mutation": "prepend_insert",
+      "pin_new_root": true
+    },
+    {
+      "allow_concurrent_reads": false,
+      "allow_remote_fetch": false,
+      "announce": true,
+      "at_ms": 510000,
+      "convergence_deadline_ms": 180000,
+      "editor_host": 0,
+      "insert_bytes": 512,
+      "leaf_selection": "seeded_random",
+      "mutation": "prepend_insert",
+      "pin_new_root": true
+    },
+    {
+      "allow_concurrent_reads": false,
+      "allow_remote_fetch": false,
+      "announce": true,
+      "at_ms": 700000,
+      "convergence_deadline_ms": 180000,
+      "editor_host": 0,
+      "mutation": "in_place",
+      "pin_new_root": true,
+      "subtree_prefix": [2, 1]
+    },
+    {
+      "allow_concurrent_reads": false,
+      "allow_remote_fetch": false,
+      "announce": true,
+      "at_ms": 890000,
+      "convergence_deadline_ms": 180000,
+      "editor_host": 0,
+      "insert_bytes": 128,
+      "mutation": "prepend_insert",
+      "pin_new_root": true,
+      "subtree_prefix": [1, 2]
+    }
+  ],
+  "hosts": {
+    "cache_policy": "disabled",
+    "cohorts": [
+      {
+        "cohort": "fiber",
+        "count": 2,
+        "names": ["rural-hub-0", "rural-hub-1"],
+        "storage_budget_bytes": 8388608
+      },
+      {
+        "cohort": "broadband",
+        "count": 6,
+        "storage_budget_bytes": 4194304
+      },
+      {
+        "cohort": "nat_broadband",
+        "count": 6,
+        "storage_budget_bytes": 4194304
+      },
+      {
+        "cohort": "mobile",
+        "count": 6,
+        "drop_rate_bps": 400,
+        "max_jitter_ms": 110,
+        "mid_stream_drop_rate_bps": 250,
+        "storage_budget_bytes": 4194304
+      }
+    ],
+    "count": 20,
+    "max_retries_per_peer": 2,
+    "peer_order": "seeded_shuffle",
+    "reader_initial_cache": "empty",
+    "request_timeout_ms": 6000,
+    "storage_budget_bytes": 4194304
+  },
+  "name": "holdout-edit-offsets-shared-dag",
+  "replication": {
+    "accept_announced_roots": true,
+    "announce_initial_roots": false,
+    "auto_track_published_roots": true,
+    "discover_roots_from_peers": true,
+    "enabled": true,
+    "initial_jitter_max_ms": 60000,
+    "k_target": 3,
+    "reconcile_interval_ms": 90000,
+    "volunteer_all_tracked_roots": false,
+    "wake_jitter_max_ms": 8000,
+    "warmup_convergence_ms": 120000
+  },
+  "schema_version": 1,
+  "seed_set_id": "holdout-v1",
+  "seeds": [
+    90000,
+    90001,
+    90002,
+    90003,
+    90004,
+    90005,
+    90006,
+    90007,
+    90008,
+    90009,
+    90010,
+    90011,
+    90012,
+    90013,
+    90014,
+    90015,
+    90016,
+    90017,
+    90018,
+    90019
+  ],
+  "sources": [
+    "Collective ADR 0008 Holdout & Dimension 4 specification: disjoint seeds 90000..=90019 (n = 20), quiet-background edit propagation testing both in_place edits and byte-shifting prepend_insert offsets (17 B, 128 B, 512 B)",
+    "Collective ADR 0002, ADR 0009, & ADR 0010 compressed keyed Merkle DAG geometry (depth 3, fan-out 3, draft_v1 leaf compression, 1-12 KiB variable leaves, explicit and seeded cross-branch DAG diamonds)",
+    "Congested rural cellular link overrides (110 ms jitter ceiling, 4.0% per-leg drop, 2.5% mid-stream collapse) applied via hosts.cohorts[] without mutating scenarios/profiles/*.json"
+  ],
+  "suite": "holdout",
+  "tie_breaking": "strict",
+  "trace_mode": "fingerprint_only",
+  "windows": {
+    "measurement_ms": 980000,
+    "read_timeout_ms": 30000,
+    "warmup_ms": 120000
+  }
+}

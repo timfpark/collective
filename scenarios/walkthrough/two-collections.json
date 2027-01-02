@@ -1,0 +1,41 @@
+{
+  "id": "two-collections",
+  "rubric": "adr-0008-v1",
+  "schema_version": 1,
+  "task": {
+    "scope": "real_machine",
+    "steps": [
+      "join-town",
+      "join-music",
+      "open-town",
+      "open-music",
+      "find-band",
+      "leave-town",
+      "check-music",
+      "check-notices"
+    ],
+    "targets": [
+      {
+        "path": "town/page-07.txt",
+        "root": "818120edde7f289e22b4d84d0eaf796ef0f6e18ed365fbc6f710257eda0705e93d1fde",
+        "stdout_bytes": [49, 56, 57, 48, 10]
+      },
+      {
+        "path": "music/page-07.txt",
+        "root": "8181202b7588a6e8d77cd13575daf996ba7c7fa0735bf0b8f188e0d786a404725b9379",
+        "stdout_bytes": [87, 97, 108, 116, 122, 10]
+      },
+      {
+        "path": "town/music/page-07.txt",
+        "root": "818120edde7f289e22b4d84d0eaf796ef0f6e18ed365fbc6f710257eda0705e93d1fde",
+        "stdout_bytes": [66, 97, 110, 100, 10]
+      },
+      {
+        "path": "notices/hours.txt",
+        "root": "8181205febc1e16c3f8761bc49c37c0522eb260d53451aec2d372af3d01d5f6c10ef1c",
+        "stdout_bytes": [57, 45, 49, 50, 10]
+      }
+    ]
+  },
+  "task_version": 1
+}

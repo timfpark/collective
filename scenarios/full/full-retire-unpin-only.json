@@ -1,0 +1,161 @@
+{
+  "dag": {
+    "depth": 3,
+    "fan_out": 4,
+    "initial_replica_hosts": [1, 2, 10, 11],
+    "leaf_bytes": 4096,
+    "leaf_compression": "none",
+    "leaf_count": 32,
+    "pin_published_roots": true,
+    "publish_mode": "keyed",
+    "publisher_hosts": [0]
+  },
+  "description": "ADR 0008 Stage 2 Full ADR matched tight-budget edition-retirement scenario (unpin_only arm): 100-host cluster under a tight 240 KiB storage budget with root discovery enabled (#75) that edits subtree [0] (leaves 0..16, sharing unchanged leaves 16..32 with Edition 0), retires Edition 0 via unpin_only with a 20-minute grace period, leaves uncollected orphan bytes visible in Hosting Cost diagnostics, and verifies post-retirement reads across both shared unchanged leaves and newly edited leaves. Matched identically to full-retire-collect-unreferenced.",
+  "edition_retirements": [
+    {
+      "at_ms": 4800000,
+      "edition": 0,
+      "grace_period_ms": 1200000,
+      "mode": "unpin_only",
+      "remove_from_u_corpus": true,
+      "untrack_root": true
+    }
+  ],
+  "edits": [
+    {
+      "announce": true,
+      "at_ms": 1800000,
+      "convergence_deadline_ms": 1800000,
+      "editor_host": 0,
+      "mutation": "in_place",
+      "pin_new_root": true,
+      "subtree_prefix": [0]
+    }
+  ],
+  "hosts": {
+    "cache_policy": "disabled",
+    "cohorts": [
+      {
+        "cohort": "fiber",
+        "count": 10
+      },
+      {
+        "cohort": "broadband",
+        "count": 40
+      },
+      {
+        "cohort": "nat_broadband",
+        "count": 30
+      },
+      {
+        "cohort": "mobile",
+        "count": 20
+      }
+    ],
+    "count": 100,
+    "max_retries_per_peer": 1,
+    "peer_order": "seeded_shuffle",
+    "reader_initial_cache": "empty",
+    "request_timeout_ms": 5000,
+    "storage_budget_bytes": 245760
+  },
+  "name": "full-retire-unpin-only",
+  "replication": {
+    "accept_announced_roots": true,
+    "announce_initial_roots": true,
+    "auto_track_published_roots": true,
+    "discover_roots_from_peers": true,
+    "initial_jitter_max_ms": 600000,
+    "k_target": 3,
+    "participating_hosts": [
+      0, 1, 2, 3, 10, 11, 12, 13, 14, 15, 50, 51, 52, 80, 81, 82
+    ],
+    "reconcile_interval_ms": 1800000,
+    "volunteer_hosts": [0, 1, 2, 10, 11, 50, 80],
+    "wake_jitter_max_ms": 60000,
+    "warmup_convergence_ms": 1200000
+  },
+  "schema_version": 1,
+  "seed_set_id": "full-adr-v1",
+  "seeds": [
+    10000, 10001, 10002, 10003, 10004, 10005, 10006, 10007, 10008, 10009, 10010,
+    10011, 10012, 10013, 10014, 10015, 10016, 10017, 10018, 10019
+  ],
+  "sources": [
+    "Collective ADR 0008 Stage 2 Full ADR matched tight-budget edition-retirement specification (unpin_only vs. collect_unreferenced with identical seeds, retained roots, grace periods, and schedules)",
+    "Collective ADR 0001, ADR 0003, ADR 0013, and #75 blind visible-link retirement & local re-admission suppression with peer root discovery enabled",
+    "FCC Measuring Broadband America, Internet2 campus fiber, Opensignal/Ookla mobile, and Tor OnionPerf cohort mix via scenarios/profiles/{direct,tor,dual}.json"
+  ],
+  "suite": "full_adr",
+  "tie_breaking": "strict",
+  "trace_mode": "fingerprint_only",
+  "windows": {
+    "measurement_ms": 10800000,
+    "read_timeout_ms": 90000,
+    "warmup_ms": 1200000
+  },
+  "workload": {
+    "requests": [
+      {
+        "at_ms": 7200000,
+        "leaf_index": 0,
+        "reader_host": 20
+      },
+      {
+        "at_ms": 7500000,
+        "leaf_index": 3,
+        "reader_host": 55
+      },
+      {
+        "at_ms": 7800000,
+        "leaf_index": 7,
+        "reader_host": 85
+      },
+      {
+        "at_ms": 8100000,
+        "leaf_index": 11,
+        "reader_host": 5
+      },
+      {
+        "at_ms": 8400000,
+        "leaf_index": 14,
+        "reader_host": 21
+      },
+      {
+        "at_ms": 8700000,
+        "leaf_index": 15,
+        "reader_host": 56
+      },
+      {
+        "at_ms": 9000000,
+        "leaf_index": 16,
+        "reader_host": 86
+      },
+      {
+        "at_ms": 9300000,
+        "leaf_index": 19,
+        "reader_host": 6
+      },
+      {
+        "at_ms": 9600000,
+        "leaf_index": 23,
+        "reader_host": 22
+      },
+      {
+        "at_ms": 9900000,
+        "leaf_index": 27,
+        "reader_host": 57
+      },
+      {
+        "at_ms": 10200000,
+        "leaf_index": 30,
+        "reader_host": 87
+      },
+      {
+        "at_ms": 10500000,
+        "leaf_index": 31,
+        "reader_host": 7
+      }
+    ]
+  }
+}

@@ -1,0 +1,176 @@
+{
+  "format": "public-object-read-v1",
+  "operation": "v1.object.get",
+  "wire_version": "01",
+  "bounds": {
+    "min_request_bytes": 5,
+    "max_request_bytes": 259,
+    "max_response_bytes": 4194304,
+    "max_links": 4096
+  },
+  "valid": [
+    {
+      "file": "valid/leaf.bin",
+      "cid": "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "response": "valid/leaf.bin"
+    },
+    {
+      "file": "valid/unknown-application.bin",
+      "cid": "0101200e89820d0664965952c0c09688b2fd0dbb07a2200f67c7a40974fb423f45068c",
+      "response": "malformed/unsupported-namespace.bin"
+    },
+    {
+      "file": "valid/unknown-codec.bin",
+      "cid": "010120aa40897b6117ff5f9a28ade7073fc546e83734ecefd1281fb2f3c3d4ad08a895",
+      "response": "malformed/unknown-codec.bin"
+    },
+    {
+      "file": "valid/foreign-links.bin",
+      "cid": "01012005fd25bba3af13cf47715c927acf0b32db7d5defda39e2f4456c9009794483ee",
+      "response": "valid/unfamiliar-siblings.bin"
+    }
+  ],
+  "boundary": [
+    {
+      "file": "boundary/min-request.bin",
+      "cid": "020201ab",
+      "expected_error": "NotFound"
+    },
+    {
+      "file": "boundary/max-request.bin",
+      "cid": "017fff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfe",
+      "expected_error": "NotFound"
+    },
+    {
+      "file": "boundary/max-links.bin",
+      "cid": "0101206717afa059b34e9dffa941f0cb3e0eba2a970091d615dca9a978bb65ab7a0ebd",
+      "response": "boundary/max-links.bin"
+    },
+    {
+      "file": "boundary/max-raw.bin",
+      "cid": "01012052e13342fb4dd4159ff49f9bf1327703d776b052d7274251e32d3b9154fd231a",
+      "response": "boundary/max-raw.bin"
+    }
+  ],
+  "malformed": [
+    {
+      "file": "malformed/empty.bin",
+      "raw_hex": "",
+      "expected_error": "MalformedEncoding"
+    },
+    {
+      "file": "malformed/reserved-zero.bin",
+      "raw_hex": "00020201ab",
+      "expected_error": "MalformedEncoding"
+    },
+    {
+      "file": "malformed/reserved-max.bin",
+      "raw_hex": "ff020201ab",
+      "expected_error": "MalformedEncoding"
+    },
+    {
+      "file": "malformed/unsupported-version.bin",
+      "raw_hex": "02020201ab",
+      "expected_error": "UnsupportedVersion"
+    },
+    {
+      "file": "malformed/draft-frame.bin",
+      "raw_hex": "818181205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": "DraftNotAllowed"
+    },
+    {
+      "file": "malformed/draft-cid.bin",
+      "raw_hex": "018101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": "DraftNotAllowed"
+    },
+    {
+      "file": "malformed/draft-hash.bin",
+      "raw_hex": "010181205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": "DraftNotAllowed"
+    },
+    {
+      "file": "malformed/reserved-cid.bin",
+      "raw_hex": "01000201ab",
+      "expected_error": "MalformedEncoding"
+    },
+    {
+      "file": "malformed/reserved-hash.bin",
+      "raw_hex": "0101ff01ab",
+      "expected_error": "MalformedEncoding"
+    },
+    {
+      "file": "malformed/short-header.bin",
+      "raw_hex": "010101",
+      "expected_error": "MalformedEncoding"
+    },
+    {
+      "file": "malformed/zero-length.bin",
+      "raw_hex": "01010200",
+      "expected_error": "MalformedEncoding"
+    },
+    {
+      "file": "malformed/wrong-sha256-length.bin",
+      "raw_hex": "01020101ab",
+      "expected_error": "MalformedEncoding"
+    },
+    {
+      "file": "malformed/truncated.bin",
+      "raw_hex": "010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0e",
+      "expected_error": "MalformedEncoding"
+    },
+    {
+      "file": "malformed/trailing.bin",
+      "raw_hex": "010101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed400",
+      "expected_error": "MalformedEncoding"
+    },
+    {
+      "file": "malformed/over-limit.bin",
+      "raw_hex": ["01017fff", { "repeat": "cd", "count": 256 }],
+      "expected_error": "TooLarge"
+    }
+  ],
+  "invalid_responses": [
+    {
+      "response": "malformed/bit-flip-before-envelope.bin",
+      "cid": "0101205c7a20af23be06ffb07bb68c8179c92f4fbd449ce94e401a089de7e00f8a0ed4",
+      "expected_error": "IntegrityMismatch",
+      "fault": "Peer"
+    },
+    {
+      "response": "malformed/raw-over-limit.bin",
+      "cid": "01012048b06f377ba55767373774f100aea17a9427154c037d6e6e606ed3e4fedb3535",
+      "expected_error": "MalformedResponse",
+      "fault": "Peer"
+    },
+    {
+      "response": "malformed/unknown-envelope.bin",
+      "cid": "010120620bfdaa346b088fb49998d92f19a7eaf6bfc2fb0aee015753966da1028cb731",
+      "expected_error": "UnknownEnvelopeVersion",
+      "fault": "PostCid"
+    },
+    {
+      "response": "malformed/draft-envelope.bin",
+      "cid": "0101206c78bf5902654f8c2bcf5349db408cb3bd4140822a76ece2333974784e21874f",
+      "expected_error": "UnknownEnvelopeVersion",
+      "fault": "PostCid"
+    },
+    {
+      "response": "malformed/draft-link-version.bin",
+      "cid": "0101200d3276a99d217db67117aade223f4bbc18458ad1163f7ecc0a4a10cb5f35e8ca",
+      "expected_error": "InvalidEnvelope",
+      "fault": "PostCid"
+    },
+    {
+      "response": "malformed/too-many-links.bin",
+      "cid": "010120efb3cf63748f737fec6b0389ecafa4334e7e45e5314600f5500c4579636d3281",
+      "expected_error": "InvalidEnvelope",
+      "fault": "PostCid"
+    },
+    {
+      "response": "malformed/duplicate-links.bin",
+      "cid": "01012028cbc3957d46eff5eb23516322516e4ef6c2fa13caa7c446742a3eda3a0390a8",
+      "expected_error": "InvalidEnvelope",
+      "fault": "PostCid"
+    }
+  ]
+}

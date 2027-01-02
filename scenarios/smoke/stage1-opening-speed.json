@@ -1,0 +1,86 @@
+{
+  "collection": {
+    "books": [
+      {
+        "page_bytes": 4096,
+        "page_count": 12,
+        "title": "Regional Almanac"
+      },
+      {
+        "page_bytes": 4096,
+        "page_count": 8,
+        "title": "Riverfront Atlas"
+      },
+      {
+        "page_bytes": 4096,
+        "page_count": 12,
+        "pages": {
+          "7": "Page 7: Oak Branch Library was founded in 1890 along the riverfront and archived the regional civic chronicles."
+        },
+        "title": "Town History"
+      }
+    ],
+    "page_compression": "none",
+    "pin_published_roots": true,
+    "publish_mode": "public",
+    "publisher_hosts": [0]
+  },
+  "description": "ADR 0008 Stage 1 ('First score') PR smoke scenario: 24-host in-memory library cluster across fiber, broadband, NAT-restricted broadband, and mobile cohorts where one branch publishes a 3-book collection and cold readers open CID-verified pages over both direct and Tor link profiles.",
+  "hosts": {
+    "cache_policy": "disabled",
+    "cohorts": [
+      {
+        "cohort": "fiber",
+        "count": 2,
+        "names": ["oak-central", "cedar-uni"]
+      },
+      {
+        "cohort": "broadband",
+        "count": 10
+      },
+      {
+        "cohort": "nat_broadband",
+        "count": 8
+      },
+      {
+        "cohort": "mobile",
+        "count": 4
+      }
+    ],
+    "count": 24,
+    "max_retries_per_peer": 1,
+    "peer_order": "seeded_shuffle",
+    "reader_initial_cache": "root_only",
+    "request_timeout_ms": 5000,
+    "storage_budget_bytes": 10485760
+  },
+  "name": "stage1-opening-speed",
+  "schema_version": 1,
+  "seed_set_id": "pr-smoke-v1",
+  "seeds": [1000, 1001, 1002, 1003, 1004],
+  "sources": [
+    "Collective ADR 0008 Stage 1 ('First score') PR smoke specification: 20-100 host cluster, n = 5 paired seeds (1000..=1004), cold readers holding trusted root R1, <= 2 min wall-clock budget",
+    "Collective ADR 0002 & ADR 0005 multi-branch library scenario (Oak Branch publishing Town History page 7 founded in 1890; multi-cohort readers verifying R1 -> B1 -> P1 Merkle paths)"
+  ],
+  "suite": "pr_smoke",
+  "tie_breaking": "strict",
+  "trace_mode": "fingerprint_only",
+  "windows": {
+    "measurement_ms": 300000,
+    "read_timeout_ms": 45000,
+    "warmup_ms": 5000
+  },
+  "workload": {
+    "periodic": {
+      "end_ms": 280000,
+      "interval_ms": 4000,
+      "start_ms": 2000,
+      "target_selection": "seeded_random"
+    },
+    "random": {
+      "count": 25,
+      "end_ms": 255000,
+      "start_ms": 5000
+    }
+  }
+}

@@ -1,0 +1,255 @@
+#!/usr/bin/env node
+"use strict";
+
+const { spawnSync } = require("node:child_process");
+const { createHash, createPublicKey, verify } = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { isDeepStrictEqual } = require("node:util");
+const { pack, verifyBundle, validIdentity, PackagingError } = require("./package-macos");
+
+const ROOT = path.resolve(__dirname, "..");
+const MAC = "aarch64-apple-darwin";
+const LINUX = "x86_64-unknown-linux-gnu";
+const BUILD = ["build", "--locked", "-p", "collective-cli", "--bin", "collective", "--message-format=json"];
+const releaseFlags = (target) => ["--release", "--target", target];
+const ZIP = ["-c", "-k", "--keepParent"];
+const TAR = ["--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "--mode=0755", "-czf"];
+const USAGE = `usage:
+  tools/package-prototype build REVISION TARGET NEW_DIR [BUNDLE_VERSION BUNDLE_ID CERT_SHA1 PROFILE]
+  tools/package-prototype verify REVISION TARGET PACKAGE TRUSTED_PUBLIC_PEM NEW_DIR [TEAM_ID BUNDLE_ID]`;
+
+function requireThat(condition, message) {
+  if (!condition) throw new PackagingError(message);
+}
+
+function run(program, args, env = process.env) {
+  const result = spawnSync(program, args, {
+    cwd: ROOT, env, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
+  });
+  requireThat(result.status === 0, `${path.basename(program)} failed; check the build or package`);
+  return result.stdout.trim();
+}
+
+function checkSource(revision, execute = run) {
+  requireThat(/^[a-f0-9]{40}$/.test(revision) &&
+    execute("git", ["rev-parse", "--verify", "HEAD"]) === revision &&
+    !execute("git", ["status", "--porcelain", "--untracked-files=all"]),
+    "expected the approved full commit SHA and a clean checkout");
+}
+
+function checkHost(target) {
+  if (target === MAC) {
+    requireThat(process.platform === "darwin" && process.arch === "arm64" &&
+      Number(run("/usr/bin/sw_vers", ["-productVersion"]).split(".")[0]) >= 12,
+      "requires Apple Silicon macOS 12 or later");
+  } else {
+    requireThat(target === LINUX && process.platform === "linux" && process.arch === "x64",
+      "expected the native macOS arm64 or Linux x86_64 target");
+    const release = fs.readFileSync("/etc/os-release", "utf8");
+    requireThat(/^ID="?debian"?$/m.test(release) && /^VERSION_ID="?12"?$/m.test(release) &&
+      run("/usr/bin/getconf", ["GNU_LIBC_VERSION"]) === "glibc 2.36", "requires Debian 12 with glibc 2.36");
+  }
+}
+
+function versionCommands(target) {
+  return {
+    git: ["git", "--version"], cargo: ["cargo", "--version"], rustc: ["rustc", "--version"],
+    ...(target === MAC ? {
+      macos: ["/usr/bin/sw_vers", "-productVersion"], build: ["/usr/bin/sw_vers", "-buildVersion"],
+      swift: ["/usr/bin/xcrun", "swiftc", "--version"], sdk: ["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-version"],
+    } : {
+      glibc: ["/usr/bin/getconf", "GNU_LIBC_VERSION"], tar: ["/usr/bin/tar", "--version"],
+      gzip: ["/usr/bin/gzip", "--version"],
+    }),
+  };
+}
+
+function compile(flags, env) {
+  const output = run("cargo", [...BUILD, ...flags], env);
+  const binary = output.split("\n").map((line) => JSON.parse(line)).find((message) =>
+    message.reason === "compiler-artifact" && message.target.name === "collective" && message.executable);
+  requireThat(binary, "missing collective build artifact");
+  const metadata = JSON.parse(run("cargo", ["metadata", "--locked", "--no-deps", "--format-version=1"], env));
+  const { version } = metadata.packages.find((pkg) => pkg.name === "collective-cli");
+  requireThat(run(binary.executable, ["--version"]) === `collective ${version}`, "wrong collective version");
+  return { binary: binary.executable, debug: binary.profile.debug_assertions, version };
+}
+
+function archive(target, source, file) {
+  if (target === MAC) {
+    run("/usr/bin/ditto", [...ZIP, source, file]);
+  } else {
+    run("/usr/bin/tar", [...TAR, file, "-C", path.dirname(source), "collective"]);
+  }
+}
+
+function unpack(target, file, destination) {
+  if (target === MAC) {
+    run("/usr/bin/ditto", ["-x", "-k", file, destination]);
+  } else {
+    requireThat(run("/usr/bin/tar", ["-tzf", file]) === "collective", "unexpected Linux archive layout");
+    run("/usr/bin/tar", ["-xzf", file, "-C", destination]);
+  }
+  const entries = fs.readdirSync(destination);
+  requireThat(isDeepStrictEqual(entries, [target === MAC ? "Collective.app" : "collective"]),
+    "unexpected package layout");
+  const binary = path.join(destination, target === MAC ? "Collective.app/Contents/MacOS/collective" : "collective");
+  const stat = fs.lstatSync(binary);
+  requireThat(stat.isFile() && (stat.mode & 0o100) !== 0, "missing collective executable");
+  return binary;
+}
+
+function artifactName(target, version) {
+  requireThat([MAC, LINUX].includes(target) && typeof version === "string" &&
+    /^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?(\+[a-zA-Z0-9.-]+)?$/.test(version), "invalid target or Cargo version");
+  return `collective-${version}-${target}.${target === MAC ? "zip" : "tar.gz"}`;
+}
+
+// One target and one archive per signature. No paths, timestamps or tool output
+// other than version lines belong in the signed record.
+function records({ revision, target, version, tools, macos }, bytes) {
+  const name = artifactName(target, version);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const mac = target === MAC;
+  const build = ["cargo", ...BUILD, ...releaseFlags(target)].join(" ");
+  const versions = {};
+  for (const key of ["node", ...Object.keys(versionCommands(target))]) {
+    requireThat(typeof tools[key] === "string" && /^[^\r\n]+$/.test(tools[key]), "missing tool version");
+    versions[key] = tools[key];
+  }
+  const manifest = {
+    schema_version: 1, source_revision: revision, cargo_version: version, target,
+    system: mac ? "Apple Silicon macOS 12+; local APFS with ownership" : "Debian 12 x86_64; glibc 2.36; local ext4 or Btrfs",
+    provider: mac ? "Signed, provisioned app; unlocked login Data Protection Keychain" :
+      "Enrolled KeePassXC Secret Service in the owning desktop session; dedicated unlocked local encrypted vault",
+    tools: versions,
+    recipe: mac ? [
+      `MACOSX_DEPLOYMENT_TARGET=12.0 ${build}`,
+      `tools/package-macos <binary> ${macos.bundle_version} ${macos.bundle_id} ${macos.certificate_sha1} <profile> Collective.app`,
+      `ditto ${ZIP.join(" ")} Collective.app ${name}`,
+    ] : [build, `tar ${TAR.join(" ")} ${name} -C <release-dir> collective`],
+    signing_status: "human-detached-signature-required", lab_usable: false,
+    macos: mac ? macos : null,
+    artifacts: [{ name, sha256 }],
+  };
+  return { name, json: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`), sums: Buffer.from(`${sha256}  ${name}\n`) };
+}
+
+function build(revision, target, destination, signing) {
+  requireThat(!process.env.CI, "prototype builds require an authorized human outside CI");
+  requireThat(!fs.existsSync(destination), "choose a new package directory");
+  checkSource(revision);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "collective-build-"));
+  try {
+    const tools = { node: process.version };
+    for (const [name, [program, ...args]] of Object.entries(versionCommands(target))) {
+      tools[name] = run(program, args).split("\n")[0];
+    }
+    const { binary, debug, version } = compile(releaseFlags(target), {
+      ...process.env, CARGO_TARGET_DIR: path.join(work, "target"), CARGO_BUILD_BUILD_DIR: path.join(work, "build"),
+      ...(target === MAC ? { MACOSX_DEPLOYMENT_TARGET: "12.0" } : {}),
+    });
+    requireThat(debug === false, "debug assertions are not allowed in a prototype");
+    checkSource(revision);
+    const app = path.join(work, "Collective.app");
+    const macos = target === MAC ? pack([binary, ...signing, app]) : null;
+    const file = path.join(work, artifactName(target, version));
+    archive(target, macos ? app : binary, file);
+    const bytes = fs.readFileSync(file);
+    const result = records({ revision, target, version, tools, macos }, bytes);
+    checkSource(revision);
+    fs.mkdirSync(destination, { mode: 0o700 });
+    fs.writeFileSync(path.join(destination, result.name), bytes, { flag: "wx" });
+    fs.writeFileSync(path.join(destination, "provenance.json"), result.json, { flag: "wx" });
+    fs.writeFileSync(path.join(destination, "SHA256SUMS"), result.sums, { flag: "wx" });
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+function authenticate(revision, target, directory, trustedKey) {
+  const read = (name) => {
+    const file = path.join(directory, name);
+    requireThat(fs.lstatSync(file, { throwIfNoEntry: false })?.isFile(), `missing or non-regular ${name}`);
+    return fs.readFileSync(file);
+  };
+  requireThat(!fs.realpathSync(trustedKey).startsWith(`${fs.realpathSync(directory)}${path.sep}`),
+    "use an independently trusted public key outside the package");
+  const pem = fs.readFileSync(trustedKey, "utf8");
+  requireThat(pem.startsWith("-----BEGIN PUBLIC KEY-----"), "expected a public key in PEM format");
+  const key = createPublicKey(pem);
+  const json = read("provenance.json");
+  requireThat(key.asymmetricKeyType === "ed25519" && verify(null, json, key, read("provenance.json.sig")),
+    "invalid detached signature");
+  const manifest = JSON.parse(json);
+  const { cargo_version: version, tools, macos } = manifest;
+  const name = artifactName(target, version);
+  requireThat(manifest.source_revision === revision && manifest.target === target &&
+    manifest.signing_status === "human-detached-signature-required" && manifest.lab_usable === false,
+    "wrong revision, target or signing policy");
+  const files = [name, "provenance.json", "provenance.json.sig", "SHA256SUMS"].sort();
+  requireThat(isDeepStrictEqual(fs.readdirSync(directory).sort(), files), "unexpected package contents");
+  const bytes = read(name);
+  const expected = records({ revision, target, version, tools, macos }, bytes);
+  requireThat(json.equals(expected.json) && read("SHA256SUMS").equals(expected.sums),
+    "archive, provenance or SHA256SUMS mismatch");
+  return { bytes, name, macos };
+}
+
+function stage(revision, target, directory, trustedKey, destination, identity) {
+  const { bytes, name, macos } = authenticate(revision, target, directory, trustedKey);
+  if (target === MAC) {
+    requireThat(macos.team_id === identity[0] && macos.bundle_id === identity[1], "unexpected Mac team or bundle");
+  }
+  // Keep the verified tree on the destination volume so the entire bundle
+  // can move into place without copying or merging an existing installation.
+  const work = fs.mkdtempSync(path.join(path.dirname(destination), ".collective-verify-"));
+  try {
+    const staged = path.join(work, "staged");
+    fs.mkdirSync(staged, { mode: 0o700 });
+    const file = path.join(work, name);
+    fs.writeFileSync(file, bytes, { flag: "wx" });
+    unpack(target, file, staged);
+    if (target === MAC) {
+      const actual = verifyBundle(path.join(staged, "Collective.app"), macos.bundle_version,
+        macos.bundle_id, macos.certificate_sha1);
+      requireThat(isDeepStrictEqual(actual, macos), "Mac signing evidence differs from the manifest");
+    }
+    fs.mkdirSync(destination, { mode: 0o700 });
+    fs.renameSync(staged, destination);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+function main([action, revision, target, directory, ...args]) {
+  requireThat(directory && /^[0-9a-f]{40}$/.test(revision) && [MAC, LINUX].includes(target), USAGE);
+  const mac = target === MAC;
+  if (action === "build") {
+    requireThat(args.length === (mac ? 4 : 0) && (!mac || validIdentity(...args)), USAGE);
+    checkHost(target);
+    build(revision, target, path.resolve(directory), args);
+    console.log("Untrusted candidate. Human detached signature and platform smoke evidence required.");
+  } else {
+    requireThat(action === "verify" && args.length === (mac ? 4 : 2), USAGE);
+    checkHost(target);
+    const [key, destination, ...identity] = args;
+    stage(revision, target, directory, key, path.resolve(destination), identity);
+    console.log("Signature and package verified. Staged only; not approved for lab use.");
+  }
+}
+
+if (require.main === module) {
+  try {
+    main(process.argv.slice(2));
+  } catch (error) {
+    const message = error instanceof PackagingError ? error.message :
+      `cannot build or verify package (${error.code || error.name}); check inputs and output location`;
+    console.error(`error: ${message}`);
+    process.exitCode = 1;
+  }
+}
+
+module.exports = { MAC, LINUX, main, checkSource, compile, archive, unpack, records, authenticate, stage };

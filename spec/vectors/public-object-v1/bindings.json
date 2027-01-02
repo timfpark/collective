@@ -1,0 +1,21 @@
+{
+  "table_version": 1,
+  "status": "frozen",
+  "identifiers": {
+    "CID": "01",
+    "SHA256": "01",
+    "ENVELOPE": "01",
+    "CODEC": "01",
+    "NAMESPACED": "01"
+  },
+  "namespace_uuid": "81df50e3dc284ad980d29836cdb86a6a",
+  "schemas": {
+    "leaf": { "type": "x", "version": "1" },
+    "text": { "type": "x", "version": "127" },
+    "branch": { "type": "x", "version": "128" },
+    "widest": {
+      "type": "x-012345678901234567890123456789012345678901234567890123456789ab",
+      "version": "18446744073709551615"
+    }
+  }
+}

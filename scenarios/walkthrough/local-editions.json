@@ -1,0 +1,7 @@
+{
+  "id": "local-editions",
+  "rubric": "adr-0008-v1",
+  "schema_version": 1,
+  "task": {"scope": "future_unsupported"},
+  "task_version": 1
+}

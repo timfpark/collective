@@ -1,0 +1,75 @@
+{
+  "id": "day1-public-first-page",
+  "rubric": "adr-0008-v1",
+  "schema_version": 1,
+  "task": {
+    "phases": [
+      {
+        "network": "loopback",
+        "steps": [
+          {
+            "action": {"rubric_category": "install", "target": "collective"},
+            "actor": "owner",
+            "expect": "complete",
+            "id": "owner-install",
+            "step_count": 1
+          },
+          {
+            "action": {"argv": ["collective", "serve", "./town"], "rubric_category": "cli_command"},
+            "actor": "owner",
+            "expect": "share_prompt",
+            "id": "serve",
+            "step_count": 1
+          },
+          {
+            "action": {"answer": "y", "prompt": "share", "rubric_category": "prompt_response"},
+            "actor": "owner",
+            "expect": "public_link",
+            "id": "confirm-share",
+            "step_count": 1
+          },
+          {
+            "action": {"rubric_category": "install", "target": "collective"},
+            "actor": "newcomer",
+            "expect": "complete",
+            "id": "install",
+            "step_count": 1
+          },
+          {
+            "action": {"rubric_category": "out_of_band_transfer", "transferred_artifacts": ["public_link"]},
+            "actor": "newcomer",
+            "expect": "complete",
+            "id": "copy-link",
+            "step_count": 1
+          },
+          {
+            "action": {"argv": ["collective", "join", "@public_link"], "rubric_category": "cli_command"},
+            "actor": "newcomer",
+            "expect": "joined",
+            "id": "join",
+            "step_count": 1
+          },
+          {
+            "action": {"argv": ["open", "town/page-07.txt"], "rubric_category": "open_and_verify"},
+            "actor": "newcomer",
+            "expect": "verified",
+            "id": "open",
+            "step_count": 1
+          }
+        ]
+      }
+    ],
+    "preconditions": {
+      "newcomer": "clean_account",
+      "owner": "separate_account",
+      "remote_setup": {"dataset": "town-v1", "target": "owner"}
+    },
+    "scope": "preview",
+    "target": {
+      "path": "town/page-07.txt",
+      "root": "818120ca67b90775c1027cc5fc15e0d13249920d351ea2d45819a7a56723c71ef2f442",
+      "stdout_bytes": [49, 56, 57, 48, 10]
+    }
+  },
+  "task_version": 1
+}

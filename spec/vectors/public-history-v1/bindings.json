@@ -1,0 +1,10 @@
+{
+  "table_version": 1,
+  "status": "frozen",
+  "object_bindings": "../public-object-v1/bindings.json",
+  "namespace_uuid": "3d0aa31731d645938a6e55780bbe254b",
+  "schemas": {
+    "commit": { "type": "commit", "version": "1" },
+    "history-index": { "type": "history-index", "version": "1" }
+  }
+}

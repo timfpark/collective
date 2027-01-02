@@ -1,0 +1,15 @@
+# Edge-layer Clippy configuration for `runtime = "io"` and `runtime = "isolated"`
+# crates (selected via `CLIPPY_CONF_DIR=tools/lints/edge`; see ADR 0007).
+#
+# Unlike the strict workspace root `clippy.toml` used for `no_std` and
+# `deterministic` crates, edge crates are permitted to use OS I/O, clocks,
+# threads, environment variables, `HashMap`/`HashSet`, OS entropy (`OsRng`),
+# and Tokio. General portability bans that still apply at the edge stay here.
+
+disallowed-types = [
+    { path = "rand::rngs::StdRng", reason = "Algorithm is version-dependent and non-portable across rand releases; use OsRng for OS entropy or a pinned ChaCha20 PRNG instead (ADRs 0005, 0007).", allow-invalid = true },
+]
+
+disallowed-methods = []
+
+disallowed-macros = []

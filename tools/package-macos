@@ -1,0 +1,148 @@
+#!/usr/bin/env node
+"use strict";
+
+const { spawnSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { isDeepStrictEqual } = require("node:util");
+
+class PackagingError extends Error {}
+
+function run(tool, args, input) {
+  const result = spawnSync(`/usr/bin/${tool}`, args, { input });
+  if (result.status !== 0) {
+    throw new PackagingError(`${tool} failed; check the profile, signing identity and bundle`);
+  }
+  return result.stdout;
+}
+
+function plistToJson(input) {
+  return JSON.parse(run("plutil", ["-convert", "json", "-o", "-", "-"], input));
+}
+
+function checkProfile(profile, bundle, identity) {
+  const extract = (key, format = "raw") =>
+    run("plutil", ["-extract", key, format, "-o", "-", "-"], profile);
+  // Pre-macOS 26 plutil checks JSON validity on the entire root plist before
+  // extracting a keypath, which fails on sibling <date>/<data> profile fields.
+  const extractJson = (key) => plistToJson(extract(key, "xml1"));
+  const extractRaw = (key) => extract(key, "raw").toString().trim();
+  const entitlements = extractJson("Entitlements");
+  const team = entitlements["com.apple.developer.team-identifier"];
+  const app = `${team}.${bundle}`;
+  const groups = entitlements["keychain-access-groups"];
+  const platforms = extractJson("Platform");
+  if (!Array.isArray(platforms) || !platforms.includes("OSX") ||
+      !(Date.parse(extractRaw("ExpirationDate")) > Date.now()) ||
+      typeof team !== "string" || !/^[A-Z0-9]{10}$/.test(team) ||
+      entitlements["com.apple.application-identifier"] !== app ||
+      !Array.isArray(groups) ||
+      !groups.some((group) => [`${team}.*`, `${app}.*`, `${app}.storage`].includes(group))) {
+    throw new PackagingError("expected a current Mac profile for this app and its private storage group");
+  }
+
+  // codesign selects an installed identity by its public certificate fingerprint.
+  const count = Number(extractRaw("DeveloperCertificates"));
+  for (let i = 0; i < count; i++) {
+    const der = Buffer.from(extractRaw(`DeveloperCertificates.${i}`), "base64");
+    if (createHash("sha1").update(der).digest("hex") === identity.toLowerCase()) {
+      return team;
+    }
+  }
+  throw new PackagingError("signing certificate not authorized by this profile");
+}
+
+function validIdentity(version, bundle, identity) {
+  return /^\d{1,4}\.\d{1,2}\.\d{1,2}$/.test(version) &&
+    /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(bundle) && /^[a-fA-F0-9]{40}$/.test(identity);
+}
+
+function scope(app, version, bundle, identity, execute) {
+  if (!validIdentity(version, bundle, identity)) {
+    throw new PackagingError("expected numeric version, explicit bundle ID and certificate fingerprint");
+  }
+  const embedded = path.join(app, "Contents/embedded.provisionprofile");
+  const decoded = execute("security", ["cms", "-D", "-i", embedded]);
+  const team = checkProfile(decoded, bundle, identity);
+  const render = (name) => fs.readFileSync(path.join(__dirname, "../platform/macos", name), "utf8")
+    .replaceAll("@TEAM_ID@", team).replaceAll("@BUNDLE_ID@", bundle).replaceAll("@VERSION@", version);
+  return { team, info: render("Info.plist"), entitlements: render("Collective.entitlements") };
+}
+
+function verifyBundle(app, version, bundle, identity, execute = run) {
+  for (const dir of [app, path.join(app, "Contents"), path.join(app, "Contents/MacOS")]) {
+    if (!fs.lstatSync(dir).isDirectory()) throw new PackagingError("expected an intact Mac app");
+  }
+  const { team, info, entitlements } = scope(app, version, bundle, identity, execute);
+  const requirement = `anchor apple generic and identifier "${bundle}" and ` +
+    `certificate leaf[subject.OU] = "${team}" and certificate leaf = H"${identity}"`;
+  execute("codesign", ["--verify", "--strict", "--all-architectures", `-R=${requirement}`, app]);
+  const actual = fs.readFileSync(path.join(app, "Contents/Info.plist"));
+  if (!isDeepStrictEqual(plistToJson(actual), plistToJson(info))) {
+    throw new PackagingError("unexpected bundle identity, executable or version");
+  }
+  const signed = execute("codesign", ["--display", "--entitlements", "-", "--xml", app]);
+  if (!isDeepStrictEqual(plistToJson(signed), plistToJson(entitlements))) {
+    throw new PackagingError("signed entitlements differ from the private application scope");
+  }
+  return {
+    code_signature: "verified",
+    bundle_version: version, bundle_id: bundle, team_id: team, certificate_sha1: identity.toLowerCase(),
+    keychain_access_group: `${team}.${bundle}.storage`,
+    entitlements_sha256: createHash("sha256").update(entitlements).digest("hex"),
+  };
+}
+
+function pack(args, execute = run) {
+  const [binary, version, bundle, identity, profile, destination] = args;
+  if (args.length !== 6 || !validIdentity(version, bundle, identity) || !destination.endsWith(".app")) {
+    throw new PackagingError("usage: tools/package-macos BINARY VERSION BUNDLE_ID CERT_SHA1 PROFILE OUTPUT.app");
+  }
+  if (fs.lstatSync(destination, { throwIfNoEntry: false })) {
+    throw new PackagingError("choose a new output path; never modify an existing bundle");
+  }
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "collective-sign-"));
+  try {
+    const app = path.join(work, "Collective.app");
+    const contents = path.join(app, "Contents");
+    const executable = path.join(contents, "MacOS", "collective");
+    const embedded = path.join(contents, "embedded.provisionprofile");
+    const entitlements = path.join(work, "Collective.entitlements");
+    fs.mkdirSync(path.dirname(executable), { recursive: true });
+    fs.copyFileSync(profile, embedded);
+    const expected = scope(app, version, bundle, identity, execute);
+    fs.writeFileSync(path.join(contents, "Info.plist"), expected.info);
+    fs.writeFileSync(entitlements, expected.entitlements);
+    fs.copyFileSync(binary, executable);
+    fs.chmodSync(executable, 0o755);
+
+    execute("codesign", [
+      "--force", "--sign", identity, "--options", "runtime", "--timestamp",
+      "--entitlements", entitlements, app,
+    ]);
+    const metadata = verifyBundle(app, version, bundle, identity, execute);
+    fs.renameSync(app, destination);
+    return metadata;
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+if (require.main === module) {
+  try {
+    if (process.platform !== "darwin") {
+      throw new PackagingError("building a signed macOS bundle requires macOS");
+    }
+    pack(process.argv.slice(2));
+  } catch (error) {
+    // Never forward tool output, identity, profile contents or private paths.
+    const message = error instanceof PackagingError ? error.message :
+      `cannot package Collective (${error.code || error.name}); check files and output location`;
+    console.error(`error: ${message}`);
+    process.exitCode = 1;
+  }
+}
+
+module.exports = { pack, verifyBundle, validIdentity, PackagingError };

@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-SCRIPT_HASH'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Engineering health | Collective</title>
+  <style>
+    * { box-sizing: border-box }
+    [hidden] { display: none }
+    body {
+      margin: 0; background: #f3f6f7; color: #152b3c; font: 1rem/1.5 system-ui, sans-serif;
+      font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+    }
+    header { background: #142e40; color: white; padding-block: 2rem }
+    .wrap { width: min(72rem, 92%); margin: auto }
+    .row, .choices { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; justify-content: space-between }
+    .choices { justify-content: start; gap: .4rem }
+    h1, h2, h3, p { margin: 0 }
+    h1 { font-size: clamp(1.8rem, 5vw, 2.5rem); letter-spacing: -.04em }
+    h2 { font-size: 1.35rem }
+    h3 { font-size: 1rem }
+    .brand { color: #9ce5dc; font-size: .8rem; font-weight: bold; letter-spacing: .14em }
+    header p { margin-top: .7rem; color: #dfebf2 }
+    header small { display: block; font-size: .9rem }
+    #example { color: #ffdc8d; font-weight: bold }
+    main { padding-block: 1.4rem 3rem }
+    section { margin-top: 2rem }
+    section > p, .note, .axis, .dates { color: #475d6c; font-size: .9rem }
+    a { color: #005b85; text-underline-offset: .2em }
+    button, select {
+      font: inherit; cursor: pointer; color: inherit; background: white;
+      border: 1px solid #738794; border-radius: .4rem; min-height: 2.65rem; padding: .4rem .75rem;
+    }
+    button:hover, select:hover { border-color: #005b85; background: #e3eff5 }
+    button[aria-pressed=true] { background: #005d61; color: white; font-weight: bold; text-decoration: underline }
+    :focus-visible { outline: 3px solid #ab4100; outline-offset: 3px }
+    label { display: block; font-size: .9rem; font-weight: 650; max-width: 100%; min-width: 0 }
+    select { display: block; margin-top: .25rem; width: 100%; font-weight: normal; font-size: 1rem }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 1rem; margin: 1rem 0 }
+    .pairs { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+    #sources > div { padding-left: .85rem; border-left: 3px solid #688492 }
+    #sources strong { display: block }
+    .alert { color: #8d3907; font-weight: 600 }
+    .panel { background: white; border: 1px solid #d1dde1; border-radius: .7rem; padding: 1rem; min-width: 0 }
+    .controls { margin-block: 1.4rem }
+    .controls .grid { margin-top: 0 }
+    article { display: flex; flex-direction: column; gap: .5rem }
+    article a { font-size: .9rem }
+    .reading { font-size: 1.5rem; font-weight: 700; color: #005d61; margin-right: .5rem }
+    .plot { margin-top: auto; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .5rem }
+    .axis, .dates { display: flex; justify-content: space-between; font-size: .8rem }
+    .axis { text-align: right; flex-direction: column }
+    .dates { grid-column: 2; flex-wrap: wrap }
+    .dates span:only-child { margin: auto }
+    svg { display: block; width: 100%; height: 120px; cursor: crosshair }
+    .gridline { stroke: #d4dfe4 }
+    .trace { stroke: #00716d; stroke-width: 2 }
+    .point { fill: #005d61 }
+    .break { fill: white; stroke: #963d08; stroke-width: 2 }
+    .cursor { stroke: #183f60; stroke-dasharray: 4 3; stroke-width: 2 }
+    .scroll {
+      position: relative; overflow: auto; max-height: 32rem; scroll-padding: 3rem 0 0 8rem;
+      margin-block: 1rem; border: 1px solid #bccdd4;
+    }
+    table { width: 100%; min-width: 46rem; border-spacing: 0; font-size: .93rem; text-align: left }
+    caption { text-align: left; font-weight: bold; padding: .6rem }
+    td, th { border-top: 1px solid #d1dde1; padding: .7rem; vertical-align: top }
+    th { position: sticky; white-space: nowrap; background: white; left: 0 }
+    thead th { top: 0; left: auto; background: #e4edf1; z-index: 1 }
+    thead th:first-child { left: 0; z-index: 2 }
+    tr[aria-current] > * { background: #e3f5f0; border-top: 2px solid #005d61 }
+    td a { display: inline-block; padding-block: .15rem }
+    @media (max-width: 42rem) {
+      .grid { grid-template-columns: minmax(0, 1fr) }
+      .choices button { flex: 1; padding-inline: .4rem }
+      .row label { width: 100% }
+      .panel { padding: .8rem }
+    }
+    @media (max-width: 26rem) {
+      .choices { width: 100%; display: grid; grid-template-columns: 1fr 1fr }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <div class="row">
+        <div>
+          <div class="brand">COLLECTIVE / MAIN</div>
+          <h1>Engineering health</h1>
+        </div>
+        <div><small id="updated"></small><small id="measured"></small></div>
+      </div>
+      <p>Daily summaries are not the 20-run regression decision or the eight-dimension product scorecard.</p>
+      <p id="example" hidden>Synthetic example. Run and revision links illustrate the format only.</p>
+    </div>
+  </header>
+  <main class="wrap" id="top">
+    <noscript>Enable JavaScript to explore this offline report.</noscript>
+    <div class="row">
+      <div class="choices" role="group" aria-label="Calendar range" id="ranges">
+        <button value="7">7 days</button>
+        <button value="30" aria-pressed="true">30 days</button>
+        <button value="90">90 days</button>
+        <button value="all">All history</button>
+      </div>
+      <strong id="range" aria-live="polite"></strong>
+    </div>
+    <div id="sources" class="grid"></div>
+    <div class="panel controls">
+      <div class="grid">
+        <label>Inspect day (UTC)<select id="day"></select></label>
+        <label>Compare with (UTC)<select id="compare"></select></label>
+        <label>Coverage scope<select id="scope"></select></label>
+      </div>
+      <div class="row">
+        <strong id="selection" aria-live="polite"></strong>
+        <a href="#daily">Day-by-day table and sources</a>
+      </div>
+      <p class="note" id="legend">Choose a day here or on any plot. The dashed line marks that day. Lines stop at gaps.
+        A hollow dot marks a recipe or environment change. Comparisons stay within one set of conditions.</p>
+    </div>
+    <section class="charts">
+      <h2>Builds and edits</h2>
+      <p>Daily median seconds per workload. Clean releases start empty; warm edits reuse a primed build.
+        For timings, n counts distinct revisions.</p>
+      <div class="grid pairs" id="release"></div>
+      <div class="grid" id="edit"></div>
+    </section>
+    <section class="charts">
+      <h2>Tests and verification</h2>
+      <p>Median seconds during ordinary checks. Test compilation follows linting. Total test time includes
+        execution and documentation tests. Overall verification includes the tests; do not add these times.</p>
+      <div class="grid pairs" id="check"></div>
+    </section>
+    <section class="charts">
+      <h2>Coverage</h2>
+      <p>Hits out of executable lines or regions in the last complete instrumented trial each day.
+        These separate nightly trials never supply test timings.</p>
+      <div class="grid pairs" id="coverage"></div>
+    </section>
+    <section class="panel" id="daily">
+      <div class="row">
+        <h2>Day by day</h2>
+        <label>Measure<select id="measure"></select></label>
+      </div>
+      <p>Newest first. A day can have multiple sets of conditions or both measurements and gaps.
+        Focus the table and use the arrow keys to scroll.</p>
+      <div class="scroll" role="region" aria-labelledby="caption" tabindex="0">
+        <table>
+          <caption id="caption"></caption>
+          <thead>
+            <tr>
+              <th scope="col">Day (UTC)</th><th scope="col" id="value"></th>
+              <th scope="col">Samples</th><th scope="col">Run / revision</th><th scope="col">Gaps and breaks</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <a href="#top">Back to date controls</a>
+    </section>
+  </main>
+  <script type="application/json" id="history">HISTORY_JSON</script>
+  <script>VIEW_JS</script>
+</body>
+</html>

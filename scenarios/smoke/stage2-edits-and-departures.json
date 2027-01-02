@@ -1,0 +1,118 @@
+{
+  "dag": {
+    "depth": 3,
+    "fan_out": 2,
+    "leaf_bytes": 1024,
+    "leaf_compression": "none",
+    "leaf_count": 8,
+    "pin_published_roots": true,
+    "publish_mode": "public",
+    "publisher_hosts": [0]
+  },
+  "departures": [
+    {
+      "at_ms": 375000,
+      "fraction_bps": 3000,
+      "include_original_publisher": true,
+      "repair_horizon_ms": 165000
+    }
+  ],
+  "description": "ADR 0008 Stage 2 ('Edits & departures') PR smoke scenario: 20-host multi-cohort cluster across fiber, broadband, NAT-restricted broadband, and mobile cohorts over a 3-level generic Merkle DAG exercising cold remote reads (Dimension 1), quiet-background in-place and byte-shifting leaf edits R1 -> R2 (Dimension 4), staggered temporary laptop sleep/wake outages (Dimension 3), and a 30% permanent host departure including the original publisher with repair horizon W_repair (Dimension 2) across both direct and Tor link profiles.",
+  "edits": [
+    {
+      "at_ms": 195000,
+      "convergence_deadline_ms": 80000,
+      "editor_host": 0,
+      "leaf_index": 2,
+      "mutation": "in_place"
+    },
+    {
+      "at_ms": 280000,
+      "convergence_deadline_ms": 80000,
+      "editor_host": 0,
+      "insert_bytes": 64,
+      "leaf_index": 5,
+      "mutation": "prepend_insert"
+    }
+  ],
+  "hosts": {
+    "cache_policy": "disabled",
+    "cohorts": [
+      {
+        "cohort": "fiber",
+        "count": 2,
+        "names": ["oak-central", "cedar-uni"]
+      },
+      {
+        "cohort": "broadband",
+        "count": 8
+      },
+      {
+        "cohort": "nat_broadband",
+        "count": 6
+      },
+      {
+        "cohort": "mobile",
+        "count": 4
+      }
+    ],
+    "count": 20,
+    "max_retries_per_peer": 1,
+    "peer_order": "seeded_shuffle",
+    "reader_initial_cache": "empty",
+    "request_timeout_ms": 5000,
+    "storage_budget_bytes": 10485760
+  },
+  "name": "stage2-edits-and-departures",
+  "replication": {
+    "enabled": true,
+    "initial_jitter_max_ms": 20000,
+    "k_target": 3,
+    "participating_hosts": [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 16],
+    "reconcile_interval_ms": 90000,
+    "wake_jitter_max_ms": 500,
+    "warmup_convergence_ms": 100000
+  },
+  "schema_version": 1,
+  "seed_set_id": "pr-smoke-v1",
+  "seeds": [1000, 1001, 1002, 1003, 1004],
+  "sleep_outages": [
+    {
+      "duration_ms": 45000,
+      "hosts": [5, 6, 11, 12, 16],
+      "repeat_interval_ms": 240000,
+      "sleep_at_ms": 120000,
+      "stagger_max_ms": 5000,
+      "until_ms": 480000
+    }
+  ],
+  "sources": [
+    "Collective ADR 0008 Stage 2 ('Edits & departures') PR smoke specification: 20-100 host cluster, n = 5 paired seeds (1000..=1004), active Dimensions 1-4 (cold reads, quiet-background in-place and byte-shifting leaf edits R1 -> R2, 30% permanent departure including the original publisher with repair horizon W_repair, and temporary laptop sleep/wake outages), <= 2 min wall-clock budget",
+    "Collective ADR 0001 & ADR 0011 participant storage model: 12 preservation contributors across fiber, broadband, NAT-restricted broadband, and mobile cohorts paired with 8 reader-mode patrons performing cold remote reads",
+    "Collective ADR 0002 & ADR 0003 Merkle DAG edit and blind-replication model: 3-level generic DagNode hierarchy (depth 3, fan-out 2, 8 x 1024 B leaves, 15 initial objects) where each single-leaf correction creates 4 new objects and reuses all 11 unchanged objects across editions",
+    "Collective ADR 0005 calibrated multi-cohort direct and 6-hop Tor link profiles (scenarios/profiles/direct.json and scenarios/profiles/tor.json consumed unchanged; 25% non-fiber contributor laptops cycling through staggered temporary sleep/wake outages)"
+  ],
+  "suite": "pr_smoke",
+  "tie_breaking": "strict",
+  "trace_mode": "fingerprint_only",
+  "windows": {
+    "measurement_ms": 440000,
+    "read_timeout_ms": 45000,
+    "warmup_ms": 100000
+  },
+  "workload": {
+    "periodic": {
+      "end_ms": 145000,
+      "interval_ms": 2000,
+      "reader_hosts": [8, 9, 13, 14, 15, 17, 18, 19],
+      "start_ms": 100000,
+      "target_selection": "seeded_random"
+    },
+    "random": {
+      "count": 12,
+      "end_ms": 145000,
+      "reader_hosts": [8, 9, 13, 14, 15, 17, 18, 19],
+      "start_ms": 102000
+    }
+  }
+}

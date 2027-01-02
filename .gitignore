@@ -1,0 +1,6 @@
+/target
+*.app/
+*.provisionprofile
+*.mobileprovision
+*.p12
+*.pfx
