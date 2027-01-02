@@ -19,7 +19,8 @@ subsystems:
 ## Decision summary
 
 Status: Accepted; amends [ADR 0012](./0012-threat-model-and-privacy-goals.md);
-amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md)
+amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md);
+amended 2027-01-01 by [ADR 0049](./0049-resuming-local-saves.md) (proposed)
 
 **Encrypt and authenticate every durable account store, even for public
 editions.** Protect the contents, the names used to find them and every
@@ -42,6 +43,11 @@ user's ordinary files, make public data private on the wire or change the
 *ADR 0041 requires an interactive terminal for first use on both
 platforms. Keep Linux enrollment settings outside the store. Unattended
 access can reopen an existing store, never provision one.*
+
+*ADR 0049 proposes how to reconcile without the original computer.
+Only a separately witnessed history can transfer to a new writer.
+The archive and fresh local key alone never establish the latest save
+or authorize a new folder binding.*
 
 ## Why protect a public book?
 

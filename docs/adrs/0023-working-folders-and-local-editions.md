@@ -28,7 +28,8 @@ amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
 amended 2026-12-30 by
 [ADR 0036](./0036-private-saves-and-adaptive-compression.md);
 amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md);
-amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md)
+amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md);
+amended 2027-01-01 by [ADR 0049](./0049-resuming-local-saves.md) (proposed)
 
 **Start in the folder you already use.** Run `collective create` once.
 Edit files with ordinary applications. From anywhere inside the folder,
@@ -75,6 +76,11 @@ of another offer changes that permission.*
 *ADR 0041 adds a separate first-use question before the registration
 examples below. Preparing storage does not register the folder, and
 declining registration leaves a prepared store intact.*
+
+*ADR 0049 proposes one exception after losing the computer. Transfer
+an enrolled local history to a newly verified folder only with proof
+of the last save and exclusive writer authority. Ordinary copies and
+remounts do not qualify. Never rebind during folder discovery.*
 
 ## A volunteer's first correction
 

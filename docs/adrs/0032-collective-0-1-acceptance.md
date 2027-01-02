@@ -25,7 +25,8 @@ subsystems:
 Status: Accepted; amended 2026-12-30 by [ADR 0038](./0038-link-targets.md);
 amended 2026-12-31 by
 [ADR 0044](./0044-defer-newcomer-trial-from-filesystem-gate.md);
-amended 2027-01-01 by [ADR 0046](./0046-adaptive-public-filesystem.md)
+amended 2027-01-01 by [ADR 0046](./0046-adaptive-public-filesystem.md);
+amended 2027-01-01 by [ADR 0049](./0049-resuming-local-saves.md) (proposed)
 
 **The test for Collective 0.1 ends with an offline read.** Sam saves
 privately, publishes only the blog he reviewed and separately offers
@@ -53,6 +54,10 @@ snapshot citation locally.*
 from #218 and defers it to M2. All filesystem simulation,
 history-independence, hardware cold-read (#634) and human-approval gates
 on #218 remain unchanged.*
+
+*ADR 0049 proposes how to prove the M7 commit continues Sam's local
+history. M2 checks the recovered binding and reads both editions. It
+does not require a writable folder or the authority to save again.*
 
 ## Five different receipts
 
@@ -306,6 +311,12 @@ N+1   collective open '<P2-snapshot-link>' posts/hello-world.html -> Hello again
 N+1   collective commit "New edition"
 N+1   collective open '<P1-snapshot-link>' posts/hello-world.html -> Hello
 ```
+
+After computer loss, [ADR 0049](./0049-resuming-local-saves.md#sams-first-save-after-recovery)
+proposes that the binding check require a verified transfer to the
+new folder. The new save must be edition 5 with local commit 4 as its
+sole parent. Neither a read-only restore nor starting a new history
+passes. Keep the write test open until transfer and restart are proven.
 
 [#570](https://github.com/timfpark/collective/issues/570) preserves the
 original raw objects, policies, signed releases, fixed and living links,
