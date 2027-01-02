@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use super::plan::Metric;
 use super::report::{Report, Row, in_units, raw};
-use super::{Error, Json, object, reader, sha256_hex};
+use super::{Error, Json, object, reader, resilience, sha256_hex};
 use crate::compare::exact::build_exact_paired_deltas;
 use crate::compare::{
     DEFAULT_BOOTSTRAP_RESAMPLES, DEFAULT_BOOTSTRAP_SEED, DecimalBound, FULL_ADR_MIN_SEEDS,
@@ -160,6 +160,9 @@ fn describe(row: &Row<'_>) -> String {
         let fmt = |p: RatioPair| match m.unit {
             MetricUnit::Count => p.numerator.to_string(),
             MetricUnit::Bytes => format!("{} B", p.numerator),
+            MetricUnit::Rate if resilience::is_shift(m) => {
+                m.unit.format_delta(resilience::points(p))
+            }
             unit => unit.format_value(in_units(unit, p)),
         };
         text.push_str(&format!(
@@ -206,6 +209,8 @@ pub(super) fn summary(report: &Report<'_>) -> Result<String, Error> {
     }
     if report.plan.id == reader::ID {
         writeln!(text, "\n{}", reader::LIMITATIONS)?;
+    } else if report.plan.id == resilience::ID {
+        writeln!(text, "\n{}", resilience::LIMITATIONS)?;
     }
     Ok(text)
 }
@@ -290,6 +295,8 @@ pub(super) fn compare(before: &Report<'_>, after: &Report<'_>) -> Result<(String
     };
     if plan.id == reader::ID {
         writeln!(text, "\n{}", reader::LIMITATIONS)?;
+    } else if plan.id == resilience::ID {
+        writeln!(text, "\n{}", resilience::LIMITATIONS)?;
     }
     let json = object([
         ("report_kind", Json::string("product_evidence_comparison")),

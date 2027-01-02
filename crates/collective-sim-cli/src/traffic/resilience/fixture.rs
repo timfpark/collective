@@ -16,7 +16,7 @@ pub(super) const PROVIDERS: [usize; 2] = [0, 1];
 const FIRST_READER: usize = PROVIDERS.len() + COHORTS.len();
 const WAVES_MS: [u64; 6] = [20_000, 32_000, 32_250, 50_000, 96_000, 143_000];
 
-pub(super) fn workload(seed: u64) -> Json {
+pub(crate) fn workload(seed: u64) -> Json {
     let mut targets = Simulator::with_seed(seed)
         .scenario_rng()
         .derive_chacha("scx-r1/requests");
@@ -134,7 +134,7 @@ pub(super) fn workload(seed: u64) -> Json {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Draw {
+pub(crate) struct Draw {
     pub seed: u64,
     pub manifest: ScenarioManifest,
     pub links: LinkProfileConfig,
@@ -254,7 +254,7 @@ impl Draw {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Condition {
+pub(crate) enum Condition {
     Clean,
     Interruption,
     Replies,

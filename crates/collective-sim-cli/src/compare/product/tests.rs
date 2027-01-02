@@ -192,6 +192,144 @@ fn human_trials_never_pool_navigation_or_score_the_future_editions_template() {
 }
 
 #[test]
+fn resilience_keeps_the_same_readers_and_separate_outcomes_on_all_three_profiles() {
+    let mut plan = Case::ResilienceV1.plan(Suite::Nightly).unwrap();
+    plan.seeds = &plan.seeds[..1];
+    let text = run(&plan, false).canonical().unwrap();
+    let report = Report::parse(&plan, &text).unwrap();
+    report.check().unwrap();
+    let mut doc = Json::parse(&text).unwrap();
+    let mut workload = None;
+    for (profile, verified, isolated) in [("direct", 24, 2), ("tor", 30, 0), ("dual", 30, 0)] {
+        let path = |arm: &str, name: &str| {
+            let i = plan
+                .metrics
+                .iter()
+                .position(|m| {
+                    m.source == Source::Simulated(profile) && m.arm == Some(arm) && m.name == name
+                })
+                .unwrap();
+            format!("rows.{i}.observations.0")
+        };
+        let clean = edit(&mut doc, &path("clean", "read_success_rate"));
+        let logical = edit(clean, "resilience.run.inputs.workload_sha256").clone();
+        assert_eq!(
+            logical.as_str(),
+            Some(digest(edit(clean, "resilience.workload")).unwrap().as_str())
+        );
+        assert_eq!(&logical, workload.get_or_insert(logical.clone()));
+        assert_eq!(edit(clean, "sample.completed").as_u64(), Some(verified));
+        let cut = edit(&mut doc, &path("interruption", "read_success_rate"));
+        assert_eq!(edit(cut, "sample.completed").as_u64(), Some(verified - 2));
+        assert_eq!(
+            edit(cut, "resilience.lower_traffic_with_fewer_reads").as_bool(),
+            Some(true)
+        );
+        let worst = edit(
+            &mut doc,
+            &path("interruption", "worst_cohort_read_success_delta"),
+        );
+        assert_eq!(
+            edit(worst, "resilience.cohort").as_str(),
+            Some("nat_broadband")
+        );
+        assert_eq!(edit(worst, "value").as_f64(), Some(-100.0 / 3.0));
+        let late = edit(&mut doc, &path("interruption", "ttfp_p95"));
+        assert_eq!(edit(late, "outcome").as_str(), Some("censored"));
+        assert!(edit(late, "value").is_null());
+        for (arm, count) in [
+            ("clean", isolated),
+            ("interruption", isolated + 1),
+            ("invalid_and_silent_replies", isolated),
+        ] {
+            let row = edit(&mut doc, &path(arm, "honest_peer_isolation_rate"));
+            assert_eq!(edit(row, "sample.raw.0").as_u64(), Some(count));
+            assert_eq!(edit(row, "sample.raw.1").as_u64(), Some(12));
+        }
+        let repair = edit(
+            &mut doc,
+            &path("correlated_provider_loss", "recovery_time_ns"),
+        );
+        assert_eq!(
+            edit(repair, "resilience.degradation").as_str(),
+            Some("FAILED")
+        );
+        assert!(edit(repair, "value").is_null());
+        let replies = edit(
+            &mut doc,
+            &path("invalid_and_silent_replies", "longest_slot_occupation_ms"),
+        );
+        assert_eq!(edit(replies, "value").as_f64(), Some(2000.0));
+    }
+    assert!(report.rows.iter().all(|r| r.verdict().is_none()
+        && (r.metric.qualification() == "advisory"
+            || matches!(r.outcome, Outcome::Unsupported(_)))));
+}
+
+#[test]
+fn resilience_rejects_reordered_draws_forged_projections_and_unsafe_arms() {
+    let mut plan = Case::ResilienceV1.plan(Suite::PrSmoke).unwrap();
+    plan.seeds = &plan.seeds[..2];
+    let text = run(&plan, false).canonical().unwrap();
+    let doc = Json::parse(&text).unwrap();
+    let reject = |bad: &Json| {
+        Report::parse(&plan, &bad.to_canonical_compact().unwrap())
+            .err()
+            .unwrap()
+            .to_string()
+    };
+    let mut bad = doc.clone();
+    let Json::Array(rows) = edit(&mut bad, "rows.0.observations") else {
+        panic!()
+    };
+    rows.swap(0, 1);
+    assert!(reject(&bad).contains("INVARIANT_FAIL"));
+    for path in [
+        "rows.1.observations.0.value",
+        "rows.0.observations.0.replay_sha256",
+    ] {
+        let mut bad = doc.clone();
+        *edit(&mut bad, path) = Json::Null;
+        assert!(reject(&bad).contains("inconsistent"));
+    }
+    for (path, value) in [
+        ("safety.corrupt_accepted_count", Json::uint(1)),
+        (
+            "sender_bill.per_host.0.peak_live_bytes",
+            Json::uint(1 << 25),
+        ),
+        (
+            "sender_bill.per_host.0.peak_durable_bytes",
+            Json::uint(1 << 25),
+        ),
+        ("sender_bill.per_host.0.pinned_evictions", Json::uint(1)),
+        ("occupancy.outbound.0.peak_occupied", Json::uint(3)),
+        ("opening_speed.cohorts.mobile.completed", Json::uint(7)),
+        (
+            "opening_speed.cohorts.mobile.deadline_misses",
+            Json::uint(7),
+        ),
+        ("connectivity.heal_ns", Json::uint(0)),
+        ("connectivity.window_ns", Json::uint(0)),
+        ("trace_fingerprint", Json::string("f".repeat(64))),
+    ] {
+        let mut bad = doc.clone();
+        let record = edit(
+            &mut bad,
+            "rows.0.observations.0.resilience.run.paired.interruption",
+        );
+        *edit(record, &format!("observations.{path}")) = value;
+        if path != "trace_fingerprint" {
+            // Check the underlying audit, not just a stale arm digest.
+            *edit(record, "replay_sha256") =
+                Json::string(digest(edit(record, "observations")).unwrap());
+        }
+        let error = reject(&bad);
+        assert!(error.contains("INVARIANT_FAIL"), "{path}: {error}");
+    }
+}
+
+#[test]
 fn reader_privacy_projects_the_same_attempts_including_offline_failures_and_timeouts() {
     let mut plan = Case::ReaderPrivacyV1.plan(Suite::Nightly).unwrap();
     plan.seeds = &plan.seeds[..2];

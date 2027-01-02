@@ -161,6 +161,17 @@ checked population. Don't resimulate per metric, pool the profiles or
 divide a cohort's bytes by its own total. See the
 [rolling-minute and allocation tests](../../src/compare/product/fairness/tests.rs).
 
+The [resilience registration](../../src/compare/product/resilience/mod.rs)
+projects every arm from one [paired draw](./stage2.md#pair-clean-and-degraded-service)
+on the clean read row. The [audit](../../src/compare/product/resilience/audit.rs)
+matches the schedule, recounts receipts and rejoins online intervals,
+outbound permits and sender bills by honest slot. Recompute fairness on
+that roster, not on the separate D5 workload. The [scorer](../../src/compare/product/resilience/score.rs)
+keeps both fractions for signed shifts and ranks them exactly before
+displaying percentage points. Never pool original-unit differences with
+multipliers. See the [hand-counted cases](../../src/compare/product/resilience/tests.rs)
+and [report examples](../external/resilience-experiment.md#score-the-pairs).
+
 1. Add a versioned `Case` in the [registry](../../src/compare/product/plan.rs)
    and a fixed Rust adapter like the [synthetic fixture](../../src/compare/product/synthetic.rs).
    For each allowed suite declare the owner, task, input hashes, ordered
