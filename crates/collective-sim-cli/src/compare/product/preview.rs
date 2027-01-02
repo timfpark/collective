@@ -1,12 +1,14 @@
-//! D8 on-demand public preview. Only `observe` runs code, and only a named
+//! D8 public preview. Only `observe` runs code, and only a named
 //! workspace test. The command lists below are expectations, never a script.
 
 use std::env::consts::OS;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use super::plan::{Metric, Plan, Schedule, Source, Suite};
+use super::report::{Build, Report};
 use super::{Error, Json, digest, object, sha256_hex};
 use crate::compare::json_helpers::{
     reject_unknown_keys, require_array, require_bool, require_field, require_object,
@@ -317,6 +319,26 @@ fn observe(metric: &Metric, trial: u64, control: bool) -> Result<Json, Error> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .status()?;
+    let mut visit = read_visit(&path)?;
+    if !status.success()
+        && let Json::Object(fields) = &mut visit
+    {
+        fields.insert("checks_completed".into(), Json::Bool(false));
+    }
+    Ok(visit)
+}
+
+pub(super) fn from_test_run<'a>(
+    plan: &'a Plan,
+    build: Build,
+    dir: &Path,
+) -> Result<Report<'a>, Error> {
+    Report::collect_with(plan, build, |metric, _, _| {
+        read_visit(&dir.join(format!("{}.json", metric.name)))
+    })
+}
+
+fn read_visit(path: &Path) -> Result<Json, Error> {
     let mut bytes = String::new();
     match File::open(path) {
         Ok(file) => file.take(65537).read_to_string(&mut bytes)?,
@@ -326,13 +348,7 @@ fn observe(metric: &Metric, trial: u64, control: bool) -> Result<Json, Error> {
     if bytes.len() > 65536 {
         return Err("oversized preview observation".into());
     }
-    let mut visit = Json::parse(&bytes)?;
-    if !status.success()
-        && let Json::Object(fields) = &mut visit
-    {
-        fields.insert("checks_completed".into(), Json::Bool(false));
-    }
-    Ok(visit)
+    Ok(Json::parse(&bytes)?)
 }
 
 pub(super) fn measure(metric: &Metric, visit: &Json) -> Result<Json, Error> {

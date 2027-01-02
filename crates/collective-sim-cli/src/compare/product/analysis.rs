@@ -1,6 +1,7 @@
 //! Compare only validated rows. Keep the difference of absolute medians
 //! distinct from the median of differences used for paired inference.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::plan::Metric;
@@ -147,15 +148,42 @@ fn label(m: &Metric) -> String {
     label
 }
 
-fn describe(row: &Row<'_>) -> String {
-    let m = row.metric;
-    let mut text = m.qualification().to_owned();
-    if m.qualification() != row.outcome.label() {
+fn status(row: &Row<'_>) -> String {
+    let mut text = row.metric.qualification().to_owned();
+    if text != row.outcome.label() {
         text.push_str(&format!(": {}", row.outcome.label()));
     }
     if let Some(reason) = row.outcome.reason() {
         text.push_str(&format!(" ({reason})"));
     }
+    text
+}
+
+pub(super) fn pr_rows(report: &Report<'_>) -> Result<String, Error> {
+    let mut counts = BTreeMap::new();
+    for row in &report.rows {
+        *counts.entry((row.metric.source, status(row))).or_insert(0) += 1;
+    }
+    let mut text = String::new();
+    for ((source, state), count) in counts {
+        let (kind, name) = source.labels();
+        let seeds = if source.simulated() {
+            format!(" (n={})", report.plan.seeds.len())
+        } else {
+            String::new()
+        };
+        writeln!(
+            text,
+            "| `{}` | {kind} `{name}`{seeds} | {count} | {state} |",
+            report.plan.id
+        )?;
+    }
+    Ok(text)
+}
+
+fn describe(row: &Row<'_>) -> String {
+    let m = row.metric;
+    let mut text = status(row);
     if let Some(s) = &row.summary {
         let fmt = |p: RatioPair| match m.unit {
             MetricUnit::Count => p.numerator.to_string(),

@@ -36,14 +36,29 @@ clock and forwards command output while the original shell script runs.
   both intervals.
 - `test.suite` ranks package and target by the test harness's own time.
   For example, `collective-sim-cli:sim_cli_e2e` is **inside** execution.
+  `collective-cli:walkthrough` includes the six installed visits and
+  their capture, not just the first page. It is not a second test pass.
   `test.nested` is the visible dev-profile time for the parity filesystem
   test's `cargo build --locked -p collective-cli --bin collective`, not
   part of the outer test build.
 - `smoke.compare` uses the [existing 120-second timer](../tools/run-within-budget)
-  around smoke and comparison together. Check recipe 2 runs independent
-  simulations in parallel on up to eight available CPUs. Each simulation
-  stays single-threaded. Timing comparisons start a new window rather than
-  mixing in serial runs from recipe 1. `history.check` is separate.
+  around the [PR safeguards](../scorecard/README.md#pr-safeguards), Smoke
+  and comparison together. Recipe 3 adds the safeguards, so comparisons
+  start a new window. Like recipe 2, Smoke uses up to eight available CPUs
+  for independent single-threaded simulations. `history.check` is separate.
+
+To see the walkthrough even when it is not among the slowest suites,
+substitute the file printed by `./tools/check` for `target/dx/RUN.json`:
+
+```sh
+node -e 'const { samples } = require("./tools/dx").read(process.argv[1]);
+const phases = ["check.total", "smoke.compare", "test.total", "test.node",
+  "history.check"];
+const suites = ["collective-cli:walkthrough", "collective-sim-cli:main",
+  "collective-sim-cli:sim_cli_e2e"];
+console.table(samples.filter(s => phases.includes(s.metric) ||
+  (s.metric === "test.suite" && suites.includes(s.scope))))' target/dx/RUN.json
+```
 
 Only `ok` observations on successful checks are candidates for comparison.
 Failed runs keep their elapsed time **for diagnosis only**. Look at

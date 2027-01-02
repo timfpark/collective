@@ -19,6 +19,7 @@ use crate::scorecard::{
     RatioPair, is_percentile_censored, nanos_to_ms, nanos_to_secs, nearest_rank_index,
 };
 
+#[derive(Clone)]
 pub(super) struct Build {
     pub revision: String,
     pub sha256: String,
@@ -595,6 +596,14 @@ pub(super) struct Report<'a> {
 
 impl<'a> Report<'a> {
     pub fn collect(plan: &'a Plan, build: Build) -> Result<Self, Error> {
+        Self::collect_with(plan, build, plan.observe)
+    }
+
+    pub(super) fn collect_with(
+        plan: &'a Plan,
+        build: Build,
+        producer: impl Fn(&Metric, u64, bool) -> Result<Json, Error>,
+    ) -> Result<Self, Error> {
         let mut rows = Vec::new();
         let mut runs = Runs::default();
         for metric in &plan.metrics {
@@ -613,7 +622,7 @@ impl<'a> Report<'a> {
                 continue;
             }
             let row = Row::reduce(plan, metric, &build, &mut runs, |_, id| {
-                let observe = || (plan.observe)(metric, id, build.control);
+                let observe = || producer(metric, id, build.control);
                 let first = observe()?;
                 if metric.source.simulated() && first != observe()? {
                     return Err(format!(

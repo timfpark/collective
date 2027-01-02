@@ -154,7 +154,7 @@ fn visitor_opens_the_suggested_page_in_four_actions() {
     let report = trial.first_page().unwrap();
     assert_eq!(report["install_to_first_page_steps"], 4);
     assert_eq!(report["owner_actions"], 3);
-    trial.finish();
+    trial.finish("install_to_first_page_steps");
     println!(
         "Public preview v1: {} visitor actions to first page; {} separate publisher actions",
         report["newcomer_actions"], report["owner_actions"]
@@ -220,7 +220,7 @@ fn one_shot_uses_the_supplied_path_and_keeps_no_session() {
         &receipt,
         &format!("VERIFIED {path} against {root} (5 B)\n{DIRECT} | Standalone, one read\n"),
     );
-    trial.finish();
+    trial.finish("one_shot_steps");
     visitor.stopped();
     assert_entries(&visitor.home, &["collective"]);
     observer.expect_no_dials();
@@ -275,7 +275,7 @@ fn foreground_host_keeps_the_reader_after_the_join_client_exits() {
     visitor.stop("host", host);
     visitor.stopped();
     trial.requests(observer.take_requests(), 0);
-    trial.finish();
+    trial.finish("hosted_reader_steps");
     serve.expect_reads(2);
     owner.stop("share", serve);
     peer::assert_closed(address);
@@ -336,7 +336,7 @@ fn host_requires_consent_and_withdraws_the_share_before_stopping() {
     owner.stop("host", host);
     owner.stopped();
     peer::assert_closed(address);
-    trial.finish();
+    trial.finish("sharing_consent_steps");
     owner.uninstall("host");
 }
 
@@ -377,7 +377,7 @@ fn a_crashed_share_needs_explicit_recovery_and_fresh_consent() {
     publisher.stop("share", restart);
     peer::assert_closed(address);
     publisher.stopped();
-    trial.finish();
+    trial.finish("crash_recovery_steps");
     publisher.uninstall("share");
 }
 
@@ -986,7 +986,7 @@ fn browsing_stays_reader_only_and_publisher_loss_does_not_delete_a_name() {
         .run(&["open", "town/page-07.txt"])
         .fails(1, "Not joined.");
     trial.requests(observer.take_requests(), 0);
-    trial.finish();
+    trial.finish("browse_steps");
     visitor.uninstall("reader");
     librarian.uninstall("share");
     observer.expect_no_dials();

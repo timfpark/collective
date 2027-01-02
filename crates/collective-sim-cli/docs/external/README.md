@@ -59,6 +59,8 @@ Choose the synthetic example, [upload fairness by cohort](./fairness-experiment.
 installed public CLI walkthrough. The separate
 [trial forms](../../../../scenarios/walkthrough/trials.md) are for human
 facilitators. None runs a scorecard suite.
+[`./tools/check`](../../../../tools/check) uses the separate
+[PR product check](./reports.md#pr-product-evidence) inside the Smoke budget.
 
 ## Supplemental runs
 

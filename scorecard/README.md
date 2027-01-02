@@ -49,10 +49,11 @@ Stage 2 ("Edits & departures") is active (`active_stage = 2`):
   standalone re-baseline; archival erasure coding requires its own ADR 0008
   durability amendment and re-baseline.
 - **Automated PR check:** [`./tools/check`](../tools/check) runs the full PR
-  smoke suite (`stage1-opening-speed` and `stage2-edits-and-departures`) within
-  the 120 s budget and compares Dimensions 1–4 against
+  smoke suite (`stage1-opening-speed` and `stage2-edits-and-departures`) and
+  compares Dimensions 1–4 against
   [`baselines/smoke.json`](./baselines/smoke.json) and
-  [`thresholds.json`](./thresholds.json).
+  [`thresholds.json`](./thresholds.json). The comparison, simulations and
+  [PR safeguards](#pr-safeguards) share one 120-second budget.
 
 Try the [opt-in product evidence example](../crates/collective-sim-cli/docs/external/reports.md#opt-in-product-evidence)
 to see uncertainty and series changes without a performance floor.
@@ -60,7 +61,7 @@ The [retained access companion](../crates/collective-sim-cli/docs/external/repor
 checks draft grants and forward revocation on generated editions. Neither
 report is a baseline, milestone or Stage 2 input.
 The [fairness experiment](../crates/collective-sim-cli/docs/external/fairness-experiment.md)
-measures capacity and sender load per simulated host. The opt-in
+measures capacity and sender load per simulated host. The separate
 [`fairness-v1` report](../crates/collective-sim-cli/docs/external/fairness-experiment.md#score-fairness-by-cohort)
 scores proportional service and peak upload use by cohort on generated
 workloads. It does not activate Dimension 5 or set a floor.
@@ -73,6 +74,35 @@ enforces scoped-session safety in tests. The separate
 [reader estimate](../crates/collective-sim-cli/docs/external/reports.md#simulated-reader-linkability)
 measures which requests sampled peers can link to earlier simulated
 visitors. Neither establishes anonymity or activates Dimension 7.
+
+## PR safeguards
+
+Run [`./tools/check`](../tools/check) from the repository root. It runs
+the workspace tests once. The [budget timer](../tools/run-within-budget)
+then covers checking their evidence, the small simulations below and the
+ordinary Smoke replay and comparison. Both Smoke scenarios still use
+seeds `1000..=1004` on `direct` and simulated `tor` separately.
+[`history --check`](./records/README.md) verifies the ledger separately.
+
+| Required check | What it covers |
+| --- | --- |
+| [Scoped sessions](../crates/collective-sim-cli/docs/external/reconnect-experiment.md#bounded-privacy-fixture) | Reuse the seed `1000` reconnect test. Check every scoped emission, including the mixed `dual` shared roles, dropped request and retry. Reject private disclosures, key or pin leaks, forbidden dials and connection or identity reuse across scopes. |
+| [Installed public preview](../scenarios/walkthrough/README.md#run-the-installed-preview) | Recheck six visits from the Linux or macOS tests, not another install. Require the exact page and verification receipt, expected peer requests, reader-only behavior, consent, withdrawal and recovery. A cached read is not an offline pin. |
+| [Retained access](../crates/collective-sim-cli/docs/external/reports.md#retained-access-and-revocation) | Replay the three-to-two recipient edit on both profiles and five seeds. Require entitled reads, expected denials and zero peer requests for retained reads. Reject disclosed keys, accepted corrupt bytes and confidentiality downgrades. |
+| [Fairness](../crates/collective-sim-cli/docs/external/fairness-experiment.md#score-fairness-by-cohort) | Replay the ten-host, 16-read case on both profiles and five seeds. Reconcile sender charges, live and durable storage limits and pins. |
+
+Missing required evidence, failed tasks, replay drift and safety violations
+block the check. The [product summary](../crates/collective-sim-cli/docs/external/reports.md#pr-product-evidence)
+counts rows, not passes. Performance is **advisory**: a change without an
+approved floor neither vetoes a PR nor establishes a gain. Read
+[check, Smoke and walkthrough times](../docs/check-timing.md#read-the-phases)
+separately. None is a human completion time.
+
+The gate does not run the larger nightly cases, paired resilience or
+observer studies, Full ADR or protected Holdout. It does not establish
+privacy outside the audited sessions, anonymity, production private access,
+durable offline CLI reads or clean-machine usability. No live Tor, external
+peers, hardware trials or human trials are scheduled.
 
 ## Running suites and comparisons locally
 

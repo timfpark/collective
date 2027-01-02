@@ -4,17 +4,17 @@ use super::*;
 use crate::compare::MetricUnit;
 use crate::scorecard::RatioPair;
 
+fn build(control: bool) -> Build {
+    Build {
+        revision: if control { "a" } else { "b" }.repeat(40),
+        sha256: if control { "c" } else { "d" }.repeat(64),
+        control,
+    }
+}
+
 fn run(plan: &Plan, control: bool) -> Report<'_> {
     plan.validate().unwrap();
-    Report::collect(
-        plan,
-        Build {
-            revision: if control { "a" } else { "b" }.repeat(40),
-            sha256: if control { "c" } else { "d" }.repeat(64),
-            control,
-        },
-    )
-    .unwrap()
+    Report::collect(plan, build(control)).unwrap()
 }
 
 fn edit<'a>(mut doc: &'a mut Json, path: &str) -> &'a mut Json {
@@ -530,6 +530,11 @@ fn fairness_rechecks_the_sender_bill_before_accepting_any_projected_row() {
     let mut plan = Case::FairnessV1.plan(Suite::PrSmoke).unwrap();
     plan.seeds = &[1000];
     let text = run(&plan, false).canonical().unwrap();
+    let checked = Report::parse(&plan, &text).unwrap();
+    checked.check().unwrap();
+    let rows = analysis::pr_rows(&checked).unwrap();
+    assert!(rows.contains("simulated `direct`") && rows.contains("simulated `tor`"));
+    assert!(rows.contains("advisory: measured") && rows.contains("advisory: unmeasurable"));
     let mut doc = Json::parse(&text).unwrap();
     let observation = edit(&mut doc, "rows.0.observations.0.fairness");
     assert_eq!(
@@ -672,6 +677,8 @@ fn retained_access_rejects_missing_controls_false_denials_and_disclosures() {
         ),
         ("audit.clear_key_disclosures", Json::uint(1)),
         ("audit.corrupt_accepted_count", Json::uint(1)),
+        ("audit.storage_budget_violations", Json::uint(1)),
+        ("audit.pinned_eviction_count", Json::uint(1)),
         ("audit.downgrade_accepted_count", Json::uint(1)),
         ("audit.downgrade_checks", Json::uint(0)),
         ("audit.keys_checked", Json::uint(12)),
@@ -757,10 +764,15 @@ fn preview_recounts_a_visit_without_promoting_machine_or_human_evidence() {
     plan.metrics.retain(|m| {
         m.name == "install_to_first_page_steps" || matches!(m.source, Source::Human(_))
     });
-    plan.observe = |_, _, _| Ok(visit_fixture());
-    let text = run(&plan, false).canonical().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let visit = dir.path().join("install_to_first_page_steps.json");
+    let collect = || preview::from_test_run(&plan, build(false), dir.path()).unwrap();
+    save(&visit, &visit_fixture().to_canonical_compact().unwrap()).unwrap();
+    let text = collect().canonical().unwrap();
     let report = Report::parse(&plan, &text).unwrap();
     report.check().unwrap();
+    let rows = analysis::pr_rows(&report).unwrap();
+    assert!(rows.contains("advisory: measured") && rows.contains("not_scheduled"));
     assert_eq!(
         report.rows[0].summary.as_ref().unwrap().median,
         RatioPair::new(4, 1)
@@ -770,6 +782,16 @@ fn preview_recounts_a_visit_without_promoting_machine_or_human_evidence() {
         assert!(matches!(human.outcome, Outcome::NotScheduled(_)));
         assert!(human.summary.is_none());
     }
+    let mut unexpected = visit_fixture();
+    *edit(&mut unexpected, "commands.6.peer_requests") = Json::uint(2);
+    std::fs::write(&visit, unexpected.to_canonical_compact().unwrap()).unwrap();
+    let rejected = collect();
+    assert!(rejected.check().is_err());
+    assert!(
+        analysis::pr_rows(&rejected)
+            .unwrap()
+            .contains("advisory: failed")
+    );
     let original = Json::parse(&text).unwrap();
     for (path, value) in [
         ("observations.0.walkthrough.newcomer_actions", Json::uint(3)),
@@ -1013,6 +1035,15 @@ fn five_exact_pairs_do_not_infer_from_replays_or_subtract_rounded_medians() {
     };
     let a = run(&plan, true);
     let b = run(&plan, false);
+    a.check().unwrap();
+    b.check().unwrap();
+    let rows = analysis::pr_rows(&b).unwrap();
+    assert!(rows.contains("advisory: measured") && rows.contains("`tor` (n=5)"));
+    assert!(
+        !["PASS", "TARGET_MET", "IMPROVED", "REGRESSED"]
+            .iter()
+            .any(|s| rows.contains(s))
+    );
     let (text, diff) = analysis::compare(&a, &b).unwrap();
     assert_eq!(analysis::compare(&a, &b).unwrap().1, diff);
     assert!(!text.contains("IMPROVED") && !text.contains("REGRESSED"));

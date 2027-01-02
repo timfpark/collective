@@ -98,9 +98,18 @@ checks the evidence path, not whether a gain qualifies.
 ## Register product evidence
 
 Use the [companion commands](../external/reports.md#opt-in-product-evidence),
-not a new Stage 2 metric. Only `product-evidence collect` invokes a producer.
+not a new Stage 2 metric. Only `collect` and the fixed `check-pr` invoke producers.
 `validate` and `compare` never run producer code. Do not accept shell
 commands, executable paths, arbitrary arguments or policy from a report.
+
+The [PR check](../../src/compare/product/mod.rs) feeds the installed
+tests' captures through the same [reducer and validator](../../src/compare/product/report.rs)
+as on-demand visits. It collects the two small simulated cases with replay
+and checks every report, not just the [summary](../../src/compare/product/analysis.rs).
+The [scoped audit test](../../tests/sim_cli_e2e/reconnect.rs) creates
+`scoped_sessions.checked` only after reconciling the shared roles and
+the move. [`tools/check`](../../../../tools/check) requires that receipt
+in the same fresh directory, even when timing collection is off.
 
 The [public preview registration](../../src/compare/product/preview.rs)
 names fixed offline Cargo test invocations, not a second CLI driver.
@@ -191,7 +200,7 @@ and [report examples](../external/resilience-experiment.md#score-the-pairs).
    Never emit a key, address, personal detail or raw observer log.
 4. Exercise [validation and rollback](../../src/compare/product/tests.rs)
    and the [CLI controls](../../tests/sim_cli_e2e/smoke_and_compare.rs).
-   Future PR and nightly callers must name the reviewed case and suite,
+   PR and nightly callers must name the reviewed case and suite,
    preserve the separate Stage 2 result and check every due command's exit
    code. Demonstrate headroom in the same 120-second PR budget before
    adding a PR invocation. Do not register a new workflow here.

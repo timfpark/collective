@@ -1,6 +1,6 @@
-//! ADR 0034 companion reports. Only collection dispatches a producer. Neither
-//! a report nor a comparison can supply a command, change the plan or replace
-//! a Stage 2 input.
+//! ADR 0034 companion reports. Only collection and the fixed PR check dispatch
+//! producers. No report can supply a command, change the plan or replace a
+//! Stage 2 input.
 
 mod access;
 mod analysis;
@@ -90,6 +90,7 @@ pub(crate) struct Registered {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Args {
     Registered(Registered),
+    CheckPr(PathBuf),
     TrialTemplate(String),
     Trials(PathBuf),
 }
@@ -98,6 +99,14 @@ impl Args {
     pub(crate) fn parse(items: &[String]) -> Result<CliCommand, CliError> {
         if items.iter().any(|s| matches!(s.as_str(), "--help" | "-h")) {
             return Ok(CliCommand::Help);
+        }
+        if let [mode, flag, dir] = items
+            && mode == "check-pr"
+            && flag == "--walkthrough-dir"
+            && !dir.is_empty()
+            && !dir.starts_with('-')
+        {
+            return Ok(CliCommand::ProductEvidence(Self::CheckPr(dir.into())));
         }
         if let [mode, rest @ ..] = items
             && mode == "trials"
@@ -116,7 +125,7 @@ impl Args {
         let Some(mode @ ("collect" | "validate" | "compare")) = items.first().map(String::as_str)
         else {
             return Err(CliError::new(
-                "expected product-evidence collect, validate, compare or trials",
+                "expected product-evidence collect, validate, compare, check-pr or trials",
             ));
         };
         let (mut case, mut suite, mut baseline_case) = (None, None, None);
@@ -186,6 +195,7 @@ impl Args {
     pub(crate) fn execute(&self) -> Result<(), Error> {
         let report = match self {
             Self::Registered(args) => return args.execute(),
+            Self::CheckPr(dir) => return check_pr(dir),
             Self::TrialTemplate(task) => trials::template(task)?,
             Self::Trials(path) => {
                 let input = bounded_read(path, 64 * 1024)
@@ -198,17 +208,55 @@ impl Args {
     }
 }
 
+fn current_build(control: bool) -> Result<Build, Error> {
+    Ok(Build {
+        revision: code_revision(false)?,
+        sha256: sha256_hex(&std::fs::read(std::env::current_exe()?)?),
+        control,
+    })
+}
+
+/// Check the registered PR populations, not a subset selected by a report.
+/// Re-read canonical evidence without launching the installed visits again.
+fn check_pr(dir: &Path) -> Result<(), Error> {
+    let build = current_build(false)?;
+    println!("## PR product evidence (separate from Stage 2)\n");
+    println!(
+        "Safety, coverage, replay and task completion: required. Performance: advisory (no floor or gain claim).\n"
+    );
+    println!("| Case | Scope | Rows | Qualification and outcome |\n| --- | --- | ---: | --- |");
+    for case in [
+        Case::PublicPreviewV1,
+        Case::AccessRevocationV1,
+        Case::FairnessV1,
+    ] {
+        if case == Case::PublicPreviewV1 && !cfg!(any(target_os = "linux", target_os = "macos")) {
+            println!(
+                "| `{}` | physical | - | unsupported on this platform |",
+                preview::ID
+            );
+            continue;
+        }
+        let plan = case.plan(Suite::PrSmoke)?;
+        let collected = if case == Case::PublicPreviewV1 {
+            preview::from_test_run(&plan, build.clone(), dir)?
+        } else {
+            Report::collect(&plan, build.clone())?
+        };
+        let report = Report::parse(&plan, &collected.canonical()?)?;
+        print!("{}", analysis::pr_rows(&report)?);
+        report.check()?;
+    }
+    println!();
+    Ok(())
+}
+
 impl Registered {
     fn execute(&self) -> Result<(), Error> {
         let plan = self.case.plan(self.suite)?;
         let report = match &self.action {
             Action::Collect { output, control } => {
-                let build = Build {
-                    revision: code_revision(false)?,
-                    sha256: sha256_hex(&std::fs::read(std::env::current_exe()?)?),
-                    control: *control,
-                };
-                let report = Report::collect(&plan, build)?;
+                let report = Report::collect(&plan, current_build(*control)?)?;
                 save(output, &report.canonical()?)?;
                 report
             }

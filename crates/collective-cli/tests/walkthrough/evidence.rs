@@ -1,10 +1,12 @@
 //! Record actions at the installation, transfer, spawn and stdin boundaries.
-//! Keep terminal bytes in this process. Only the scorecard collector requests
-//! a file, including the attempted prefix if a process assertion fails.
+//! Keep terminal bytes in this process. The PR check reuses completed visits;
+//! the standalone collector also records the prefix of a failed attempt.
 
 use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::Write;
+use std::path::Path;
+use std::sync::LazyLock;
 use std::time::Instant;
 
 use serde_json::{Value, json};
@@ -17,6 +19,10 @@ use super::task::schema::{
 use super::{Account, task};
 
 const MANIFEST: &[u8] = include_bytes!("../../../../scenarios/walkthrough/day1-public.json");
+static EXECUTABLE_SHA256: LazyLock<std::io::Result<String>> = LazyLock::new(|| {
+    std::fs::read(env!("CARGO_BIN_EXE_collective"))
+        .map(|binary| format!("{:x}", Sha256::digest(binary)))
+});
 
 pub(super) struct Trial {
     start: Instant,
@@ -109,8 +115,14 @@ impl Trial {
     }
 
     // The window ends before auxiliary inspections and fixture cleanup.
-    pub fn finish(&self) {
+    pub fn finish(&self, metric: &str) {
         assert!(!self.finished.replace(true));
+        if let Some(dir) = std::env::var_os("COLLECTIVE_PR_CAPTURE_DIR") {
+            let path = Path::new(&dir).join(format!("{metric}.json"));
+            File::create_new(path)
+                .and_then(|file| self.write(file))
+                .expect("record this walkthrough once for the PR check");
+        }
     }
 
     fn write(&self, mut file: File) -> std::io::Result<()> {
@@ -144,13 +156,13 @@ impl Trial {
             })
             .collect();
         let elapsed = self.start.elapsed().as_millis();
-        let binary = std::fs::read(env!("CARGO_BIN_EXE_collective"))?;
+        let executable_sha256 = EXECUTABLE_SHA256.as_ref().map_err(std::io::Error::other)?;
         let record = json!({
             "platform": trace.platform,
             "isolation": "fresh_account_directories",
             "clean_machine_qualification": "pending",
             "walkthrough_manifest_sha256": trace.walkthrough_manifest_sha256,
-            "executable_sha256": format!("{:x}", Sha256::digest(binary)),
+            "executable_sha256": executable_sha256,
             "commands": commands,
             "newcomer_actions": count(Actor::Newcomer),
             "owner_actions": count(Actor::Owner),

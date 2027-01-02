@@ -505,6 +505,13 @@ at the task's endpoint. Later cleanup still has to pass. Keep terminal
 text, local paths and addresses out of the collector's private handoff.
 On assertion failure keep the attempted actions, not a shorter success.
 
+For [PR safeguards](../../../../scorecard/README.md#pr-safeguards),
+`Trial::finish` writes one sanitized capture per registered metric to
+`COLLECTIVE_PR_CAPTURE_DIR`. Use a fresh directory and never overwrite
+a visit. The ordinary test run must succeed, including teardown, before
+the [scorecard reader](../../../collective-sim-cli/src/compare/product/preview.rs)
+uses those files. The standalone collector still requests one visit at a time.
+
 To reproduce the short-output comparison, run the same preview task at
 `0e98bd6b7b23` (measurement only, unchanged CLI) and `9ea1469` (shorter
 notices). From each checkout:

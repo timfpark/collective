@@ -83,10 +83,18 @@ function withTempCheckRepo(fn) {
       `#!${process.execPath}`,
       '"use strict";',
       'const fs = require("node:fs");',
+      'const path = require("node:path");',
       'const args = process.argv.slice(2);',
       'const logPath = process.env.FAKE_CARGO_LOG;',
       'if (logPath) {',
       '  fs.appendFileSync(logPath, JSON.stringify(args) + "\\n", "utf8");',
+      '}',
+      'if (args[0] === "test" && process.env.COLLECTIVE_PR_CAPTURE_DIR) {',
+      '  const dir = process.env.COLLECTIVE_PR_CAPTURE_DIR;',
+      '  if (process.env.FAKE_TEST_MODE !== "skip-audit") {',
+      '    fs.writeFileSync(path.join(dir, "scoped_sessions.checked"), "", { flag: "wx" });',
+      '  }',
+      '  fs.writeFileSync(path.join(dir, "install_to_first_page_steps.json"), "{}", { flag: "wx" });',
       '}',
       'if (args[0] === "test" && process.env.FAKE_TEST_MODE) {',
       '  const failed = process.env.FAKE_TEST_MODE === "fail";',
@@ -95,6 +103,16 @@ function withTempCheckRepo(fn) {
       '  fs.writeSync(1, `test probe ... ${failed ? "FAILED" : "ok"}\\n`);',
       '  fs.writeSync(1, `test result: ${failed ? "FAILED" : "ok"}. finished in 0.02s\\n`);',
       '  process.exitCode = failed ? 37 : 0;',
+      '  return;',
+      '}',
+      'if (args.includes("check-pr")) {',
+      '  const dir = args[args.indexOf("--walkthrough-dir") + 1];',
+      '  fs.readFileSync(path.join(dir, "install_to_first_page_steps.json"));',
+      '  if (process.env.FAKE_PRODUCT_MODE === "fail") {',
+      '    process.stderr.write("error: [INVARIANT_FAIL] unexpected peer request\\n");',
+      '    process.exit(23);',
+      '  }',
+      '  process.stdout.write("PR product evidence: performance advisory\\n");',
       '  return;',
       '}',
       'const isSmoke = args.includes("smoke");',
@@ -364,7 +382,10 @@ describe("tools/check PR smoke runtime budget integration", () => {
         const calls = fs.readFileSync(logFile, "utf8").trim().split("\n").map((line) => JSON.parse(line));
         assert.deepEqual(calls.filter(([cmd]) => cmd === "test"), [["test", "--locked"]]);
         const candidate = calls.find((args) => args.includes("smoke"))?.at(-1);
-        return { ...res, calls: calls.map((args) => args.map((arg) => arg === candidate ? "<candidate>" : arg)) };
+        const visits = calls.find((args) => args.includes("check-pr"))?.at(-1);
+        if (visits) assert.ok(!fs.existsSync(visits), "test captures must be temporary");
+        const normalize = (arg) => arg === candidate ? "<candidate>" : arg === visits ? "<visits>" : arg;
+        return { ...res, calls: calls.map((args) => args.map(normalize)) };
       };
       const plain = run({ COLLECTIVE_DX: "0" });
       assert.equal(plain.status, 0, plain.stderr);
@@ -421,7 +442,7 @@ describe("tools/check PR smoke runtime budget integration", () => {
     );
   }
 
-  it("runs unfiltered smoke and Stage 2 compare within one shared budget and emits Markdown stdout", () => {
+  it("checks test captures, unfiltered smoke and Stage 2 compare in one shared budget", () => {
     withTempCheckRepo(({ repoDir, fakeBinDir, logFile }) => {
       const res = spawnSync(path.join(repoDir, "tools", "check"), [], {
         cwd: repoDir,
@@ -435,6 +456,8 @@ describe("tools/check PR smoke runtime budget integration", () => {
         },
       });
       assert.equal(res.status, 0, `stdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+      assert.match(res.stdout, /Required privacy audit: scoped_sessions/);
+      assert.match(res.stdout, /PR product evidence: performance advisory/);
       assert.match(res.stdout, /## Collective Scorecard Comparison \(Stage 2\)/);
       assert.doesNotMatch(res.stdout, /smoke-summary-should-be-hidden/);
 
@@ -443,6 +466,10 @@ describe("tools/check PR smoke runtime budget integration", () => {
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
+      const runs = calls.filter(([cmd]) => cmd === "run").map((args) => args.slice(args.indexOf("--") + 1));
+      assert.deepEqual(runs.map(([cmd]) => cmd), ["product-evidence", "smoke", "compare"]);
+      assert.deepEqual(runs[0].slice(0, -1), ["product-evidence", "check-pr", "--walkthrough-dir"]);
+      assert.ok(!fs.existsSync(runs[0].at(-1)));
       const smokeAndCompare = calls.filter(
         (args) => args.includes("smoke") || args.includes("compare")
       );
@@ -450,8 +477,9 @@ describe("tools/check PR smoke runtime budget integration", () => {
       assert.ok(
         smokeAndCompare[0].includes("smoke") &&
           !smokeAndCompare[0].includes("--scenario") &&
+          !smokeAndCompare[0].includes("--seeds") &&
           smokeAndCompare[0].includes("--output"),
-        "first invocation should be unfiltered smoke writing candidate output"
+        "unfiltered smoke should write candidate output"
       );
       const smoke = smokeAndCompare[0];
       const jobs = smoke.indexOf("--jobs");
@@ -463,6 +491,32 @@ describe("tools/check PR smoke runtime budget integration", () => {
           smokeAndCompare[1].includes("scorecard/thresholds.json"),
         "second invocation should compare against Stage 2 smoke baseline and thresholds"
       );
+    });
+  });
+
+  it("blocks a skipped scoped audit or failed product check before any Stage 2 verdict", () => {
+    withTempCheckRepo(({ repoDir, fakeBinDir, logFile }) => {
+      for (const [fault, status, message] of [
+        [{ FAKE_TEST_MODE: "skip-audit" }, 1, /missing scoped_sessions audit coverage/],
+        [{ FAKE_PRODUCT_MODE: "fail" }, 23, /unexpected peer request/],
+      ]) {
+        fs.writeFileSync(logFile, "");
+        const res = spawnSync("./tools/check", [], {
+          cwd: repoDir, encoding: "utf8",
+          env: {
+            ...process.env, PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}`,
+            COLLECTIVE_DX: "0", FAKE_CARGO_LOG: logFile, ...fault,
+          },
+        });
+        assert.equal(res.status, status, res.stderr);
+        assert.match(res.stderr, /\[INVARIANT_FAIL\]/);
+        assert.match(res.stderr, message);
+        assert.doesNotMatch(res.stdout, /PASS|TARGET_MET|IMPROVED/);
+        const calls = fs.readFileSync(logFile, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+        assert.ok(!calls.some((args) => args.includes("smoke") || args.includes("compare")));
+        const product = calls.find((args) => args.includes("check-pr"));
+        if (product) assert.ok(!fs.existsSync(product.at(-1)), "remove failed captures too");
+      }
     });
   });
 
@@ -549,6 +603,7 @@ describe("tools/check PR smoke runtime budget integration", () => {
       );
       assert.equal(budgetInvocations[0][0], "--max-seconds");
       assert.equal(budgetInvocations[0][1], "120");
+      assert.match(budgetInvocations[0].join(" "), /product-evidence check-pr/);
 
       const calls = fs
         .readFileSync(logFile, "utf8")

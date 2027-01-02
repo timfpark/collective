@@ -69,12 +69,26 @@ fn scoped_audit_covers_both_arms_and_shared_roles_without_changing_the_trial() {
             }
         }
     };
-    for (name, profile) in report.obj()["profiles"].obj() {
+    let profiles = report.obj()["profiles"].obj();
+    assert!(
+        profiles
+            .keys()
+            .map(String::as_str)
+            .eq(["direct", "dual", "tor"])
+    );
+    for (name, profile) in profiles {
         let original = plain.obj()["profiles"].obj()[name].obj();
         assert_eq!(profile.obj()["summary"], original["summary"]);
+        assert!(
+            profile.obj()["cases"]
+                .obj()
+                .keys()
+                .eq(original["cases"].obj().keys())
+        );
         for (case, trials) in profile.obj()["cases"].obj() {
             let baseline = original["cases"].obj()[case].obj()["pairs"].arr()[0].obj();
             let pair = trials.obj()["pairs"].arr()[0].obj();
+            assert_eq!(pair["seed"].as_u64(), 1000);
             for arm in ["fixed_contacts", "scoped_updates"] {
                 let row = pair[arm].obj();
                 for (field, value) in baseline[arm].obj() {
@@ -108,8 +122,9 @@ fn scoped_audit_covers_both_arms_and_shared_roles_without_changing_the_trial() {
             }
         }
     }
-    let dual = report.obj()["profiles"].obj()["dual"].obj();
+    let dual = profiles["dual"].obj();
     let roles = dual["shared_roles"].arr()[0].obj();
+    assert_eq!(roles["seed"].as_u64(), 1000);
     let audit = roles["audit"].obj();
     check(audit, "dual");
     assert!(audit["chunks"].as_u64() > 0 && audit["circuit_reuses"].as_u64() > 0);
@@ -122,6 +137,11 @@ fn scoped_audit_covers_both_arms_and_shared_roles_without_changing_the_trial() {
         dual["cases"].obj()["move"].obj()["pairs"].arr()[0].obj()["scoped_updates"].obj()["audit"]
             .obj();
     check_hygiene(roles["privacy_hygiene"].obj(), audit, moved);
+    // A successful cargo test alone cannot distinguish an ignored audit.
+    if let Some(dir) = std::env::var_os("COLLECTIVE_PR_CAPTURE_DIR") {
+        fs::File::create_new(std::path::Path::new(&dir).join("scoped_sessions.checked"))
+            .expect("record scoped audit coverage for the PR check");
+    }
 }
 
 fn check_hygiene(fixture: &Row, audit: &Row, moved: &Row) {
