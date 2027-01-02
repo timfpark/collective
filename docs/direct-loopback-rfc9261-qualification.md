@@ -2,18 +2,11 @@
 
 ## Discovery, not qualification (2027-01-01)
 
-**Keep [#649](https://github.com/timfpark/collective/issues/649) on human
-hold and #650 and #556 blocked.** [Discovery](https://github.com/timfpark/collective/issues/719)
-found no qualifying integration on the locked stack, no credible upstream
-delivery date and no proven substitute.
-
-**Next action:** The Collective networking maintainer should take the
-[browntls decision brief](#interim-decision-brief) to an independent
-reviewer now. **Review on 2027-01-08.** Require a documented way for
-Sam to check Maya's choice of contact **before signing**, and walk
-through a revision change on paper. If either side could send HTTP
-before both agree, or the API is unclear, stop. Success warrants a
-separate human decision, not a switch.
+**Recommend staying on rustls without waiting for RFC 9261.**
+[Discovery](https://github.com/timfpark/collective/issues/719) found no
+qualifying integration on the locked stack, no credible upstream delivery
+date and no proven substitute. Keep [#649](https://github.com/timfpark/collective/issues/649)
+as a nonblocking watch. Do not switch to browntls.
 
 Maya's first HTTP request reveals the content identifier (CID) she wants.
 Transport Layer Security (TLS) proves control of the connection's adapter
@@ -22,10 +15,17 @@ would let Sam prove his **separate serving key** on that same connection.
 Both must also accept the same current **contact**, Sam's signed statement
 of where and how to reach him.
 
-[ADR 0043](./adrs/0043-direct-loopback-sessions.md) governs. The
-[proposed ADR 0047](./adrs/0047-loopback-key-separation.md) and its
-[review](https://github.com/timfpark/collective/issues/702) are separate.
-Human merge required. This report authorizes no code, dependencies,
+**Next action:** The networking maintainer should bring
+[proposed ADR 0047](./adrs/0047-loopback-key-separation.md) to independent
+security review in [#702](https://github.com/timfpark/collective/issues/702)
+on **2027-01-08**. It proposes a signature by Sam's serving key tied to
+the completed TLS connection. Trace a change of contact at the same
+address and loss of the final confirmation. Stop if Sam could sign a
+stale selection or Maya could send HTTP before both accept.
+
+[ADR 0043](./adrs/0043-direct-loopback-sessions.md) governs until human
+acceptance of the amendment. Keep #650 and #556 blocked. Human merge of
+this report is not that acceptance and authorizes no code, dependencies,
 wire changes, peer traffic, lab or deployment.
 
 ### What the releases establish
@@ -51,7 +51,8 @@ We found no first-party RFC 9261 API or documented conformance suite
 for that combination. [RFC 9266](https://www.rfc-editor.org/rfc/rfc9266.html)
 identifies a channel, not Sam. Neither the raw exporter nor the
 [parity test's signature](../crates/collective-parity/docs/internal/README.md#isolated-tls-binding)
-over a channel binding qualifies.
+over a channel binding implements RFC 9261 or qualifies the proposed
+Collective exchange.
 
 ### Rust implementation leads
 
@@ -133,14 +134,13 @@ Alternatively, the attestation project would need to agree to publish,
 test and maintain a general pure-Rust integration. Do not fork it or
 implement RFC 9261 locally.
 
-By **2027-01-15**, require an owner, agreed test scope and dated release
-target compatible with the pins. Otherwise stop pursuing delivery for
-this milestone. Neither silence nor a plan qualifies a release.
+Do not plan this milestone around upstream delivery. Without an owner,
+agreed test scope and dated release target compatible with the pins,
+stop at monitoring. A plan alone does not qualify a release.
 
 ### Interim decision brief
 
-**Question for human triage:** Is it worth qualifying browntls 0.3.0
-temporarily instead of waiting for rustls support? Its two-credential
+**Do not adopt browntls 0.3.0 as a temporary bridge.** Its two-credential
 test is available to inspect now. The [registry](https://crates.io/api/v1/crates/browntls-tokio)
 showed four releases since 2026-12-26, with 0.3.0 current. That is
 recent activity, not evidence of sustained maintenance.
@@ -151,11 +151,8 @@ key separation and
 [still not confirm the contact](./adrs/0047-loopback-key-separation.md#same-key-same-ip-same-port).
 Neither change is approved.
 
-Limit consideration to two foreground processes, numeric loopback on
-one machine, one explicitly anonymous `Reader`, one `PublicDirect`
-`Server` and one synthetic public v1 object. Keep keys, history and
-object in memory for at most five minutes. Require fresh introduction
-and consent on restart and authorization for the exact CID on every read.
+Even for [one synthetic object on loopback](./adrs/0043-direct-loopback-sessions.md#decision-summary),
+the RFC 9261 alternative would have to meet all three requirements:
 
 1. **Identity.** Maya independently confirms the full serving-key and
    contact fingerprints, then checks the scoped name, signature, history
@@ -193,22 +190,25 @@ Then trace loss of the last confirmation and a move during setup under
 [ADR 0043's limits](./adrs/0043-direct-loopback-sessions.md#evidence-required-from-556).
 Do not invent a handshake or use the first HTTP request as confirmation.
 
-**Cost and expiry.** [Upstream](https://github.com/OxiBelt/browntls/blob/48aca9c551a63fe0e432198579b13ce1fa4ede9c/README.md#browntls)
+**Cost and exit.** [Upstream](https://github.com/OxiBelt/browntls/blob/48aca9c551a63fe0e432198579b13ce1fa4ede9c/README.md#browntls)
 requires Rust 1.101.0 versus [our 1.100.0](../rust-toolchain.toml)
-and reports no independent audit. Require independent security review
-of the exact dependencies, certificate policy, completion and refusal
-traces, including cancellation and platform checks on Linux and macOS.
-Any exception would require a new human decision and explicit re-scoping
-of all affected gates. Expire it by **2027-02-01**, on [loss of support](https://github.com/OxiBelt/browntls/blob/48aca9c551a63fe0e432198579b13ce1fa4ede9c/SECURITY.md#supported-versions)
-(the next release), or when the original path qualifies, whichever comes
-first. Stop and discard interim state. Return only through the reviewed
-rustls gates with fresh keys and contacts, never by fallback.
+and reports no independent audit. Switching would require independent
+review of the dependencies, certificate policy, completion and refusal
+traces, cancellation and platform checks on Linux and macOS.
+[Support ends at the next release](https://github.com/OxiBelt/browntls/blob/48aca9c551a63fe0e432198579b13ce1fa4ede9c/SECURITY.md#supported-versions).
+With no qualified rustls replacement in sight, an expiring exception
+would leave no reviewed way back. Instead, assess whether Collective
+can maintain [one exchange on rustls](./adrs/0047-loopback-key-separation.md#one-exchange-before-http)
+for the long term.
 
-### What would reopen qualification?
+### What would warrant reconsidering RFC 9261?
 
-For #649, supply a first-party release or published pure-Rust integration
-explicitly supporting all three pins, versioned API docs, maintenance
-within 12 months and documented conformance tests. Pin the upstream test
+In #649, check rustls and compatible Rust crates **quarterly and on TLS
+dependency upgrades**. Record the date, versions, sources and gaps even
+if nothing qualifies. Look for a first-party release or published
+pure-Rust integration explicitly supporting the then-locked stack,
+versioned API docs, maintenance within 12 months and documented
+conformance tests. For a candidate, pin the upstream test
 entry point or a separate synthetic in-memory check outside the workspace.
 On one completed full TLS 1.3 connection per case, request, produce and
 validate a distinct serving credential with a single-use context,
@@ -216,9 +216,9 @@ signature and `Finished`. Show refusal with no HTTP handoff. Record exact
 versions, steps, sanitized outcomes and limits, never credentials, proofs
 or captures. No such run was made here.
 
-Only reviewed positive compatibility evidence enables
-[#650](https://github.com/timfpark/collective/issues/650): specify and
-independently review the binding, including the 255-byte context limit,
-two-sided completion and cross-language vectors.
-[#556](https://github.com/timfpark/collective/issues/556) requires both
-reviewed gates. All three remain open.
+Positive evidence warrants a **separate human migration decision**,
+not automatic adoption or a parallel mode. It does not release any work.
+The [proposed review sequence](./adrs/0047-loopback-key-separation.md#review-and-handoff)
+requires human acceptance in #702 before [#650](https://github.com/timfpark/collective/issues/650)
+can specify and independently qualify the design. Only reviewed
+qualification can enable [#556](https://github.com/timfpark/collective/issues/556).
