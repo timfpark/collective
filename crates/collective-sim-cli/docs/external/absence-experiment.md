@@ -27,18 +27,23 @@ visible even if the primary measure improves.
 From the repository root:
 
 ```sh
+git rev-parse HEAD
 dir=$(mktemp -d "$TMPDIR/absence.XXXXXX")
 cargo run --locked -q -p collective-sim-cli -- absence-experiment \
   --seeds 1000 --run-dir "$dir/pairs"
 cargo run --locked -q -p collective-sim-cli -- absence-experiment \
   --run-dir "$dir/pairs" --output "$dir/study.json"
+cargo run --locked -q -p collective-sim-cli -- absence-experiment \
+  --seeds 1000..=1004 --output "$dir/replay.json"
+cmp "$dir/study.json" "$dir/replay.json"
 ```
 
-The second command completes `1000..=1004`. Repeat it after interruption
-with the same executable and a new output name. A checkpoint covers one
-case, profile and seed after both arms agree with fresh unmetered replays.
-Damaged, stale or mixed-build checkpoints fail. Use a new directory for a
-new build. The hashes check consistency, not authorship. No Holdout seeds.
+The second run completes `1000..=1004`. Resume it after interruption with
+the same executable and a new output name. A checkpoint covers one case,
+profile and seed after both arms agree with fresh unmetered replays.
+Damaged, stale or mixed-build checkpoints fail. Use a new directory for
+a new build. The last run uses no checkpoints. Require byte-identical
+reports and `observation_parity: true`. No Holdout seeds.
 
 ## What changes?
 
@@ -61,7 +66,7 @@ separately.
 | `interrupted` | Lose disk 2 at 120 and spare 3 at 190, even if it is mid-repair. |
 | `no-source` | Lose all three original disks at 120. |
 
-Only the reference may defer one automatic pull on an empty disk until
+Only the diagnostic may defer one automatic pull on an empty disk until
 the next ordinary pass. It needs two live complete replies and enough
 earlier complete replies from currently sleeping or partitioned peers to
 cover the target of three. These local claims expire 180 seconds after
@@ -98,8 +103,11 @@ Interrupted pulls include their probes and retries in the
 
 **No-go for timing alone.** In ordinary sleep, waiting cut excess storage
 time but saved zero replacement bytes on every pair. At least one claim
-expired before a probe in every run. Repeated control calls cost another
-9,500 bytes on direct and mixed links and 108,947 on simulated Tor.
+expired before a probe in every run. Maintenance rose by 9,500 B on direct
+links and 9,500 B on mixed links. On simulated Tor the published
+**108,947 B increase covers control traffic only**. Sum
+`control_bytes` and `payload_bytes` in `measurements.traffic.maintenance`:
+another 6,570 B of payload brings the increase to **115,517 B**.
 
 Each cell shows A / diagnostic over the five seeds, from 100 to 540
 seconds. Sum the bytes, byte-hours and failures. For the household tail,
@@ -111,11 +119,12 @@ take the largest per-seed 95th percentile (the busiest of ten homes).
 | Simulated Tor | 453,829 / 569,346 | 1,231,646 / 1,408,770 | 41,845 / 54,809 | 8,640.8 / 2,649.9 | 0 / 0 |
 | Mixed | 233,375 / 242,875 | 905,463 / 929,147 | 50,520 / 53,792 | 5,783.7 / 1,263.3 | 11 / 11 |
 
-The single partition avoided 60,044 replacement bytes on direct, 82,552
+The 150-second partition avoided 60,044 replacement bytes on direct, 82,552
 on simulated Tor and 60,044 on mixed links. But losing disk 4 during
-sleep left the reference below two **accessible** independent copies for
+sleep left the diagnostic below two **accessible** independent copies for
 50 seconds per seed on every profile, versus zero for A. Two direct
-reads also failed instead of succeeding. Both kept two durable paths.
+reads also failed instead of succeeding (seeds 1001 and 1004). Both
+arms kept two durable paths.
 
 After permanent loss, another 90 seconds of waiting would exceed the
 observed slack in two of five direct runs, all five Tor runs and two
@@ -128,10 +137,50 @@ respectively. Less traffic there is not an improvement.
 Compare `profiles.<name>.evidence_sha256` across builds. It hashes the
 ordered pairs of input and result hashes, covering all eight cases,
 including schedules, requests, objects and traces. The executable hash
-is separate in each checkpoint.
+is separate in each checkpoint. The hashes check consistency, not authorship.
 
 | Profile | SHA-256 |
 | --- | --- |
 | `direct` | `5da9d1de6d458c6eed240d1707b86ea194f5f4840c8c0d2ca2164c2716ab5fd1` |
 | `tor` | `af25c1ece653719151736a670707d5c6b45d2f6603c3c24b7ca9852f6a133a9a` |
 | `dual` | `c645671d5fcfde2b33b5ed19430baa0660107fa741e81482f8ebe2a4d4cdedf7` |
+
+## HE-13: keep A as the reference
+
+**No-go for fixed-grace trials on this workload.** [HE-13](https://github.com/timfpark/collective/issues/461)
+freezes unchanged whole-graph replication (A) for [#462](https://github.com/timfpark/collective/issues/462).
+No profile cut ordinary-sleep maintenance by 30%. Fewer excess byte-hours
+and savings during a partition cannot offset the 50 seconds below two
+accessible independent copies in `second-loss`.
+
+At `424aa1da3d2aae9f73f1f28cd6bc95df991fb6f5`, the [replay](#reproduce-or-resume)
+matched byte for byte and all three hashes above matched HE-12 (`bde67a23`).
+All 120 pairs (eight cases, five development seeds, three profiles) passed
+unmetered replay. Each profile had five pairs with worse protection, all
+in `second-loss`. Each verdict and `timing_opportunity` was `no-go`.
+
+Unlike the two 150-second sleeps, `irregular` has one sleep per seed.
+Subtract `at_ns` from `wake_ns` in `key.fixed.fixture.schedule`. Cells show
+**avoidable replacement B / change in maintenance B** (diagnostic minus A
+for maintenance).
+
+| Sleep | Seed | Direct | Simulated Tor | Mixed |
+| --- | ---: | ---: | ---: | ---: |
+| 232 s | 1002 | 0 / +608 | 8,472 / -14,326 | 0 / +608 |
+| 253 s | 1004 | 0 / +608 | 3,177 / -3,644 | 0 / +608 |
+| 262 s | 1000 | 0 / +2,798 | 0 / +2,727 | 0 / +2,798 |
+| 265 s | 1003 | 0 / +608 | 6,354 / -7,250 | 0 / +608 |
+| 290 s | 1001 | 0 / +608 | 0 / +1,450 | 0 / +608 |
+
+Only simulated Tor saved replacement bytes in any of these sleeps.
+With one seed per duration we cannot separate duration from demand.
+A saw the same probes and pulls before 270 seconds for ordinary sleep
+and permanent loss. A failed probe does not prove loss. This evidence
+does not justify a predictor.
+
+**Candidate-only checks: not applicable, not passed.** The 540-second
+fixture has no edits. We ran no zero-grace check and neither tested nor
+ruled out waits of 1 h, 8 h, 24 h or 72 h. First freeze a separate matched
+multi-day workload with nightly and Friday-to-Monday returns, edits and
+failures. Rerun the diagnostic to establish avoidable replacements and
+safe time to wait before testing delays.
