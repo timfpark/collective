@@ -178,6 +178,13 @@ charges. [Coverage](../../src/hosting/personal_web/coverage.rs) tracks
 both objectives even with an open deficit at the cutoff. See the
 [JSON keys and units](../external/personal-web-experiment.md#json-contract-for-he-20-and-he-21).
 
+The [W2 path driver](../../src/filesystem/corpus/homes/network.rs) shares
+the bounded roster and blind pull, not the monthly accounting. Apply
+[sparse replica changes](../../src/stage2/observer/replicas.rs) by physical
+store and use HE-11 homes, not adjacent slots. Only the driver knows
+the expected holdings. Give the reader a citation and static contacts,
+never a provider for a particular object. See [product scoring](./scoring.md#register-product-evidence).
+
 ```sh
 cargo test --locked -p collective-sim-cli --bin collective-sim-cli \
   --test sim_cli_e2e -- --include-ignored hosting::personal_web \

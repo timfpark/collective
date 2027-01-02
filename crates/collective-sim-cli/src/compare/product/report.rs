@@ -4,7 +4,8 @@
 
 use super::plan::{Metric, Plan, Schedule};
 use super::{
-    Error, Json, access, digest, fairness, membership, object, preview, reader, resilience, roles,
+    Error, Json, access, digest, fairness, membership, object, personal_web, preview, reader,
+    resilience, roles,
 };
 use crate::compare::json_helpers::{
     parse_u64_pairs, reject_unknown_keys, require_array, require_bool, require_field,
@@ -273,7 +274,7 @@ fn inspect(
     totals.eligible += u128::from(eligible);
     totals.completed += u128::from(completed);
     let raw = require_field(data, "raw", ctx)?;
-    if raw.is_null() && metric.rebaseline_id == resilience::ID {
+    if raw.is_null() && matches!(metric.rebaseline_id, resilience::ID | personal_web::ID) {
         if eligible != 0 && completed == eligible {
             return Err(format!("{ctx}: missing paired measurement").into());
         }
@@ -357,6 +358,7 @@ fn observation_input(plan: &Plan) -> &'static str {
         roles::PUBLISHER => "publisher",
         membership::ID => "membership",
         fairness::ID => "fairness",
+        personal_web::ID => "personal_web",
         resilience::ID => "resilience",
         _ => "sample",
     }
@@ -393,6 +395,7 @@ fn primary_samples(plan: &Plan, rows: &[Row<'_>], metric: &Metric) -> Result<Vec
 #[derive(Default)]
 struct Runs {
     fairness: fairness::Runs,
+    personal_web: personal_web::Runs,
     resilience: resilience::Runs,
 }
 
@@ -409,7 +412,12 @@ impl<'a> Row<'a> {
             && (sampled(plan)
                 || matches!(
                     plan.id,
-                    preview::ID | access::ID | membership::ID | fairness::ID | resilience::ID
+                    preview::ID
+                        | access::ID
+                        | membership::ID
+                        | fairness::ID
+                        | personal_web::ID
+                        | resilience::ID
                 ))
         {
             return Err("this case has no synthetic control".into());
@@ -456,6 +464,11 @@ impl<'a> Row<'a> {
             } else if plan.id == resilience::ID {
                 let (sample, evidence) =
                     runs.resilience.project(metric, id, || input(index, id))?;
+                (sample, Some(evidence))
+            } else if plan.id == personal_web::ID {
+                let (sample, evidence) =
+                    runs.personal_web
+                        .project(plan, build, metric, id, || input(index, id))?;
                 (sample, Some(evidence))
             } else {
                 let sample = match samples.as_mut() {
@@ -681,8 +694,8 @@ impl<'a> Report<'a> {
                 Json::Array(self.rows.iter().map(Row::json).collect()),
             ),
         ]);
-        // Keep all four arms and sender timelines within the existing evidence bound.
-        let report = if self.plan.id == resilience::ID {
+        // Keep multi-arm sender timelines within the existing evidence bound.
+        let report = if matches!(self.plan.id, resilience::ID | personal_web::ID) {
             report.to_canonical_compact()?
         } else {
             report.to_canonical_pretty()?
@@ -738,7 +751,7 @@ impl<'a> Report<'a> {
                         .ok_or_else(|| "missing observer sample".into());
                 }
                 let saved = require_field(require_object(&observations[i], ctx)?, input, ctx)?;
-                if matches!(plan.id, fairness::ID | resilience::ID) {
+                if matches!(plan.id, fairness::ID | resilience::ID | personal_web::ID) {
                     return Ok(require_field(require_object(saved, input)?, "run", input)?.clone());
                 }
                 Ok(saved.clone())
