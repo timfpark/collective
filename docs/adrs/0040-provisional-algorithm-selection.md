@@ -22,6 +22,10 @@ subsystems:
 
 ## Decision summary
 
+Status: Accepted; amends
+[ADR 0036](./0036-private-saves-and-adaptive-compression.md);
+amended 2027-01-01 by [ADR 0051](./0051-aegis-prefix-trial.md) (proposed)
+
 **Prioritize one tested combination for further engineering.** In the
 next private save trial, use **adaptive Brotli** to compress eligible content
 when it saves space, **XChaCha20-Poly1305-BLAKE2b-256 CTX** to encrypt
@@ -47,8 +51,11 @@ follow-up ADR based on new evidence can start qualification.
 no identifiers, freezes no bytes, changes no scorecard controls and
 authorizes no implementation, deployment or change to the preview.
 
-Status: Accepted; amends
-[ADR 0036](./0036-private-saves-and-adaptive-compression.md)
+*The [implementation check](../../crates/collective-sim-cli/docs/external/dpc-implementation-path.md#why-veto-ctx)
+vetoed Orion CTX. ADR 0051 proposes testing AEGIS-256 with a hashed
+object prefix in its place. Require native interoperability before
+repeating the combined trial. The original measurements and all four
+qualification gates below stand.*
 
 ## What can a reader rely on?
 

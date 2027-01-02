@@ -1,21 +1,116 @@
 # Can another implementation read the private trial bytes?
 
-**No-go for the combination. Veto Orion CTX for selection.** In DPC-6a
+**Orion CTX remains a no-go.** In DPC-6a
 ([#637](https://github.com/timfpark/collective/issues/637)), Node.js
 read a Rust Brotli leaf and Go opened both kinds of recipient envelope.
 Rust read their replies. Recovering the right key does **not** let either
 reader decrypt the protected file. We found no maintained independent
 decoder for the exact CTX bytes.
 
-**Screen a replacement before [human review (#638)](https://github.com/timfpark/collective/issues/638).**
-Require a reviewed, key-committing authenticated cipher and implementation
-that support writer-chosen associated data, a maintained Linux and macOS
-path and a matching second-language reader. Reconsider CTX only with
-equivalent evidence. Repeat the combined trial for any replacement.
-Keep Brotli and ML-KEM-768 for testing, X-Wing for comparison. This
-does not pass [ADR 0040 gate 4](../../../../docs/adrs/0040-provisional-algorithm-selection.md#what-would-allow-qualification-to-start),
-establish recipient anonymity or start qualification. No new identifiers,
-durable writes or changes to public v1, the preview or the scorecard.
+## Draft AEGIS-256 path
+
+**2027-01-01, [#691](https://github.com/timfpark/collective/issues/691):
+recommend testing, not adopting.** The [commitment and size screen](./content-encryption-experiment.md#implementation-screen)
+and recent releases support testing on Linux and macOS. This is
+**source inspection**, not a successful open on either platform,
+a promise of long-term support or a pass of
+[ADR 0040 gate 4](../../../../docs/adrs/0040-provisional-algorithm-selection.md#what-would-allow-qualification-to-start).
+The [platform results below](#platform-evidence) are for #637.
+
+**Rust.** Keep the [workspace features](../../../../Cargo.toml) and
+[locked versions](../../../../Cargo.lock). For [`aegis` 0.9.23](https://crates.io/api/v1/crates/aegis/0.9.23)
+(2026-12-22), `default-features = false` with `pure-rust` explicitly
+enabled [skips bundled C](https://docs.rs/crate/aegis/0.9.23/source/build.rs).
+Use [`sha2` 0.10.9](https://docs.rs/sha2/0.10.9/sha2/) `Sha256::digest`
+on the exact prefix. Pass only this digest as associated data to
+[`Aegis256::<32>`](https://docs.rs/crate/aegis/0.9.23/source/src/pure_rust/aegis256.rs)
+`encrypt_in_place` / `decrypt_in_place`. Append the detached tag once.
+The [release CI plan](https://github.com/jedisct1/rust-aegis/blob/be7fdcee74e3c7ebc3d32c40475f4de1ac262dd2/.github/workflows/ci.yml)
+tests this Rust backend without defaults on Ubuntu x86-64 and ARM64. The
+[macOS arm64 measurements](./content-encryption-experiment.md#local-hardware)
+used the old direct prefix. [CPU selection](https://docs.rs/crate/aegis/0.9.23/source/src/pure_rust/mod.rs)
+is at compile time: x86 AES or Arm AES when enabled, otherwise software
+([`softaes` 0.1.8](https://docs.rs/crate/softaes/0.1.8/source/src/lib.rs)).
+
+**C, separate opt-in process.** Pin [libsodium 1.0.23](https://github.com/jedisct1/libsodium/releases/tag/1.0.23-RELEASE)
+(2026-12-21, `1.0.23-RELEASE`, `b31e160`), not a moving `stable` build.
+After successful [`sodium_init()`](https://libsodium.gitbook.io/doc/usage),
+use [`crypto_hash_sha256`](https://github.com/jedisct1/libsodium/blob/1.0.23-RELEASE/src/libsodium/include/sodium/crypto_hash_sha256.h)
+on the original prefix. The [AEGIS-256 API](https://github.com/jedisct1/libsodium/blob/1.0.23-RELEASE/src/libsodium/include/sodium/crypto_aead_aegis256.h)
+takes a 32-byte key and 32-byte public nonce. Pass `nsec = NULL`, the
+digest and `adlen = 32`. `crypto_aead_aegis256_encrypt` appends the 32-byte
+tag; `crypto_aead_aegis256_decrypt` takes ciphertext and tag together.
+Prepend the nonce separately. The C and pure Rust implementations
+do not call one another, but share a maintainer (Frank Denis).
+Independent code is not independent review.
+
+The release includes ARM64 AEGIS improvements, [Linux CI](https://github.com/jedisct1/libsodium/blob/1.0.23-RELEASE/.github/workflows/ci.yml)
+and [macOS arm64 and x86-64 build support](https://github.com/jedisct1/libsodium/blob/1.0.23-RELEASE/dist-build/apple-xcframework.sh).
+The [C implementation](https://github.com/jedisct1/libsodium/blob/1.0.23-RELEASE/src/libsodium/crypto_aead/aegis256/aead_aegis256.c)
+selects Arm crypto or AES-NI with AVX at runtime when built and
+available. [Upstream](https://doc.libsodium.org/secret-key_cryptography/aead/aegis-256)
+warns that without hardware AES, performance suffers and side-channel
+protection is not guaranteed. Record CPU features and build flags.
+Do not infer protection from an OS name or a successful round trip.
+
+### What to verify next
+
+Only human review and merge of [ADR 0051](../../../../docs/adrs/0051-aegis-prefix-trial.md)
+allow [#722](https://github.com/timfpark/collective/issues/722). Start
+at [Repeat on each host](#repeat-on-each-host) with Rust 1.100.0.
+The existing commands cover the old probes, **not** this candidate.
+Check the Rust features from the repository root. For C use the full
+[Unix build](https://libsodium.gitbook.io/doc/installation) without
+link-time optimization. [Bookworm's package](https://packages.debian.org/bookworm/libsodium-dev)
+is 1.0.18, too old. Use a provisioned native host without changing the
+dev container. Check the loaded library with `sodium_version_string()`
+as well as the build metadata.
+
+```sh
+cargo tree --locked -p collective-sim-cli --features dpc-trial \
+  -e features -i aegis@0.9.23 -i sha2@0.10.9 --depth 2
+cc --version
+pkg-config --exact-version=1.0.23 libsodium &&
+  pkg-config --cflags --libs libsodium
+```
+
+Extend the [opt-in probes](../../src/filesystem/corpus/dpc/interop.rs)
+and [sizing, seal and open boundary](../../src/filesystem/corpus/content/codec.rs)
+under a distinct draft identity. Keep C and Go outside `./tools/check`.
+On **both** native hosts repeat Brotli with Node and both recipient
+checks with Go 1.27.5. Require Rust and C to open each other's synthetic
+file, not just recover its key. Verify the whole-object CID first.
+Compare exact bytes, independently computed associated data and plaintext
+in both directions, including nonempty writer-chosen links and the
+4 MiB boundary. Reject one over, changed prefixes with recomputed CIDs,
+wrong keys, damaged frames and the old raw-prefix mode without releasing
+plaintext or trying a fallback. Record revision, commands, versions,
+OS, architecture, fixture digests and outcomes per host. A cross-build,
+default tests or Clippy cannot substitute. Stop on any gap or mismatch.
+
+Only matched results allow [#723](https://github.com/timfpark/collective/issues/723)
+to repeat DPC-3b and [DPC-5](./dpc-experiment.md) including the hash.
+Neither CTX memory results nor direct-prefix timings transfer.
+
+### Review still required
+
+[RFC 10032](https://www.rfc-editor.org/rfc/rfc10032.html#name-acknowledgments)
+(September 2026) records review of the document. The
+[sponsor's audit summary](https://www.privateinternetaccess.com/blog/libsodium-audit-results/)
+(updated 2021-07-22) covers libsodium 1.0.12 and 1.0.13. AEGIS arrived
+in [1.0.19](https://github.com/jedisct1/libsodium/releases/tag/1.0.19-RELEASE)
+(2023-09-13). We could not verify an independent audit of either
+pinned implementation or this composition. That gap alone need not
+stop synthetic checks or measurements. It does block qualification.
+
+At [#638](https://github.com/timfpark/collective/issues/638) require
+independent human review of SHA-256 binding for arbitrary writer-chosen
+prefixes with the 32-byte AEGIS-256 tag, both implementations and their
+selected backends, key and nonce handling, and
+[authentication before plaintext release](https://www.rfc-editor.org/rfc/rfc10032.html#section-9.2).
+Review the combination too: adaptive Brotli before encryption, visible
+metadata and recipient anonymity across grants and revocations with
+ML-KEM-768 and the X-Wing comparison. No known veto is waived.
 
 ## Platform evidence
 
@@ -183,7 +278,7 @@ third-party audit. The 24-byte nonce precedes ciphertext and **one**
   retains 16 bytes and appends another 32. Neither accepts Orion framing.
 
 Do not invent a tag adapter, substitute ordinary encryption or fall
-back to plaintext. AEGIS-256's guarantee under writer-controlled links
-did not clear the [implementation screen](./content-encryption-experiment.md#implementation-screen).
+back to plaintext. The earlier **direct-prefix** AEGIS-256 comparison
+also remains excluded for writer-controlled links.
 The [separate review and qualification gates](../../../../docs/adrs/0040-provisional-algorithm-selection.md#qualification-rollout-and-retirement)
 still apply even if a replacement passes these probes.

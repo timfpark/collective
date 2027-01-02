@@ -4,7 +4,9 @@ Keeping three editions of Sam's synthetic folder on a helper costs
 **1,467 extra bytes with CTX or 1,587 with AEGIS-256**. The number of
 objects and requests stays the same. On this machine AEGIS-256 used
 less processor time than CTX, but it does not offer the same commitment
-for writer-controlled associated data.
+for writer-controlled associated data **when given the prefix directly**.
+All AEGIS measurements here use that original mode, not the
+[hashed prefix proposed for the next trial](#implementation-screen).
 
 **Experiment only.** [DPC-3b](https://github.com/timfpark/collective/issues/604)
 measures two implementations, not a choice of cipher. **Public v1 is
@@ -27,35 +29,63 @@ before supplying it as associated data.
   associated data and message. Its one 32-byte authenticating commitment
   **replaces** the underlying tag. The nonce takes 24 bytes.
 - **`aegis_256`** uses the pure Rust backend with a 32-byte nonce and
-  32-byte authentication tag. [RFC 10032 section 9.1.2](https://www.rfc-editor.org/rfc/rfc10032.html#section-9.1.2)
-  assumes receiver binding for a fixed associated-data, ciphertext and
-  tag tuple. Full commitment requires that the adversary cannot control
-  the associated data. A writer here controls the variable-length link
-  list. Treat this as a speed comparison, **not** full commitment.
+  32-byte authentication tag. With the writer's variable-length links
+  supplied directly, treat this as a speed comparison, **not** evidence
+  of full commitment.
 
-For [DPC-7d](../../../../docs/adrs/0036-private-saves-and-adaptive-compression.md#qualification-and-migration),
-[libsodium's C API](https://doc.libsodium.org/secret-key_cryptography/aead/aegis-256)
-offers a second-language AEGIS-256 comparison. Ordinary XChaCha20-Poly1305
-is **not** an interoperable CTX decoder. A second implementation must
-match the exact CTX instantiation and framing. Neither arm has passed
-independent valid, boundary and rejection vectors. Independent human
-security review remains mandatory for the combination (DPC-5, #544),
-profile selection (DPC-6, #545) and durable freeze (DPC-7d, #546).
+Neither arm has passed independent valid, boundary and rejection vectors.
+[DPC-6a vetoed Orion CTX](./dpc-implementation-path.md#why-veto-ctx).
+Ordinary XChaCha20-Poly1305 cannot read its single 32-byte commitment.
 
 ## Implementation screen
 
-[DPC-6a vetoed Orion CTX for selection](./dpc-implementation-path.md#why-veto-ctx).
-The other interfaces checked do not read its single 32-byte commitment.
-Screen a reviewed replacement before independent review of the combination.
+**2027-01-01, [DPC-6a.1 (#691)](https://github.com/timfpark/collective/issues/691):
+go for a synthetic interoperability probe only.** Recommend AEGIS-256
+with a 32-byte tag and SHA-256 of the prefix. The
+[pinned Rust and C interfaces](./dpc-implementation-path.md#draft-aegis-256-path)
+support these inputs. They have **not** exchanged these objects.
+[ADR 0051](../../../../docs/adrs/0051-aegis-prefix-trial.md) needs human
+review and merge before #722. The durable shortlist remains empty.
+
+**Why this differs from `aegis_256`.** Key commitment means a writer
+cannot make one cited ciphertext open under two different keys.
+[RFC 10032 section 9.1.2](https://www.rfc-editor.org/rfc/rfc10032.html#section-9.1.2)
+(IRTF, Informational, September 2026) assumes receiver binding for a
+fixed `(associated data, ciphertext, tag)` tuple. Its full commitment
+claim for direct input requires that the writer cannot choose the
+associated data. Sorting the links does not take that choice away.
+For arbitrary associated data the RFC describes hashing it first,
+requiring at least 128-bit collision and preimage resistance, and
+explicitly names SHA-256. This is a published option to test, not a
+proof or an audit of this profile. Neither a matching content identifier
+(CID) nor a wrong-key rejection proves commitment.
+
+Both sides must independently hash the exact canonical
+`envelope_version || link_count || sorted links || payload_codec` slice.
+Use only the 32 raw digest bytes as associated data, not hex, a
+reserialization or the hash of the whole object. The 32-byte object
+key stays outside the object. Store `nonce[32] || ciphertext || tag[32]`
+after the prefix. No digest field, custom tag or alternate binding.
+
+**Size check, not a new measurement.** The unchanged [near-limit case](#complete-stored-bytes)
+starts with a 4,194,048-byte first part. The largest [fixture](../../src/filesystem/corpus/content/fixture.rs)
+leaf adds one byte on insert, 22 for the [data entity prefix](../../../../spec/formats/draft-entity-v0.md),
+six for the linkless envelope and codec, and 64 for nonce and tag.
+That gives **4,194,141 bytes**, 163 below the 4 MiB cap, matching the
+old AEGIS length, not its bytes or timings. In general the encrypted
+input must fit `4,194,304 - actual prefix length - 64` bytes. With
+no links that allows 4,194,234 bytes including the entity prefix.
+Test the complete frame at 4,194,304 and reject 4,194,305 on both
+write and read. Do not shrink the fixture or raise the cap.
+
+### Earlier durable exclusions
 
 The [DPC-3 screen](https://github.com/timfpark/collective/issues/543)
 on 2026-12-30 found no qualifying Rust library for Linux and macOS.
 Keep that gate for durable use: require a published, independently
 reviewed suite **and** evidence covering its implementation, not just
 a primitive, test vectors or a specification.
-**Key commitment** means one cited ciphertext cannot open under two
-different keys, even with a malicious publisher. A wrong-key test alone
-cannot establish this. See [ADR 0009](../../../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)
+See [ADR 0009](../../../../docs/adrs/0009-self-describing-cids-and-composable-codecs.md)
 and [ADR 0010](../../../../docs/adrs/0010-read-access-control-key-distribution-and-revocation.md).
 
 These upstream claims and review limits remain in `durable_exclusions`.
@@ -64,7 +94,7 @@ Only the two `unaudited_crate` arms above ran in DPC-3b.
 | Suite and release | Platform and implementation constraints | Evidence and exclusion |
 | --- | --- | --- |
 | AES-256-GCM ([`aes-gcm` 0.11.1](https://docs.rs/aes-gcm/0.11.1/aes_gcm/)) and [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439) ChaCha20-Poly1305 ([`chacha20poly1305` 0.11.0](https://docs.rs/chacha20poly1305/0.11.0/chacha20poly1305/)) | Portable Rust, x86 acceleration. Avoid CPUs with variable-time multiplication. Both take associated data. | The crates cite NCC Group's 2020 implementation review, not an audit of these exact releases. Neither bare suite provides key commitment. |
-| [AEGIS-256](https://www.rfc-editor.org/rfc/rfc10032.html#section-9.1.2), 32-byte tag, [`aegis` 0.9.23](https://docs.rs/crate/aegis/0.9.23) | Native backend by default, `pure-rust` and allocation-free in-place API available. [CI](https://github.com/jedisct1/rust-aegis/blob/master/.github/workflows/ci.yml) includes Linux x86-64 and ARM64. | The RFC documents independent review of the scheme and distinguishes receiver binding from full commitment with variable associated data. No independent review of this implementation verified. Do not add a custom binding step. |
+| [AEGIS-256](https://www.rfc-editor.org/rfc/rfc10032.html#section-9.1.2), direct prefix, 32-byte tag, [`aegis` 0.9.23](https://docs.rs/crate/aegis/0.9.23) | Native backend by default, `pure-rust` and allocation-free in-place API available. | The full commitment condition does not hold for writer-chosen links passed directly. No independent review of this implementation verified. |
 | [XChaCha20-Poly1305-BLAKE2b-256 CTX](https://docs.rs/orion/0.18.2/orion/hazardous/cae/xchacha20poly1305blake2b/), [`orion` 0.18.2](https://docs.rs/crate/orion/0.18.2) | Pure Rust 1.87+, caller buffers and associated data, low-level `no_std` API, [Linux tests](https://github.com/orion-rs/orion/blob/master/.github/workflows/daily_tests.yml). | The published Chan/Rogaway CTX design is not review of this code. Upstream labels the feature experimental and explicitly reports no third-party audit. |
 | [Generic CTX adapter](https://docs.rs/caead/0.0.1/caead/), [`caead` 0.0.1](https://docs.rs/crate/caead/0.0.1) | `no_std`, caller chooses underlying AEAD and digest. No target matrix established. | One 2023 release. No maintained, independently reviewed concrete suite verified. Do not assemble one here. |
 | [C2SP Cobblestone-128 and -256](https://c2sp.org/chunked-encryption), [`cobblestone` 0.3.1](https://docs.rs/crate/cobblestone/0.3.1) and [`purecrypto` 0.10.9](https://docs.rs/crate/purecrypto/0.10.9) | SHA-512 and AES-128/256-GCM, context bound during key derivation. [First](https://github.com/marsavar/cobblestone-rs/blob/main/.github/workflows/ci.yaml) and [second](https://github.com/KarpelesLab/purecrypto/blob/master/.github/workflows/ci.yml) test Linux, macOS and Windows. First requires Rust 1.89+, `getrandom`, feature for 256. | Both disclaim independent human audit. The first reports Wycheproof interoperability tests and partial functional proofs, not independent security review. |

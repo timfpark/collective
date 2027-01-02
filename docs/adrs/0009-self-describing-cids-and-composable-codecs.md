@@ -24,7 +24,8 @@ subsystems:
 
 Status: Accepted; amended 2026-12-26 by
 [ADR 0016](./0016-application-entity-schemas.md); amended 2026-12-26 by
-[ADR 0019](./0019-cli-sessions-and-hosting-consent.md)
+[ADR 0019](./0019-cli-sessions-and-hosting-consent.md);
+amended 2027-01-01 by [ADR 0051](./0051-aegis-prefix-trial.md) (proposed)
 
 Keep **verification identity** in the content identifier (CID) and **decoding
 rules** inside the stored object, splitting responsibility across four layers
@@ -142,6 +143,11 @@ record.
 public CLI preview in memory on same-machine loopback. Durable readers
 still reject draft identifiers; the publication gates and byte formats are
 unchanged.*
+
+*ADR 0051 proposes passing SHA-256 of the exact prefix instead of the
+prefix itself as associated data for one synthetic AEGIS-256 trial.
+Keep the direct-prefix rule for every other encrypted profile. The CID
+still covers the entire raw object.*
 
 ## The long-lived mixed-format problem
 
