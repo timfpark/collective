@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
+
 use super::*;
 
-const CLIP: &str = "archive/clip.bin";
-const ALBUM: &str = "archive/album";
+pub(super) const CLIP: &str = "archive/clip.bin";
+pub(super) const ALBUM: &str = "archive/album";
 
 fn clean(row: &Value, buffers: &[&[u8]]) -> Batch {
     let names: Vec<_> = (0..num(&row["names"]))
@@ -105,9 +107,19 @@ fn every_clean_and_incremental_checkpoint_matches_the_entire_committed_graph() {
             reachable(&batch.root, &batch.objects) == expected,
             "clean {id}"
         );
-        imports.insert(id, (batch, size(&buffers)));
+        assert!(imports.insert(id, (batch, size(&buffers))).is_none());
     }
-    for history in array(&f.manifest["histories"]) {
+    assert_eq!(imports.len(), 11);
+    let histories = array(&f.manifest["histories"]);
+    assert_eq!(
+        histories
+            .iter()
+            .map(|h| array(&h["edits"]).len())
+            .collect::<Vec<_>>(),
+        [15, 6]
+    );
+    let mut compared = BTreeSet::new();
+    for history in histories {
         let (original, len) = &imports[text(&history["from"])];
         let mut length = *len;
         let mut root = original.root.clone();
@@ -125,12 +137,14 @@ fn every_clean_and_incremental_checkpoint_matches_the_entire_committed_graph() {
                 "incremental {step}"
             );
             assert!(actual == reachable(&root, &f.objects), "committed {step}");
+            compared.insert(id);
         }
         assert!(
             reachable(&original.root, &retained) == reachable(&original.root, &original.objects)
         );
         ready(local(&original.root, &retained).read_range(CLIP, 0..10)).unwrap();
     }
+    assert_eq!(compared, imports.keys().copied().collect());
 }
 
 #[test]

@@ -99,6 +99,11 @@ schema, all local fields and visible links before checking the role.
   [history gate](../../src/candidate/tests/history.rs) use the test table
   only. Compare entire reachable CID-to-byte maps after each edit, not
   inventories, counts or digests.
+- [Edition tests](../../src/candidate/tests/editions.rs) retain each
+  public v1 commit by verified links before reading its data root.
+  Only `SchemaSet::UpgradeFixture` knows the extra inline version in the
+  [compatibility probe](../../../../spec/vectors/candidate-public-filesystem-v1/README.md#offline-editions-and-compatibility).
+  Never choose decoders from the fixture or rewrite a citation on read.
 
 ## Membership trial
 

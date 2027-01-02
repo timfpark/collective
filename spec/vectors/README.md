@@ -15,7 +15,7 @@ crates and independent decoders verify against these vectors
 | [`public-object-v1/`](./public-object-v1/README.md) | [`public-object-v1.md`](../formats/public-object-v1.md) | Frozen public bytes, blind relay, mixed schemas, limits, retired identifiers and ordered failures |
 | [`public-history-v1/`](./public-history-v1/README.md) | [`public-history-v1.md`](../formats/public-history-v1.md) | Frozen public commits and archive pages, shared directory bytes, history gaps, bounds, wrong roles and namespaces |
 | [`public-collection-v1/`](./public-collection-v1/README.md) | [`public-collection-v1.md`](../formats/public-collection-v1.md) | Frozen policies, endorsements, heads, Ed25519 inputs, public succession, rotation, gaps, rollback, freshness, conflicts and retired bindings |
-| [`candidate-public-filesystem-v1/`](./candidate-public-filesystem-v1/README.md) | [`candidate-public-filesystem-v1.md`](../formats/candidate-public-filesystem-v1.md) | Test-only public filesystem objects, compact boundary inputs, partial and failed proofs, incremental edits and undo |
+| [`candidate-public-filesystem-v1/`](./candidate-public-filesystem-v1/README.md) | [`candidate-public-filesystem-v1.md`](../formats/candidate-public-filesystem-v1.md) | Test-only public filesystem objects, compact boundaries, partial and failed proofs, exact edit histories, offline commits and mixed-version reads |
 | [`draft-object-v0/`](./draft-object-v0/README.md) | [`draft-object-v0.md`](../formats/draft-object-v0.md) | CIDs, envelopes, codecs, tagged references, opaque test payloads and retired serialization rejection |
 | [`draft-entity-v0/`](./draft-entity-v0/README.md) | [`draft-entity-v0.md`](../formats/draft-entity-v0.md) | Namespaced entity bytes, schema compatibility, canonical prefixes and required links |
 | [`draft-namespaced-library-v0/`](./draft-namespaced-library-v0/README.md) | [`draft-namespaced-library-v0.md`](../formats/draft-namespaced-library-v0.md) | Public and keyed library paths, repeated pages, mentions and exact dispatch errors |
@@ -49,10 +49,12 @@ signature inputs, update traces and policy chain limit offline.
 The [filesystem candidate checks](../README.md#check-the-candidate-public-filesystem)
 use a separate test UUID. The [independent Node.js suite](../verifiers/filesystem.test.mjs)
 and Rust check the same objects, Gear cuts, builds and partial reads.
+The [edition tests](../verifiers/filesystem-history.test.mjs) compare
+every reachable byte after each edit and reopen two cited commits offline.
 Keep the [fixture tests](../verifiers/candidate-public-filesystem.test.mjs)
 separate: their builders and proof helpers are not an independent reader.
 The [conformance record](../README.md#candidate-filesystem-conformance-record)
-does not qualify edit histories, assign a durable schema or promote a draft.
+does not assign a durable schema or promote a draft.
 
 `draft-object-v0`, `draft-entity-v0`, `draft-namespaced-library-v0`,
 `draft-file-v0`, `draft-file-cutoffs-v0`,

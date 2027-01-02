@@ -111,15 +111,21 @@ export class FilesystemWalk {
         }
         return entries;
       }
+      case "file":
       case "range":
         if (target.kind !== "file") requestError("NotFile");
-        return this.range(target.cid, range);
+        return operation === "file" ? Buffer.concat(this.parts(target.cid)) : this.range(target.cid, range);
       default:
         assert.fail(`Unknown operation: ${operation}`);
     }
   }
 
   range(cid, range) {
+    return Buffer.concat(this.parts(cid, { range }));
+  }
+
+  // Edits need the verified byte stream, not one allocation the size of the file.
+  parts(cid, request = {}) {
     const root = this.open(cid, "file");
     if (root.schema === "file-index") {
       const { children, total } = root;
@@ -128,17 +134,21 @@ export class FilesystemWalk {
         children.reduce((sum, child) => sum + child.width, 0) > limits.FileWidth);
     }
     const size = root.total ?? root.content.length;
+    const range = "range" in request ? request.range : [0, size];
     if (!Array.isArray(range) || range.length !== 2) requestError("InvalidRange");
     const [start, end] = range;
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 ||
         start > end || end > size) requestError("InvalidRange");
-    if (start === end) return Buffer.alloc(0);
+    if (start === end) return [];
 
     const pieces = [];
-    const visit = (node, lo, right) => {
+    const cuts = new Map();
+    const visit = (node, id, lo, right) => {
       if (node.content) {
         if (node.schema === "data") {
-          const cut = firstCut(node.content);
+          // Only the cut offset is context-free. Open, charge and check each occurrence.
+          if (!cuts.has(id)) cuts.set(id, firstCut(node.content));
+          const cut = cuts.get(id);
           requireValid(cut === node.content.length || (right && cut === 0));
         }
         pieces.push(node.content.subarray(Math.max(0, start - lo), Math.min(node.content.length, end - lo)));
@@ -153,14 +163,13 @@ export class FilesystemWalk {
         const hi = lo + child.length;
         if (lo < end && start < hi) {
           const next = this.open(child.cid, node.height > 1 ? "file-index" : "data");
-          visit(next, lo, right && i === node.children.length - 1);
+          visit(next, child.cid, lo, right && i === node.children.length - 1);
         }
         lo = hi;
       }
     };
-    visit(root, 0, true);
-    const bytes = Buffer.concat(pieces);
-    requireValid(bytes.length === end - start);
-    return bytes;
+    visit(root, cid, 0, true);
+    requireValid(pieces.reduce((sum, part) => sum + part.length, 0) === end - start);
+    return pieces;
   }
 }

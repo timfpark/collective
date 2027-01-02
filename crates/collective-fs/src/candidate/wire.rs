@@ -12,7 +12,7 @@ use super::{
     Bound, Child, DATA_BYTES, DIRECTORY_ENTRIES, DIRECTORY_HEIGHT, DIRECTORY_NAMES,
     DIRECTORY_WIDTH, DirectoryEntry, Entity, EntryKind, Error, FILE_BYTES, FILE_HEIGHT, FILE_PARTS,
     FILE_WIDTH, FLAT_BYTES, FLAT_PARTS, FS_NS, INDEX_ENTITY, INDEX_RAW, INLINE_BYTES, LEAF_ENTRIES,
-    Manifest, NAME_BYTES, POLICY, Span, add, malformed, validate_name,
+    Manifest, NAME_BYTES, POLICY, SchemaSet, Span, add, malformed, validate_name,
 };
 use crate::RequiredRefs;
 
@@ -51,7 +51,11 @@ impl Entity {
         }
     }
 
-    pub(super) fn decode(reference: &ObjectRef, raw: &[u8]) -> Result<Self, Error> {
+    pub(super) fn decode(
+        reference: &ObjectRef,
+        raw: &[u8],
+        schemas: SchemaSet,
+    ) -> Result<Self, Error> {
         let cid = reference.cid();
         cid.verify_raw_bytes_within_bounds(raw, &BOUNDS, POLICY)
             .map_err(|source| Error::Object { step: 1, source })?;
@@ -79,9 +83,16 @@ impl Entity {
             });
         }
         let (schema, fields) = Schema::decode_public_prefix(bytes)?;
-        if schema.namespace_uuid != FS_NS || schema.schema_version != 1 {
+        if schema.namespace_uuid != FS_NS {
             return Err(schema.unsupported(cid).into());
         }
+        let fields = match (schema.entity_type, schema.schema_version, schemas) {
+            (_, 1, _) => fields,
+            ("inline-file", 2, SchemaSet::UpgradeFixture) => fields
+                .strip_prefix(&[0])
+                .ok_or_else(|| malformed("missing upgrade fixture flag"))?,
+            _ => return Err(schema.unsupported(cid).into()),
+        };
         let mut input = Fields(fields);
         let entity = match schema.entity_type {
             "directory" => Self::Directory(input.entries(false)?),

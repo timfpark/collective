@@ -17,6 +17,12 @@ const FS_NS: [u8; 16] = 0xcd141aa5_c3a7_45ef_9d85_7216e6390c5a_u128.to_be_bytes(
 const POLICY: FormatPolicy = FormatPolicy::DurableOnly;
 
 #[derive(Clone, Copy)]
+enum SchemaSet {
+    Candidate,
+    UpgradeFixture,
+}
+
+#[derive(Clone, Copy)]
 struct Bound {
     field: &'static str,
     max: u64,

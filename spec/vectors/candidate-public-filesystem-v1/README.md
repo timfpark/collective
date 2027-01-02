@@ -12,6 +12,7 @@ Run from the repository root with Node.js 24 and no package install:
 
 ```sh
 node --test spec/verifiers/candidate-public-filesystem.test.mjs
+node --test spec/verifiers/filesystem*.test.mjs
 ./tools/check-spec-conformance
 ```
 
@@ -21,6 +22,9 @@ use [compact builders](../../verifiers/filesystem-fixtures.mjs) and
 examples against the [byte specification](../../formats/candidate-public-filesystem-v1.md),
 not an independent implementation. Do not import these helpers into a
 qualification reader or select a binding table from object bytes.
+The [independent object tests](../../verifiers/filesystem.test.mjs)
+and [edition tests](../../verifiers/filesystem-history.test.mjs) use
+the same examples as [Rust](../../../crates/collective-fs/src/candidate/tests/mod.rs).
 
 ## One object
 
@@ -144,3 +148,42 @@ reachable objects, not leftovers from old roots. Any difference fails;
 counts, hash summaries or a successful range alone do not qualify.
 Repeat from logical inputs with final bindings before any
 [release review](../../../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers).
+
+## Offline editions and compatibility
+
+[editions.json](./editions.json) adds four complete objects as literal
+lowercase `raw_hex` with their full `cid` values. Use the frozen
+[commit encoding](../../formats/public-history-v1.md#commit) and the
+test filesystem table above. Each commit's `id` names its checkpoint.
+Reconstruct each commit from the fields, but reopen it by its cited CID
+from the **original bytes**. Retain only the objects reached through
+verified envelope links, starting afresh for each citation.
+
+- `wide` has no parent. `archive/clip.bin` contains 16,384 copies of
+  `61` hex. `split` appends `7f`, moving those bytes out of the file
+  object into `split-data`. Its parent is the `wide` commit, **not**
+  a link. Neither that commit nor its root is needed to read `split`.
+- Both trees share `archive/album` (`names-257`), all its pages and
+  the empty file also named `.keep`. `archive/album/n0000256` opens
+  empty. `archive/album/n0000255-` is absent only with both edges
+  checked. Remove `leaf-8` and expect `UnavailableLocally` instead.
+- Flip bit zero of the first `split-data` octet: expect local corruption
+  before parsing. Change octet 2 (zero-based) of the `split` commit to
+  `82`: expect a digest mismatch at its citation, then `DraftNotAllowed`
+  at step 2 under the changed bytes' own CID.
+
+`upgrade` is a separate compatibility probe, **not** another candidate
+schema or a released version. Only the explicitly upgraded test reader
+also knows `(FS_NS, inline-file, 2)`. Its fields are `00 || bytes(content)`
+with the same length bound as v1, no children and no trailing bytes.
+The probe writer puts `content_hex` in this `leaf`. Its `root` is a v1
+directory with file `note` pointing to `leaf` and directory `previous`
+pointing to the `wide` **data root**.
+
+Both readers must open `previous/archive/clip.bin` unmodified. Only the
+upgraded reader opens `note`. Flip the extra `00` to `01`: both reject
+the changed bytes at the original CID. Under a matching new CID the
+candidate still reports `UnsupportedSchema` with CID and triple, while
+the upgraded reader reports `MalformedEncoding`. Compare the retained
+bytes before and after successful reads. See the
+[results](../../README.md#offline-edition-compatibility-matrix).
