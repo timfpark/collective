@@ -64,11 +64,22 @@ and task hashes, observed actions, verification and peer counts. Compare
 only like environments. Changes are descriptive, not paired seed results.
 There is no `--control`, human trial or clean-machine qualification.
 
+For [two collections](../../../../scenarios/walkthrough/README.md#compare-two-collections)
+use `--case two-collections-v1` for both collection and validation.
+This is a **new series**, not a change to the Day 1 control. Compare
+`navigation_steps` and `navigation_recovery_steps` only within the same
+owner mode and platform. `walkthrough.commands` holds the observed
+actions, per-source requests, checked roots, output lengths and hashes,
+refusals and visible sharing state. `walkthrough.navigation` groups
+actions and identifies wrong-root attempts, failures and recovery.
+Human comprehension is `null`; scripted completion is not a trial.
+
 `product-evidence trials --template <task>` prints a blank facilitator
 form. `trials --input <json>` checks one form offline and prints a
 sorted-key `human_trial_summary`, **not** a scheduled `product_evidence`
 report. See the [rubric and synthetic example](../../../../scenarios/walkthrough/trials.md).
-For Day 1, match `protocol.task`, `walkthrough_manifest_sha256` and
+For Day 1 and [navigation](../../../../scenarios/walkthrough/trials.md#two-collections),
+match `protocol.task`, `walkthrough_manifest_sha256` and
 `guide_sha256` to the preview's `provenance.context.task` and
 `input_sha256` entries `walkthrough_manifest` and `instructions`.
 Match the platform and tested executable to `walkthrough`, not the

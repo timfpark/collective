@@ -351,7 +351,7 @@ pub(super) struct Row<'a> {
 
 fn observation_input(plan: &Plan) -> &'static str {
     match plan.id {
-        preview::ID => "walkthrough",
+        preview::ID | preview::TWO => "walkthrough",
         access::ID => "access",
         reader::ID => "reader",
         roles::HOLDER => "holder",
@@ -413,6 +413,7 @@ impl<'a> Row<'a> {
                 || matches!(
                     plan.id,
                     preview::ID
+                        | preview::TWO
                         | access::ID
                         | membership::ID
                         | fairness::ID
@@ -476,7 +477,9 @@ impl<'a> Row<'a> {
                     None => input(index, id)?,
                 };
                 match plan.id {
-                    preview::ID => (preview::measure(metric, &sample)?, Some(sample)),
+                    preview::ID | preview::TWO => {
+                        (preview::measure(metric, &sample)?, Some(sample))
+                    }
                     access::ID => (access::measure(metric, &sample)?, Some(sample)),
                     reader::ID => (reader::measure(metric, id, &sample)?, Some(sample)),
                     roles::HOLDER | roles::PUBLISHER => {
@@ -488,7 +491,7 @@ impl<'a> Row<'a> {
             };
             let (state, pair) = inspect(metric, &sample, &mut totals)
                 .map_err(|err| format!("{:?} observation {id}: {err}", metric.key()))?;
-            if plan.id == preview::ID && state == Outcome::Failed {
+            if matches!(plan.id, preview::ID | preview::TWO) && state == Outcome::Failed {
                 // Unlike a missing capture, a failed visit is an observed attempt.
                 totals.checked += 1;
                 totals.eligible += 1;

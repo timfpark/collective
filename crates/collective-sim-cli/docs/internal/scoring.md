@@ -110,6 +110,15 @@ roles, peer checkpoints and verified pages on read. Recompute the sample
 from `walkthrough` before comparing the saved row. A scheduled visit with
 no capture is missing. A failed visit counts as an attempt with no value.
 
+The [navigation schedule](../../src/compare/product/preview/navigation.rs)
+reuses that collector, not the membership benchmark. Match each actor,
+argument, receipt and route to one of four fixed sequences, then check
+the action breakdown against the captured commands. The
+[two-collection task](../../../../scenarios/walkthrough/two-collections.json)
+binds the facilitator step IDs and target bytes. Keep scripted refusals
+separate from observed human wrong turns. Run `cargo test --locked
+-p collective-sim-cli --bin collective-sim-cli two_collections`.
+
 The offline [human trial reducer](../../src/compare/product/trials.rs)
 shares the preview's task, manifest and guide but never dispatches a
 producer or changes its unscheduled human rows. Recount the closed

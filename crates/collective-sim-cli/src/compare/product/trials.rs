@@ -10,8 +10,8 @@ use crate::compare::json_helpers::{
     require_sha256_hex, require_str, require_u64,
 };
 use crate::scorecard::{RatioPair, nearest_rank_index};
+use preview::TWO;
 
-const TWO: &str = "two-collections-v1";
 const LOCAL: &str = "local-editions-v1";
 const DAY1_CAP: u64 = 900;
 const TOPICS: [&str; 4] = ["source", "consent", "persistence", "copy_status"];
@@ -32,19 +32,8 @@ impl Study {
             },
             TWO => Self {
                 task: TWO,
-                manifest: include_bytes!(
-                    "../../../../../scenarios/walkthrough/two-collections.json"
-                ),
-                steps: &[
-                    "join-town",
-                    "join-music",
-                    "open-town",
-                    "open-music",
-                    "find-band",
-                    "leave-town",
-                    "check-music",
-                    "check-notices",
-                ],
+                manifest: preview::TWO_MANIFEST,
+                steps: preview::TWO_STEPS,
             },
             LOCAL => Self {
                 task: LOCAL,
@@ -136,13 +125,14 @@ fn fields<'a>(
 struct Counts {
     actions: u64,
     errors: u64,
+    wrong_root_attempts: u64,
     recoveries: u64,
     help_requests: u64,
     interventions: u64,
 }
 
 impl Counts {
-    fn step(events: &Json) -> Result<Self, Error> {
+    fn step(events: &Json, task: &str) -> Result<Self, Error> {
         let mut counts = Self::default();
         for event in require_array(events, "step")? {
             match event.as_str() {
@@ -150,6 +140,11 @@ impl Counts {
                 Some("error") => {
                     counts.actions += 1;
                     counts.errors += 1;
+                }
+                Some("wrong_root") if task == TWO => {
+                    counts.actions += 1;
+                    counts.errors += 1;
+                    counts.wrong_root_attempts += 1;
                 }
                 Some("recovery") if counts.recoveries < counts.errors => {
                     counts.actions += 1;
@@ -166,19 +161,29 @@ impl Counts {
     fn add(&mut self, step: &Self) {
         self.actions += step.actions;
         self.errors += step.errors;
+        self.wrong_root_attempts += step.wrong_root_attempts;
         self.recoveries += step.recoveries;
         self.help_requests += step.help_requests;
         self.interventions += step.interventions;
     }
 
-    fn json(&self) -> Json {
-        object([
+    fn json(&self, task: &str) -> Json {
+        let mut counts = object([
             ("actions", Json::uint(self.actions)),
             ("errors", Json::uint(self.errors)),
             ("recoveries", Json::uint(self.recoveries)),
             ("help_requests", Json::uint(self.help_requests)),
             ("interventions", Json::uint(self.interventions)),
-        ])
+        ]);
+        if task == TWO
+            && let Json::Object(fields) = &mut counts
+        {
+            fields.insert(
+                "wrong_root_attempts".into(),
+                Json::uint(self.wrong_root_attempts),
+            );
+        }
+        counts
     }
 }
 
@@ -227,7 +232,7 @@ impl Cohort {
         let mut assisted = false;
         let mut all_steps = true;
         for (&id, counts) in &mut self.steps {
-            let step = Counts::step(require_field(steps, id, "steps")?)?;
+            let step = Counts::step(require_field(steps, id, "steps")?, study.task)?;
             all_steps &= step.actions > step.errors;
             assisted |= step.interventions > 0;
             counts.add(&step);
@@ -319,13 +324,13 @@ impl Cohort {
                 "p50_reason",
                 outcome.reason().map_or(Json::Null, Json::string),
             ),
-            ("totals", self.totals.json()),
+            ("totals", self.totals.json(study.task)),
             (
                 "by_step",
                 Json::Object(
                     self.steps
                         .into_iter()
-                        .map(|(k, v)| (k.to_owned(), v.json()))
+                        .map(|(k, v)| (k.to_owned(), v.json(study.task)))
                         .collect(),
                 ),
             ),
@@ -416,10 +421,10 @@ pub(super) fn summarize(input: &str) -> Result<Json, Error> {
         ("source", Json::string(source)),
         (
             "product_evidence_case",
-            if study.task == preview::TASK {
-                Json::string(preview::ID)
-            } else {
-                Json::Null
+            match study.task {
+                preview::TASK => Json::string(preview::ID),
+                TWO => Json::string(TWO),
+                _ => Json::Null,
             },
         ),
         ("protocol", study.protocol()),

@@ -38,9 +38,10 @@ Stage 2 ("Edits & departures") is active (`active_stage = 2`):
   their separate qualification decisions.
   [ADR 0034](../docs/adrs/0034-qualifying-scorecard-dimensions.md) requires
   separate review before enforcing any new measure. The
-  [installed preview walkthrough](../scenarios/walkthrough/README.md#run-the-installed-preview)
-  produces separate advisory evidence. The offline counter checks synthetic
-  actions only. Neither is a human trial or input to Stage 2 `compare`.
+  [first visit](../scenarios/walkthrough/README.md#run-the-installed-preview)
+  and [two-collection navigation](../scenarios/walkthrough/README.md#compare-two-collections)
+  produce separate advisory series. The offline counter checks synthetic
+  actions only. None is a human trial or input to Stage 2 `compare`.
   The [human trial validator](../scenarios/walkthrough/trials.md) reports
   unassisted completion and censored first-page time separately.
 - **Pre-sharding Edit Cost unit:** `shards_changed_per_edit_p50` and

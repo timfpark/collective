@@ -45,7 +45,7 @@ conditions before anyone starts. Use disposable public files only.
 | Task and template name | What to observe |
 | --- | --- |
 | [#209](https://github.com/timfpark/collective/issues/209) [first read](./day1-public.json) `day1-public-first-page-v1` | On one machine, a separate owner shares `town` with `page-07.txt` (`1890` and a newline) and `archive/other.txt` (`unrelated`, no newline). Give the visitor one link. Time from starting installation through the first verified page at the standalone prompt. Check the exact five output bytes and both root receipts against the manifest. Stop timing before asking them to leave and explain a missing name versus an unavailable file. |
-| [#432](https://github.com/timfpark/collective/issues/432) [two collections](./two-collections.json) `two-collections-v1` | Give two links with different page 7s and an independently confirmed `notices` share. Ask for both pages and the band's page in `town/music`. Leave only `town`; check `music` and `notices` still work. Vary prompt order. Record each prompt and position separately: `arm` is `alias_first`, `alias_second`, `navigable_first` or `navigable_second`. Set a positive `cap_s` in advance. No first-page timing. |
+| [#432](https://github.com/timfpark/collective/issues/432) [two collections](./two-collections.json) `two-collections-v1` | Compare pages, leave just the town archive and show who can still read what. Use the [navigation rubric](#two-collections). |
 | [#362](https://github.com/timfpark/collective/issues/362) [local editions](./local-editions.json) `local-editions-v1` | **Template only.** Wait for supported commands, a published guide and [offline recovery evidence](../../docs/adrs/0034-qualifying-scorecard-dimensions.md#existing-work-and-decisions). Save two versions offline without a stray note. Restart, read both without losing a pending edit, then share and withdraw only the correction. The validator refuses results for this reserved task. |
 
 Use one file per task, arm, cap, platform (`linux` or `macos`) and build.
@@ -55,6 +55,53 @@ scoring tool), in lowercase hex. Check the exact file hashes in `protocol`
 against the task and guide used, including whitespace. Never relabel old
 observations after a guide change. Hashes identify inputs, not who ran
 them. Keep `source: "human"` only for timed observations.
+
+## Two collections
+
+Use `product-evidence trials --template two-collections-v1` for #432.
+Match the task, `adr-0008-v1` rubric, [manifest](./two-collections.json),
+published guide, platform, revision and executable with the
+[installed visits](./README.md#compare-two-collections). The manifest
+lists full root identifiers and exact output bytes. Each short file
+below ends in one newline. The only additional file is
+`town/archive/notes.txt`: 1,048,577 ASCII `N` bytes, no newline.
+
+Give two public links from separate publishers on this machine and a
+separately confirmed `notices` share on the reader's account. Give the
+goal in the table above, including finding the town band's page, **not**
+the following facilitator key. Vary which prompt comes first. Record each
+prompt and position separately as `alias_first`, `alias_second`,
+`navigable_first` or `navigable_second`. Set a positive `cap_s` before
+starting. Neither the scripted host nor its shell is an alias-only
+human trial. Do not time this as a first page.
+
+| Step ID | Required observation |
+| --- | --- |
+| `join-town` | The town link and verified town root agree. Count any participant setup here. |
+| `join-music` | The second link verifies a distinct music root. Both names remain listed. |
+| `open-town` | `town/page-07.txt` gives `1890` and the town receipt. |
+| `open-music` | `music/page-07.txt` gives `Waltz` and the music receipt. |
+| `find-band` | `town/music/page-07.txt` gives `Band` and the **town** receipt, not the music join. |
+| `leave-town` | Only `town` closes. Leaving the active location returns to the list, not to `music`. |
+| `check-music` | `music` still opens the same page against the same root. |
+| `check-notices` | Show the same confirmed offer, not reader data. An independent reader still gets `9-12` from `notices/hours.txt` against the notices root. |
+
+Check each file on stdout and its full verification receipt on stderr.
+Count work against the goal being attempted, including each link transfer.
+Use `wrong_root` **instead of** `error` for an action aimed at the wrong
+snapshot, even if the application refuses it. This counts once as an
+action, an error and a `wrong_root_attempts` entry. Record a correction
+under that same goal. Don't enter the script's probes, injected failures
+or another account's actions. Stop on a silent fallback to the wrong
+snapshot; it is a product failure, not just a wrong turn.
+
+Completion requires all eight outcomes. Score understanding separately:
+ask which root supplied each page, who can fetch `notices`, and what
+closing each terminal will stop. The standalone reader and share have
+separate owners. Closing a host client stops neither; closing the host
+stops both. No read donates space, saves an offline copy or proves that
+another durable copy exists. These are predictions to elicit, not answers
+to give volunteers.
 
 ## Record every start
 

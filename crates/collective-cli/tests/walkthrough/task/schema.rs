@@ -21,7 +21,12 @@ pub enum Task {
         target: Target,
         phases: Vec<Phase>,
     },
-    RealMachine {},
+    RealMachine {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        steps: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        targets: Vec<Target>,
+    },
     FutureUnsupported {},
 }
 
