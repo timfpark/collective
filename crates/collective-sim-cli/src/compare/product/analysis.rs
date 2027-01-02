@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use super::plan::Metric;
 use super::report::{Report, Row, in_units, raw};
-use super::{Error, Json, object, reader, resilience, roles, sha256_hex};
+use super::{Error, Json, object, preview, reader, resilience, roles, sha256_hex};
 use crate::compare::exact::build_exact_paired_deltas;
 use crate::compare::{
     DEFAULT_BOOTSTRAP_RESAMPLES, DEFAULT_BOOTSTRAP_SEED, DecimalBound, FULL_ADR_MIN_SEEDS,
@@ -204,6 +204,9 @@ fn describe(row: &Row<'_>) -> String {
 
 fn limitations(id: &str) -> Option<&'static str> {
     match id {
+        preview::TWO => Some(
+            "NEW SERIES: automated two-collection tasks, not the public-preview-v1 first page. No human completion, time or comprehension measured.",
+        ),
         reader::ID => Some(reader::LIMITATIONS),
         roles::HOLDER | roles::PUBLISHER => Some(roles::LIMITATIONS),
         resilience::ID => Some(resilience::LIMITATIONS),

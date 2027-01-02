@@ -549,12 +549,16 @@ same name and checks that only the confirmed share remains fetchable.
 Other checks inject corrupt bytes, exceed the reader's cache
 limit and ask for a cached object back over an outbound connection.
 
-The [two-snapshot walkthrough](../../../../docs/adrs/0028-browsing-joined-collections.md#how-to-check-the-decision)
-uses a separate observer for each publisher. In both ownership modes it
-checks overlapping paths, a failed join, a corrupt final file part and
-an outage. An independent client reads the confirmed `notices` share,
-but its listener returns empty `404` replies for reader-only objects.
-This test is separate from the recorded visitor tasks.
+The [two-snapshot walkthrough](../../../../scenarios/walkthrough/README.md#compare-two-collections)
+records separate host and prompt visits, with and without injected
+failures. [Navigation checks](../../tests/walkthrough/navigation.rs)
+match exact receipts to the task's four targets and drain each loopback
+observer after each checked action. Count pasted links at both the shell
+and prompt boundaries, replacing them with role labels in the report.
+After leaving `town`, check the surviving reader's exact cache charge.
+An independent client reads the confirmed `notices` share, but its
+listener returns empty `404` replies for reader-only objects. Run
+`cargo test --locked -p collective-cli --test walkthrough two_collections`.
 
 ### Two readers and two offers
 

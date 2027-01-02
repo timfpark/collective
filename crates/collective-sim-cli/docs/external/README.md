@@ -57,9 +57,10 @@ Choose the synthetic example, [upload fairness by cohort](./fairness-experiment.
 [simulated reader linkability](./reports.md#simulated-reader-linkability),
 [holder links or publisher origins](./reports.md#simulated-holders-and-publishers),
 [snapshot switching](./membership-experiment.md#compare-revisions) or the
-installed public CLI walkthrough. The separate
-[trial forms](../../../../scenarios/walkthrough/trials.md) are for human
-facilitators. None runs a scorecard suite.
+installed CLI visits for [one](../../../../scenarios/walkthrough/README.md#run-the-installed-preview)
+or [two collections](../../../../scenarios/walkthrough/README.md#compare-two-collections).
+The separate [trial forms](../../../../scenarios/walkthrough/trials.md)
+are for human facilitators. None runs a scorecard suite.
 
 ## Supplemental runs
 

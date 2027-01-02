@@ -4,7 +4,7 @@ use super::*;
 use crate::compare::MetricUnit;
 use crate::scorecard::RatioPair;
 
-fn run(plan: &Plan, control: bool) -> Report<'_> {
+pub(super) fn run(plan: &Plan, control: bool) -> Report<'_> {
     plan.validate().unwrap();
     Report::collect(
         plan,
@@ -17,7 +17,7 @@ fn run(plan: &Plan, control: bool) -> Report<'_> {
     .unwrap()
 }
 
-fn edit<'a>(mut doc: &'a mut Json, path: &str) -> &'a mut Json {
+pub(super) fn edit<'a>(mut doc: &'a mut Json, path: &str) -> &'a mut Json {
     for key in path.split('.') {
         doc = match doc {
             Json::Object(map) => map.get_mut(key).unwrap(),
@@ -132,6 +132,10 @@ fn human_trials_reject_mismatched_conditions_gaps_and_impossible_observations() 
         ("trials.1.elapsed_s", Json::uint(901)),
         ("trials.1.steps.open", Json::Array(vec![])),
         (
+            "trials.1.steps.open",
+            Json::parse(r#"["wrong_root", "recovery"]"#).unwrap(),
+        ),
+        (
             "trials.1.steps.join",
             Json::Array(vec![Json::string("recovery")]),
         ),
@@ -170,7 +174,24 @@ fn human_trials_never_pool_navigation_or_score_the_future_editions_template() {
     rows.truncate(1);
     *edit(&mut input, "attempts_started") = Json::uint(1);
     *edit(&mut input, "trials.0.steps") = edit(&mut two, "trials.0.steps").clone();
-    let mut result = trial_summary(&input);
+    *edit(&mut input, "trials.0.steps.find-band") =
+        Json::parse(r#"["wrong_root", "recovery"]"#).unwrap();
+    let mut report = trials::summarize(&input.to_canonical_compact().unwrap()).unwrap();
+    assert_eq!(
+        edit(&mut report, "product_evidence_case").as_str(),
+        Some("two-collections-v1")
+    );
+    let mut result = edit(&mut report, "summary").clone();
+    assert_eq!(
+        edit(&mut result, "by_step.find-band.actions").as_u64(),
+        Some(2)
+    );
+    for count in ["errors", "recoveries", "wrong_root_attempts"] {
+        assert_eq!(
+            edit(&mut result, &format!("totals.{count}")).as_u64(),
+            Some(1)
+        );
+    }
     assert_eq!(
         edit(&mut result, "human_completion_rate").as_f64(),
         Some(1.0)
@@ -880,7 +901,7 @@ fn retained_access_lost_positive_is_counted_and_fails_the_advisory_run() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn visit_fixture() -> Json {
+pub(super) fn visit_fixture() -> Json {
     let manifest = include_bytes!("../../../../../scenarios/walkthrough/day1-public.json");
     let commands = Json::parse(
         r#"[
