@@ -142,9 +142,11 @@ fn activity(
     manifest: &ScenarioManifest,
     id: usize,
     bps: u64,
+    departure: Option<u64>,
 ) -> Result<HostActivity, Error> {
     let start = manifest.windows.t_warm_ns();
     let end = manifest.windows.t_end_ns();
+    let until = departure.unwrap_or(end);
     let at = InstantNs::from_nanos;
     let mut online = Vec::new();
     let mut cursor = start;
@@ -153,14 +155,14 @@ fn activity(
             return Err(GAP.into());
         };
         if hosts.contains(&id) {
-            if cursor < outage.sleep_at_ns {
-                online.push(at(cursor)..at(outage.sleep_at_ns));
+            if cursor < outage.sleep_at_ns.min(until) {
+                online.push(at(cursor)..at(outage.sleep_at_ns.min(until)));
             }
             cursor = cursor.max(outage.sleep_at_ns + outage.duration_ns);
         }
     }
-    if cursor < end {
-        online.push(at(cursor)..at(end));
+    if cursor < until {
+        online.push(at(cursor)..at(until));
     }
     let spans = require_array(require_field(row, "upload_spans", "host")?, "upload_spans")?;
     if online.len() + spans.len() > MAX_SPANS_PER_HOST {
@@ -203,12 +205,13 @@ fn activity(
     })
 }
 
-fn host(
+pub(in crate::compare::product) fn checked_load(
     manifest: &ScenarioManifest,
     links: &LinkProfileConfig,
     id: usize,
     load: &Json,
-    wire: &Json,
+    ingress_bytes: u64,
+    pinned_count: u64,
 ) -> Result<Load, Error> {
     let spec = &manifest.hosts.honest_hosts[id];
     let cohort = spec.cohort.as_deref().ok_or(GAP)?;
@@ -222,16 +225,17 @@ fn host(
         .participating_hosts
         .contains(&id);
     let row = require_object(load, "host")?;
-    let activity = activity(row, manifest, id, bps)?;
-    let window = Window::measure(&activity, bps, activity.start, activity.end)?;
-    let split = require_object(wire, "stage2_wire")?;
-    let w = |key| require_u64(split, key, "stage2_wire");
-    if split.len() != 5
-        || w("host")? != id as u64
-        || w("control_tx_bytes")?.checked_add(w("payload_tx_bytes")?) != Some(window.egress_bytes)
-    {
-        return Err(format!("{GAP}: Stage 2 wire for host {id}").into());
+    let mut departure = None;
+    for wave in &manifest.departures {
+        let HostSelectionSpec::Explicit(hosts) = &wave.selection else {
+            return Err(GAP.into());
+        };
+        if hosts.contains(&id) {
+            departure = Some(wave.at_ns);
+        }
     }
+    let activity = activity(row, manifest, id, bps, departure)?;
+    let window = Window::measure(&activity, bps, activity.start, activity.end)?;
     // Rebuild every F1 field, including eligibility, from the fixed roster,
     // power schedule, initial pins and independently metered wire charges.
     let host = Load {
@@ -244,16 +248,47 @@ fn host(
             budget_bytes: spec.storage_budget_bytes,
         },
         activity,
-        end_state: HostState::Running,
+        end_state: if departure.is_some() {
+            HostState::Departed
+        } else {
+            HostState::Running
+        },
         measured: window,
-        ingress_bytes: w("control_rx_bytes")?
-            .checked_add(w("payload_rx_bytes")?)
-            .ok_or(GAP)?,
-        pinned_count: u64::from(manifest.dataset.initial_holder_hosts().contains(&id)),
+        ingress_bytes,
+        pinned_count,
         pinned_evictions: require_u64(row, "pinned_evictions", "host")?,
     };
     if host.json(id as u64) != *load {
         return Err(format!("{GAP}: host {id}").into());
+    }
+    Ok(host)
+}
+
+fn host(
+    manifest: &ScenarioManifest,
+    links: &LinkProfileConfig,
+    id: usize,
+    load: &Json,
+    wire: &Json,
+) -> Result<Load, Error> {
+    let split = require_object(wire, "stage2_wire")?;
+    let w = |key| require_u64(split, key, "stage2_wire");
+    let host = checked_load(
+        manifest,
+        links,
+        id,
+        load,
+        w("control_rx_bytes")?
+            .checked_add(w("payload_rx_bytes")?)
+            .ok_or(GAP)?,
+        u64::from(manifest.dataset.initial_holder_hosts().contains(&id)),
+    )?;
+    if split.len() != 5
+        || w("host")? != id as u64
+        || w("control_tx_bytes")?.checked_add(w("payload_tx_bytes")?)
+            != Some(host.measured.egress_bytes)
+    {
+        return Err(format!("{GAP}: Stage 2 wire for host {id}").into());
     }
     Ok(host)
 }

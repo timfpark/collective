@@ -328,7 +328,9 @@ Join [verified read receipts](../../src/runner/workload.rs) to the
 traffic ledger by sequence, not completion order. The [measurements](../../src/traffic/resilience/measure.rs)
 check charges against Stage 2, remaining slots against live permits and
 online time against the sender bill before projecting the same D5 ranks.
-Compare the entire result on fresh replay. Run the [command checks](../external/resilience-experiment.md)
+The standalone command replays each arm. The [product registration](./scoring.md#register-product-evidence)
+replays the entire draw instead, including the no-fault control. Compare
+observations and trace fingerprints before scoring. Run the [command checks](../external/resilience-experiment.md)
 and negative controls explicitly:
 
 ```sh

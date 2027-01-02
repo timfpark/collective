@@ -114,6 +114,11 @@ on different connections. Each seed has one sender bill per profile.
 Utilization rates divide used by available capacity, not completed by
 eligible hosts. A host that served nothing can still be eligible.
 
+For `resilience-v1`, [compare the same readers with and without interruptions](./resilience-experiment.md#score-the-pairs).
+Each build supplies its own clean run. `product-evidence compare` pairs
+the changes from clean across builds, not one build's clean reads with
+another's interrupted reads.
+
 For `membership-v1`, [compare a switch between two snapshots](./membership-experiment.md#compare-revisions)
 at fixed population and arm. The separate SCM report compares arms on
 the same build and includes fault costs, contention and stress stops.

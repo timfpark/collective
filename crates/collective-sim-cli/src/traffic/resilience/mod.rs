@@ -22,7 +22,9 @@ use crate::runner::{Experiment, run_single_seed_inner};
 use crate::scorecard::{NANOS_PER_SEC as SECOND, SIMULATOR_VERSION, SeedRunResult};
 use crate::stage2::fairness;
 use crate::suite::SuiteTier;
-use fixture::{Condition, Draw};
+pub(crate) use fixture::{Condition, Draw, workload};
+pub(crate) use measure::SERVICE_TARGET;
+pub(crate) use service::ISOLATION_WINDOW;
 use service::Service;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -109,14 +111,31 @@ impl Pass {
     }
 }
 
-fn paired(draw: &Draw) -> Result<Json, Error> {
+#[derive(Clone, Copy)]
+pub(crate) enum Replay {
+    PerArm,
+    /// Product evidence compares the whole draw on two fresh passes. Save
+    /// the identical no-fault observations once, referenced by their digest.
+    WholeDraw,
+}
+
+pub(crate) fn paired(draw: &Draw, replay: Replay) -> Result<Json, Error> {
     let inputs = draw.inputs();
-    let clean = Pass::replayed(draw, Condition::Clean)?;
+    let observe = |condition| match replay {
+        Replay::PerArm => Pass::replayed(draw, condition),
+        Replay::WholeDraw => Pass::run(draw.clone(), condition),
+    };
+    let clean = observe(Condition::Clean)?;
     let mut arms = BTreeMap::new();
     for (label, condition) in Condition::PAIRED {
-        let arm = Pass::replayed(draw, condition)?;
+        let arm = observe(condition)?;
         clean.check_pair(&arm, condition == Condition::Clean)?;
-        arms.insert(label.into(), arm.record()?);
+        let record = if matches!(replay, Replay::WholeDraw) && condition == Condition::Clean {
+            object([("replay_sha256", digest(&arm.evidence)?)])
+        } else {
+            arm.record()?
+        };
+        arms.insert(label.into(), record);
     }
     let roots = clean
         .run
@@ -132,6 +151,28 @@ fn paired(draw: &Draw) -> Result<Json, Error> {
         ("clean", clean.record()?),
         ("paired", Json::Object(arms)),
     ]))
+}
+
+pub(crate) fn unsupported() -> Json {
+    Json::Array(
+        [
+            "standard_20_percent_mix",
+            "stream_stall_trickle_and_non_completion",
+            "inbound_and_stream_permit_timing",
+            "floods",
+            "false_claims",
+            "shared_storage_identities_and_replica_independence",
+            "blocked_bootstrap_and_bridges",
+            "targeted_dataset_suppression",
+            "private_and_capability_encrypted_workloads",
+            "authorization_and_downgrade_audits",
+            "persistent_connections_and_bans",
+            "passive_observers_and_privacy_audits",
+            "protected_stress_mixes",
+        ]
+        .map(Json::string)
+        .to_vec(),
+    )
 }
 
 fn check_draws(tier: SuiteTier, seeds: &[u64]) -> Result<(), Error> {
@@ -159,7 +200,7 @@ fn collect(tier: SuiteTier) -> Result<Json, Error> {
         let mut observed = Vec::new();
         for (&seed, workload) in seeds.iter().zip(&workloads) {
             let draw = Draw::freeze(seed, workload, &profile)?;
-            draws.push(paired(&draw).map_err(|e| format!("{name}/{seed}: {e}"))?);
+            draws.push(paired(&draw, Replay::PerArm).map_err(|e| format!("{name}/{seed}: {e}"))?);
             observed.push(draw.seed);
         }
         check_draws(tier, &observed)?;
@@ -194,28 +235,7 @@ fn collect(tier: SuiteTier) -> Result<Json, Error> {
         ),
         ("profiles", Json::Array(profiles)),
         ("scope", Json::string("synthetic_public_d6_inputs_only")),
-        (
-            "unsupported_adr_0012",
-            Json::Array(
-                [
-                    "standard_20_percent_mix",
-                    "stream_stall_trickle_and_non_completion",
-                    "inbound_and_stream_permit_timing",
-                    "floods",
-                    "false_claims",
-                    "shared_storage_identities_and_replica_independence",
-                    "blocked_bootstrap_and_bridges",
-                    "targeted_dataset_suppression",
-                    "private_and_capability_encrypted_workloads",
-                    "authorization_and_downgrade_audits",
-                    "persistent_connections_and_bans",
-                    "passive_observers_and_privacy_audits",
-                    "protected_stress_mixes",
-                ]
-                .map(Json::string)
-                .to_vec(),
-            ),
-        ),
+        ("unsupported_adr_0012", unsupported()),
     ]))
 }
 

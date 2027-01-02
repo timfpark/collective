@@ -12,22 +12,17 @@ mod tests;
 use std::collections::BTreeMap;
 
 use super::plan::{Metric, Plan, Schedule, Source, Suite};
-use super::{Error, Json, digest, object, profile, sha256_hex};
+use super::{Error, Json, digest, fraction, gcd, object, profile, sha256_hex};
 use crate::compare::{MetricDirection, MetricUnit};
 use crate::config::LoadedLinkProfile;
 use crate::scorecard::{NANOS_PER_SEC, SIMULATOR_VERSION};
 use crate::stage2::fairness::Load;
 
+pub(super) use audit::checked_load;
+
 pub(super) const ID: &str = "fairness-v1";
 pub(crate) const COHORTS: [&str; 5] = fixture::COHORTS;
 const BITS_NS_PER_BYTE: u128 = 8 * NANOS_PER_SEC as u128;
-
-fn gcd(mut a: u128, mut b: u128) -> u128 {
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    a
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Measure {

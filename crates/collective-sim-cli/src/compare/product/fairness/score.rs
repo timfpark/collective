@@ -5,22 +5,9 @@ use std::collections::BTreeMap;
 
 use collective_sim::HostId;
 
-use super::{BITS_NS_PER_BYTE, Error, Json, Measure, Metric, gcd, object, rolling};
+use super::{BITS_NS_PER_BYTE, Error, Json, Measure, Metric, fraction, object, rolling};
 use crate::scorecard::{RatioPair, nearest_rank_index};
 use crate::stage2::fairness::Load;
-
-// Reduce only after taking exact products. Never round to whole seconds,
-// available bytes or a displayed percentage to fit the product contract.
-fn fraction(n: u128, d: u128) -> Result<RatioPair, Error> {
-    if d == 0 {
-        return Err("missing fairness denominator".into());
-    }
-    let divisor = gcd(n, d);
-    Ok(RatioPair::new(
-        (n / divisor).try_into()?,
-        (d / divisor).try_into()?,
-    ))
-}
 
 fn pair(p: RatioPair) -> Json {
     Json::Array(vec![Json::uint(p.numerator), Json::uint(p.denominator)])

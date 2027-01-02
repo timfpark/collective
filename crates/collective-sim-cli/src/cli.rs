@@ -461,7 +461,7 @@ pub fn usage_text() -> &'static str {
        --json-out <path>          Optional output path for canonical JSON comparison record\n  \
        --allow-rebaseline-audit   Permit provenance drift for explicit re-baseline audits\n\n\
      Product evidence (opt-in, separate from compare):\n  \
-       --case <id>                synthetic-v1, synthetic-v2, public-preview-v1, access-revocation-v1, reader-privacy-v1, membership-v1 or fairness-v1\n  \
+       --case <id>                synthetic-v1, synthetic-v2, public-preview-v1, access-revocation-v1, reader-privacy-v1, membership-v1, fairness-v1 or resilience-v1\n  \
        --control                  Produce the synthetic control instead of the change\n  \
        --baseline-case <id>       Validate the reference against a previous registered plan\n\n\
      Record options:\n  \

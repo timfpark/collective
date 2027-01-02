@@ -10,6 +10,7 @@ mod plan;
 mod preview;
 mod reader;
 mod report;
+mod resilience;
 mod synthetic;
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,7 @@ use crate::config::sha256_hex;
 use crate::evidence::{MAX_RECORD_BYTES, code_revision, save};
 use crate::experiment::object;
 use crate::json::JsonValue as Json;
+use crate::scorecard::RatioPair;
 
 use plan::{Case, Plan, Suite};
 use report::{Build, Report};
@@ -32,6 +34,25 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 fn digest(value: &Json) -> Result<String, Error> {
     Ok(sha256_hex(value.to_canonical_compact()?.as_bytes()))
+}
+
+fn gcd(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+// Reduce only after taking exact products, never by rounding to display units.
+fn fraction(n: u128, d: u128) -> Result<RatioPair, Error> {
+    if d == 0 {
+        return Err("missing measurement denominator".into());
+    }
+    let divisor = gcd(n, d);
+    Ok(RatioPair::new(
+        (n / divisor).try_into()?,
+        (d / divisor).try_into()?,
+    ))
 }
 
 fn profile(name: &str) -> Result<&'static str, Error> {

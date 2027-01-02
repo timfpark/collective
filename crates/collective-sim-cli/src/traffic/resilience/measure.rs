@@ -12,7 +12,7 @@ use crate::config::{EditTargetSpec, HostSelectionSpec};
 use crate::scorecard::{RatioPairU128, SeedRunResult};
 use crate::traffic::{Attempt, Ledger, Origin, Outcome, report::Report};
 
-const SERVICE_TARGET: u64 = 2 * SECOND;
+pub(crate) const SERVICE_TARGET: u64 = 2 * SECOND;
 
 #[derive(Default)]
 struct Reads {
