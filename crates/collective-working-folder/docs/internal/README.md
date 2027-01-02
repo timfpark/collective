@@ -1,7 +1,8 @@
 # Working-folder internals
 
 The [registry](../../src/lib.rs) keeps live directory handles and reopens
-locations without following links. Reject overlapping registrations,
+locations without following links. `Directory::location()` is evidence
+only while the caller retains the handle. Reject overlapping registrations,
 including the account directory, even below exclusions. Check each
 component before descent. Files in the tree never configure the registry.
 
@@ -16,7 +17,8 @@ component before descent. Files in the tree never configure the registry.
   never build a partial writable catalog from individual successes.
 - [Catalog](../../src/catalog.rs): Check the binding revision, saved
   base and [pending tip](../../../collective-storage/src/pending.rs)
-  against the ordered receipts. Numbers can skip forward; a receipt
+  against the ordered receipts. Use `History::revision()` rather than
+  inferring it from an edition number. Numbers can skip forward; a receipt
   can't disappear. Each commit has its own pin. Verify its parent
   against the expected base, then walk the union of data graphs using
   only verified visible links.

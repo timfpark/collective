@@ -23,6 +23,10 @@ enable it in an application or use it on an account store.
   process holds the account lock. Share the handle and hold the host's
   write gate across a batch. Changes are live until `flush` makes them
   durable together. Dropping the owner does not flush.
+- On a clean handle `preflight_puts` checks a whole batch of distinct
+  object, pin and metadata records without staging them. It charges net
+  logical growth and probes peak disk space, including recovery. Keep
+  the gate through the actual puts and flush. Later I/O can still fail.
 - Use `FsLocalStore::lock` to acquire a `LockedAccount` before provider
   lookup. `has_store` distinguishes an empty directory from an existing
   store or abandoned files. Consume the lock with `open` or

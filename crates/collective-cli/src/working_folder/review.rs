@@ -6,16 +6,21 @@ mod base;
 use std::collections::BTreeMap;
 use std::{fmt, io};
 
-use collective_fs::draft::file::MAX_INLINE_BYTES;
-use collective_fs::draft::snapshot::Snapshot;
+use collective_fs::public_v1::build::{Batch, Input, SnapshotLimits, build_snapshot};
 use collective_object::Cid;
 use collective_runtime::CancellationToken;
 use rustix::fs::Stat;
 
 use super::{Directory, Error, Registry, WorkingFolder};
-use crate::import::{self, Entries, Scan, ScanError};
+use crate::import::{Entries, Scan, ScanError, ScanLimits};
 
 pub use base::{Base, BaseError};
+
+// Review budgets are per tree, not format limits or encoded storage charges.
+const LIMITS: SnapshotLimits = SnapshotLimits {
+    max_entries: 4_096,
+    max_content_bytes: 16 << 20,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
@@ -95,10 +100,16 @@ impl Source<'_> {
 /// handle for the entire review. No session or working file holds this state.
 pub struct Review<'a> {
     source: Source<'a>,
-    expected_base: Option<Cid>,
     changes: BTreeMap<String, Change>,
+    frozen: Frozen,
+}
+
+/// The owner keeps the original catalog and directory handles alongside
+/// these bytes while the caller decides, without holding the write gate.
+pub(crate) struct Frozen {
+    expected_base: Option<Cid>,
     scan: Scan,
-    snapshot: Snapshot,
+    snapshot: Batch,
 }
 
 pub trait ReviewFolder {
@@ -136,22 +147,42 @@ impl ReviewFolder for Registry {
             caller,
             cancel,
         };
-        let scan = Scan::read(source.folder.root_handle(), &|path, stat| {
+        let limits = ScanLimits {
+            included: LIMITS,
+            directory: LIMITS.max_entries + source.folder.exclusions().len(),
+        };
+        let scan = Scan::read(source.folder.root_handle(), limits, &|path, stat| {
             source.include(path, stat)
         })
         .map_err(|e| source.failure(e))?;
-        let snapshot = import::build(scan.entries()).map_err(|error| Error::Inaccessible {
+        let paths: Vec<_> = scan
+            .entries()
+            .map(|(path, file)| (path, file.as_deref()))
+            .collect();
+        let entries: Vec<_> = paths
+            .iter()
+            .map(|(path, file)| match file {
+                Some(_) => Input::File {
+                    path,
+                    buffers: file.as_slice(),
+                },
+                None => Input::Directory { path },
+            })
+            .collect();
+        let snapshot = build_snapshot(&entries, LIMITS).map_err(|_| Error::Inaccessible {
             path: source.folder.root().to_owned(),
-            source: error,
+            source: io::Error::new(io::ErrorKind::InvalidData, "invalid public v1 snapshot"),
         })?;
         let changes = compare(base.entries, &scan);
         source.check()?;
         Ok(Review {
             source,
-            expected_base: base.commit,
             changes,
-            scan,
-            snapshot,
+            frozen: Frozen {
+                expected_base: base.commit,
+                scan,
+                snapshot,
+            },
         })
     }
 }
@@ -162,27 +193,58 @@ impl Review<'_> {
     }
 
     pub fn expected_base(&self) -> Option<&Cid> {
-        self.expected_base.as_ref()
+        self.frozen.expected_base.as_ref()
     }
 
     pub fn changes(&self) -> &BTreeMap<String, Change> {
         &self.changes
     }
 
+    pub(crate) fn freeze(self) -> Frozen {
+        self.frozen
+    }
+
     /// Supply a fresh base under the owner's save gate. Compare the commit,
     /// not just the data root: a different commit may name the same files.
     /// This is not an OS lock. Edits after verification stay pending.
-    pub fn revalidate(self, current: Base) -> Result<Snapshot, Error> {
-        self.source.check()?;
+    pub fn revalidate(self, current: Base) -> Result<Batch, Error> {
+        self.frozen.revalidate(
+            self.source.registry,
+            self.source.caller,
+            current,
+            self.source.cancel,
+        )
+    }
+}
+
+impl Frozen {
+    pub(crate) fn root(&self) -> &Cid {
+        &self.snapshot.root
+    }
+
+    pub(crate) fn revalidate(
+        self,
+        registry: &Registry,
+        caller: &Directory,
+        current: Base,
+        cancel: CancellationToken,
+    ) -> Result<Batch, Error> {
+        let source = Source {
+            registry,
+            folder: registry.require(caller)?,
+            caller,
+            cancel,
+        };
+        source.check()?;
         if current.commit != self.expected_base {
-            return Err(Error::BaseChanged(self.folder().root().to_owned()));
+            return Err(Error::BaseChanged(source.folder.root().to_owned()));
         }
         self.scan
-            .verify(self.folder().root_handle(), &|path, stat| {
-                self.source.include(path, stat)
+            .verify(source.folder.root_handle(), &|path, stat| {
+                source.include(path, stat)
             })
-            .map_err(|e| self.source.failure(e))?;
-        self.source.check()?;
+            .map_err(|e| source.failure(e))?;
+        source.check()?;
         Ok(self.snapshot)
     }
 }
@@ -213,7 +275,7 @@ fn compare(mut base: Entries, scan: &Scan) -> BTreeMap<String, Change> {
 
 fn comparison(old: &[u8], new: &[u8]) -> Option<String> {
     fn text(bytes: &[u8]) -> Option<&str> {
-        if bytes.len() > MAX_INLINE_BYTES {
+        if bytes.len() > 4_096 {
             return None;
         }
         str::from_utf8(bytes).ok().filter(|s| {

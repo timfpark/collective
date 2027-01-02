@@ -3,11 +3,15 @@
 //! unexpected input during work cancels it, never authorizes a retry.
 
 use super::*;
+use sha2::{Digest, Sha256};
 
 pub(super) const HEADER: [u8; 4] = [b'A', VERSION, 0, 0];
 const CREATED: u8 = b'V';
 const DELETED: u8 = b'D';
 const PUBLISHER: u8 = b'P';
+const SAVE: u8 = b'S';
+// Two sets of 4,096 paths, up to 4,096 exclusions, and bounded comparisons.
+const MAX_SAVE_REVIEW: usize = 64 << 20;
 const REVIEW: Duration = Duration::from_secs(300);
 pub(super) const WINDOW: Duration = Duration::from_secs(900);
 
@@ -22,6 +26,7 @@ pub(crate) enum VaultQuestion {
 pub(crate) enum StorageQuestion {
     Vault(VaultQuestion),
     Publisher(Vec<u8>),
+    Save(Vec<u8>),
 }
 
 impl Attachment {
@@ -63,6 +68,7 @@ impl StorageClient {
             let mut tag = self.0.read_u8().await?;
             // At most one review and two vault changes.
             for _ in 0..3 {
+                let mut binding = None;
                 let question = match tag {
                     CREATED => StorageQuestion::Vault(VaultQuestion::Created),
                     DELETED => StorageQuestion::Vault(VaultQuestion::Deleted),
@@ -75,10 +81,18 @@ impl StorageClient {
                         self.0.read_exact(&mut body).await?;
                         StorageQuestion::Publisher(body)
                     }
+                    SAVE => {
+                        let body = read_save_review(&mut self.0).await?;
+                        binding = Some(Sha256::digest(&body));
+                        StorageQuestion::Save(body)
+                    }
                     _ => break,
                 };
                 let answer = connected(&mut self.0, confirm(question)).await??;
                 self.0.write_u8(u8::from(answer)).await?;
+                if answer && let Some(binding) = binding {
+                    self.0.write_all(&binding).await?;
+                }
                 tag = self.0.read_u8().await?;
             }
             let mut frame = vec![tag];
@@ -87,6 +101,24 @@ impl StorageClient {
         })
         .await?
     }
+}
+
+async fn read_save_review(stream: &mut UnixStream) -> io::Result<Vec<u8>> {
+    let length = stream.read_u32().await? as usize;
+    if !(1..=MAX_SAVE_REVIEW).contains(&length) {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let mut body = Vec::new();
+    while body.len() < length {
+        let size = usize::from(stream.read_u16().await?);
+        if size != MAX_BODY.min(length - body.len()) {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let start = body.len();
+        body.resize(start + size, 0);
+        stream.read_exact(&mut body[start..]).await?;
+    }
+    Ok(body)
 }
 
 impl Confirmation<'_> {
@@ -132,11 +164,74 @@ impl Confirmation<'_> {
         self.question_answer().await
     }
 
+    /// A positive answer must name the entire review on this exchange.
+    /// Neither a prefix nor a queued bare "yes" authorizes the write.
+    pub(crate) async fn save_review(&mut self, review: &[u8]) -> io::Result<bool> {
+        if !(1..=MAX_SAVE_REVIEW).contains(&review.len()) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        self.0.write_u8(SAVE).await?;
+        self.0.write_u32(review.len() as u32).await?;
+        for frame in review.chunks(MAX_BODY) {
+            self.0.write_u16(frame.len() as u16).await?;
+            self.0.write_all(frame).await?;
+        }
+        if !self.question_answer().await? {
+            return Ok(false);
+        }
+        let mut binding = [0; 32];
+        timeout(DEADLINE, self.0.read_exact(&mut binding)).await??;
+        if binding != <[u8; 32]>::from(Sha256::digest(review)) {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(true)
+    }
+
     async fn question_answer(&mut self) -> io::Result<bool> {
         match timeout(REVIEW, self.0.read_u8()).await?? {
             0 => Ok(false),
             1 => Ok(true),
             _ => Err(ErrorKind::InvalidData.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_truncated_or_oversized_save_frame_never_reaches_confirmation() {
+        for (total, size) in [
+            (MAX_BODY + 1, MAX_BODY + 1),
+            (MAX_SAVE_REVIEW + 1, 1),
+            (2, 2),
+        ] {
+            let (mut client, mut owner) = UnixStream::pair().unwrap();
+            owner.write_u32(total as u32).await.unwrap();
+            owner.write_u16(size as u16).await.unwrap();
+            owner.write_u8(1).await.unwrap();
+            owner.shutdown().await.unwrap();
+            assert!(read_save_review(&mut client).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn eof_and_a_yes_for_a_different_review_are_not_approval() {
+        for answer in [false, true] {
+            let (mut client, mut owner) = UnixStream::pair().unwrap();
+            let show = async { Confirmation(&mut owner).save_review(b"whole tree").await };
+            let reply = async {
+                assert_eq!(client.read_u8().await.unwrap(), SAVE);
+                assert_eq!(read_save_review(&mut client).await.unwrap(), b"whole tree");
+                if answer {
+                    client.write_u8(1).await.unwrap();
+                    client.write_all(&Sha256::digest(b"other")).await.unwrap();
+                }
+                client.shutdown().await.unwrap();
+            };
+            let (result, ()) = tokio::join!(show, reply);
+            assert!(result.is_err());
         }
     }
 }

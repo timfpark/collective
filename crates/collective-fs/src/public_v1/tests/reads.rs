@@ -213,6 +213,29 @@ fn full_walk_checks_shared_paths_and_charges_repeated_occurrences() {
     }
     let batch = writer.finish(root);
     ready(local(&batch.root, &batch.objects).verify_tree()).unwrap();
+    let mut capture = local(&batch.root, &batch.objects);
+    let limits = SnapshotLimits {
+        max_entries: 510,
+        max_content_bytes: 256 * 6,
+    };
+    let paths = ready(capture.read_snapshot(limits)).unwrap();
+    assert_eq!(paths.len(), 510);
+    assert_eq!(paths.values().flatten().count(), 256);
+    for short in [
+        SnapshotLimits {
+            max_entries: 509,
+            ..limits
+        },
+        SnapshotLimits {
+            max_content_bytes: 256 * 6 - 1,
+            ..limits
+        },
+    ] {
+        assert_eq!(
+            ready(capture.read_snapshot(short)).unwrap_err().source,
+            ReadError::ResourceLimit
+        );
+    }
     let mut reader = Reader::new(
         batch.root.clone(),
         Limits {
@@ -222,6 +245,26 @@ fn full_walk_checks_shared_paths_and_charges_repeated_occurrences() {
         async |key: &Cid| Ok::<_, ()>(Bytes::Local(batch.objects[key].as_slice())),
     );
     assert_eq!(ready(reader.verify_tree()), Err(ReadError::ResourceLimit));
+}
+
+#[test]
+fn snapshot_rejects_an_oversized_file_before_fetching_any_data() {
+    let mut writer = Writer::default();
+    let file = writer.file(&[&[0; 16_385]]).unwrap();
+    let root = writer.directory([numbered(1, &file)]).unwrap();
+    let batch = writer.finish(root);
+    let mut reader = Reader::new(batch.root.clone(), LIMITS, async |key: &Cid| {
+        assert!(key == &batch.root || key == &file);
+        Ok::<_, ()>(Bytes::Local(batch.objects[key].as_slice()))
+    });
+    let limits = SnapshotLimits {
+        max_entries: 1,
+        max_content_bytes: 16_384,
+    };
+    assert_eq!(
+        ready(reader.read_snapshot(limits)).unwrap_err().source,
+        ReadError::ResourceLimit
+    );
 }
 
 #[test]

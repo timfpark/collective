@@ -40,6 +40,14 @@ pub(crate) enum Failure {
     Mismatch,
     Corrupt,
     UnknownOutcome,
+    SaveTerminal,
+    SaveDeclined,
+    SaveInput,
+    SaveLimit,
+    SaveNote,
+    SaveChanged,
+    SaveConflict,
+    NothingChanged,
     PublisherTerminal,
     SavedSelection,
     PublisherConflict,
@@ -184,8 +192,26 @@ impl Failure {
                 "CorruptLocalData: local verification failed. Stop writes and recover from a known good copy."
             }
             Self::UnknownOutcome => {
-                "Outcome unknown. Preserve the store and key. Reopen with collective storage status and verify the recorded outcome before retrying. Keep writes blocked if uncertain."
+                "Outcome unknown. Preserve the store and key. Reopen with collective storage status and verify the recorded outcome and history before retrying. Keep writes and garbage collection blocked if uncertain."
             }
+            Self::SaveTerminal => {
+                "Review the whole working folder in a terminal. No piped approval."
+            }
+            Self::SaveDeclined => "Save declined. Files unchanged.",
+            Self::SaveInput => {
+                "Cannot verify the complete working folder. Check the original volume, folder, filenames and permissions. Review again."
+            }
+            Self::SaveLimit => {
+                "Review exceeds 4,096 entries or 16 MiB of file contents per tree. Nothing saved."
+            }
+            Self::SaveNote => "The local note must fit in 4,096 UTF-8 bytes.",
+            Self::SaveChanged => {
+                "The folder or saved edition changed. Check the current history and review again."
+            }
+            Self::SaveConflict => {
+                "Save operation already used or mismatched. Check the recorded edition before starting a new review."
+            }
+            Self::NothingChanged => "Nothing changed. No new edition.",
             Self::SavedSelection => {
                 "Cannot verify the registered folder and saved selection. Check the original location, edition and directory."
             }

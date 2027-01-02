@@ -297,6 +297,75 @@ fn independent_stores_reblind_records_and_leave_no_clear_data_in_the_wal_or_data
 }
 
 #[test]
+fn preflight_charges_the_whole_batch_without_staging_a_prefix() {
+    use async_io::block_on;
+    use collective_storage::{LocalStore, StoreRecord};
+
+    let (cid, value) = object(&vec![1; 300 << 10]);
+    let ns = MetadataNamespace::from_static("catalog");
+    let limit = value.len() as u64
+        + pin_record_bytes(&cid)
+        + metadata_entry_bytes(&ns, b"tip", b"new").unwrap();
+    let puts = [
+        StoreRecord {
+            key: RecordKey::Object(cid.clone()),
+            value: value.clone(),
+        },
+        StoreRecord {
+            key: RecordKey::Pin(cid.clone()),
+            value: Arc::from([]),
+        },
+        StoreRecord {
+            key: RecordKey::Metadata(ns.clone(), b"tip".as_slice().into()),
+            value: b"new".as_slice().into(),
+        },
+    ];
+    with_account(|account, _| {
+        let keys = provider();
+        let mut store =
+            ObjectStore::create_confirmed(account, &keys, Limits::new(limit, 4 << 20)).unwrap();
+        store.put_object(&cid, value.clone()).unwrap();
+        store
+            .put_metadata(&ns, b"tip", b"x".as_slice().into())
+            .unwrap();
+        store.flush().unwrap();
+        let store = FsLocalStore::new(store);
+        let before = block_on(store.storage_usage()).unwrap();
+        store.preflight_puts(&puts).unwrap();
+        let mut over = puts.clone();
+        over[2].value = b"new!".as_slice().into();
+        assert!(matches!(
+            store.preflight_puts(&over),
+            Err(LocalStoreError::CapacityExceeded { budget_bytes, .. }) if budget_bytes == limit
+        ));
+        assert_eq!(block_on(store.storage_usage()).unwrap(), before);
+        assert!(!block_on(store.is_pinned(&cid)).unwrap());
+    });
+    with_account(|account, _| {
+        let keys = provider();
+        let limits = Limits::new(16 << 20, 2 << 20);
+        let store =
+            FsLocalStore::new(ObjectStore::create_confirmed(account, &keys, limits).unwrap());
+        store.preflight_puts(&puts).unwrap();
+        let (other, value) = object(&vec![2; 300 << 10]);
+        let mut both = puts.to_vec();
+        both.push(StoreRecord {
+            key: RecordKey::Object(other),
+            value,
+        });
+        assert!(matches!(
+            store.preflight_puts(&both),
+            Err(LocalStoreError::CapacityExceeded { budget_bytes, .. }) if budget_bytes == limits.disk.budget_bytes()
+        ));
+        assert!(
+            !block_on(store.storage_usage())
+                .unwrap()
+                .has_unflushed_changes
+        );
+    });
+}
+
+#[test]
 fn exact_logical_budget_counts_a_future_pin_one_shared_object_and_net_metadata_growth() {
     with_account(|account, _| {
         let provider = provider();

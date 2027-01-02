@@ -10,6 +10,7 @@ use std::ops::Range;
 
 use collective_object::{Cid, ObjectBounds, ObjectError, ObjectRef};
 
+use super::build::SnapshotLimits;
 use super::{Child, Entity, EntryKind, Error, POLICY, SchemaSet, Span, malformed, path_components};
 use crate::RequiredRefs;
 pub use directory::Listing;
@@ -63,6 +64,23 @@ pub struct Target {
     pub cid: Cid,
 }
 
+/// Every path below the selected root. `None` is a directory, including
+/// empty ones; an empty byte vector is an empty regular file.
+pub type Snapshot = BTreeMap<String, Option<Vec<u8>>>;
+
+#[derive(Debug)]
+pub struct SnapshotError<E> {
+    /// Root-relative path being checked. The empty path denotes the root.
+    pub path: String,
+    pub source: ReadError<E>,
+}
+
+struct Capture {
+    remaining: SnapshotLimits,
+    path: String,
+    entries: Snapshot,
+}
+
 pub struct Reader<F> {
     root: Cid,
     limits: Limits,
@@ -84,6 +102,7 @@ where
         }
     }
 
+    #[cfg(test)]
     pub(super) fn with_schemas(mut self, schemas: SchemaSet) -> Self {
         self.schemas = schemas;
         self
@@ -146,7 +165,29 @@ where
     /// contents in memory. Point, window and range reads do not imply this.
     pub async fn verify_tree(&mut self) -> Result<(), ReadError<E>> {
         let mut walk = self.walk();
-        walk.verify_directory(walk.root, 0, 0).await
+        walk.verify_directory(walk.root, 0, 0, None).await
+    }
+
+    /// Materialize a complete verified tree, or nothing. In addition to
+    /// traversal limits, charge names and file lengths on every occurrence
+    /// before descending, even for repeated references to the same CID.
+    pub async fn read_snapshot(
+        &mut self,
+        limits: SnapshotLimits,
+    ) -> Result<Snapshot, SnapshotError<E>> {
+        let mut walk = self.walk();
+        let mut capture = Capture {
+            remaining: limits,
+            path: String::new(),
+            entries: Snapshot::new(),
+        };
+        walk.verify_directory(walk.root, 0, 0, Some(&mut capture))
+            .await
+            .map_err(|source| SnapshotError {
+                path: capture.path,
+                source,
+            })?;
+        Ok(capture.entries)
     }
 }
 

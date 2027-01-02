@@ -93,6 +93,15 @@ pub(crate) fn token(keys: &Keys, key: &RecordKey) -> Result<LookupToken> {
     keys.token(&frame(key, &[]))
 }
 
+pub(crate) fn sealed_len(record: &StoreRecord) -> Result<usize> {
+    let (_, ns, name) = parts(&record.key);
+    FRAME_OVERHEAD
+        .checked_add(ns.len())
+        .and_then(|n| n.checked_add(name.len()))
+        .and_then(|n| n.checked_add(record.value.len()))
+        .ok_or_else(corrupt)
+}
+
 pub(crate) fn seal(keys: &Keys, context: RecordContext, record: &StoreRecord) -> Result<Arc<[u8]>> {
     if let RecordKey::Object(cid) = &record.key {
         cid.verify_raw_bytes_with_policy(&record.value, FormatPolicy::DurableOnly)
@@ -107,7 +116,7 @@ pub(crate) fn seal(keys: &Keys, context: RecordContext, record: &StoreRecord) ->
     let mut location = Zeroizing::new([0; 9]);
     location[0] = kind(context.purpose);
     location[1..].copy_from_slice(&context.checkpoint.revision.to_be_bytes());
-    let mut sealed = vec![0; LOCATOR_LEN + OVERHEAD + plain.len()];
+    let mut sealed = vec![0; sealed_len(record)?];
     let (locator, body) = sealed.split_at_mut(LOCATOR_LEN);
     keys.encrypt(
         RecordPurpose::Control,

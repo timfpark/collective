@@ -1,6 +1,8 @@
 # Using working folders
 
-Capture `Directory::current()` in the caller. Use `Registry::resolve`
+Capture `Directory::current()` in the caller. Keep it open while an
+attached owner reopens and compares both parts of `Directory::location()`
+(physical path and device/inode pair). Use `Registry::resolve`
 to find the enclosing folder. Only `Ok(None)` means outside. Always
 review from the registered root, not the caller's subdirectory.
 Pass the checked root handle and entry filter to the
@@ -58,12 +60,14 @@ The preview CLI does not open this catalog or offer a rebind command.
    a new review. Keep the original request: the same owner can reuse its
    graph check after reauthenticating an unchanged inventory. Otherwise
    preparation walks the retained graphs again.
-3. The save coordinator must reserve space, stage the verified graph,
+3. The [save coordinator](../../../collective-cli/docs/internal/README.md#saving-and-recovering)
+   must check space, stage the verified graph,
    commit, returned pin and all metadata puts, then flush once. Hold
    the gate through success or isolation of the failed batch. On a lost
    reply recover the store and call `Catalog::open` for a full check
-   before using `History::outcome` for the exact request. Never replay
-   it automatically.
+   before using `History::outcome` for the exact request. After restart
+   match the operation, folder, expected revision, base and proposed
+   commit against the authenticated receipts. Never replay automatically.
 
 This is not a save command or a filesystem encoder. No catalog operation
 opens a listener, joins a collection or grants permission to share.

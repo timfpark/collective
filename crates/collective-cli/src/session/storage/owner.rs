@@ -7,11 +7,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, sync_channel};
 
 use collective_runtime::CancellationToken;
+use collective_storage::{LocalStore, StoreRecord};
 use collective_storage_fs::PrivateLocation;
 use tokio::sync::{Mutex, mpsc};
 
 use super::{
-    Action, Change, Failure, Job, Outcome, Report, Target, Terminal, disk::Disk, publisher,
+    Action, Change, Failure, Job, Outcome, Report, Target, Terminal, disk::Disk, publisher, save,
 };
 use crate::control::{Confirmation, Rejection, Reply, VaultQuestion};
 
@@ -30,6 +31,13 @@ pub(super) trait AccountStoreBackend: Send + Sync {
 
 pub(super) trait Handle: Send {
     fn verify(&self, target: &Target) -> Outcome;
+    fn store_id(&self) -> Result<[u8; 16], Failure>;
+    fn local(&self) -> &dyn LocalStore;
+    fn preflight(&self, puts: &[StoreRecord]) -> Result<(), Failure>;
+    #[cfg(test)]
+    fn staged(&self, _key: &collective_storage::RecordKey) -> Result<(), Failure> {
+        Ok(())
+    }
     fn rotate(&self, job: &Job, work: &Work) -> Outcome;
     fn retire(self: Box<Self>, job: &Job, work: &Work) -> Result<(), Failure>;
     fn publisher(
@@ -44,6 +52,7 @@ pub(super) enum Question {
     #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
     Vault(VaultQuestion),
     Publisher(Box<publisher::Review>),
+    Save(Box<save::Review>),
     // Local-only recovery prompts never cross IPC.
     Recovery(String),
 }
@@ -111,6 +120,7 @@ impl<T: Terminal> Dialog for T {
         match question {
             Question::Vault(change) => self.saved(change).await,
             Question::Publisher(review) => review.ask(self).await,
+            Question::Save(review) => review.ask(self).await,
             Question::Recovery(_) => Err(io::ErrorKind::InvalidData.into()),
         }
     }
@@ -128,6 +138,10 @@ impl Dialog for Confirmation<'_> {
                 let body = serde_json::to_vec(&review).map_err(|_| io::ErrorKind::InvalidData)?;
                 self.publisher_review(&body).await
             }
+            Question::Save(review) => {
+                let body = serde_json::to_vec(&review).map_err(|_| io::ErrorKind::InvalidData)?;
+                self.save_review(&body).await
+            }
             Question::Recovery(_) => Err(io::ErrorKind::InvalidData.into()),
         }
     }
@@ -137,6 +151,11 @@ struct Active {
     target: Target,
     handle: Box<dyn Handle>,
     cancel: CancellationToken,
+}
+
+pub(super) enum Step {
+    Done(Report),
+    Review(Box<save::Review>, Box<save::Pending>),
 }
 
 pub(crate) struct Account {
@@ -184,6 +203,30 @@ impl Account {
     }
 
     pub(super) async fn execute(&self, job: Job, caller: &mut impl Dialog) -> io::Result<Outcome> {
+        let job = Arc::new(job);
+        let mut approved = None;
+        loop {
+            match self.phase(job.clone(), caller, approved.take()).await? {
+                Err(error) => return Ok(Err(error)),
+                Ok(Step::Done(report)) => return Ok(Ok(report)),
+                Ok(Step::Review(review, pending)) => {
+                    // The handle is back in the slot. Neither the write gate
+                    // nor its cancellation guard can span the caller's prompt.
+                    if !caller.confirm(Question::Save(review)).await? {
+                        return Ok(Err(Failure::SaveDeclined));
+                    }
+                    approved = Some(pending);
+                }
+            }
+        }
+    }
+
+    async fn phase(
+        &self,
+        job: Arc<Job>,
+        caller: &mut impl Dialog,
+        approved: Option<Box<save::Pending>>,
+    ) -> io::Result<Result<Step, Failure>> {
         let Ok(mut slot) = self.slot.clone().try_lock_owned() else {
             return Ok(Err(Failure::Busy));
         };
@@ -212,7 +255,7 @@ impl Account {
         let backend = self.backend.clone();
         let worker = tokio::task::spawn_blocking(move || {
             let work = Work { cancel, question };
-            let result = access(current, backend.as_ref(), job, &work);
+            let result = access(current, backend.as_ref(), &job, approved, &work);
             // Drop the handle before releasing the gate on a cancelled task.
             (result, slot)
         });
@@ -278,7 +321,9 @@ impl Account {
                         .map_err(|_| io::ErrorKind::Interrupted)?;
                     super::prompt::yes(&answer)
                 }
-                Question::Publisher(_) => return Err(io::ErrorKind::InvalidData.into()),
+                Question::Publisher(_) | Question::Save(_) => {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
             };
             reply
                 .send(approved)
@@ -299,23 +344,24 @@ impl Account {
 fn access(
     current: Option<Active>,
     backend: &dyn AccountStoreBackend,
-    job: Job,
+    job: &Job,
+    approved: Option<Box<save::Pending>>,
     work: &Work,
-) -> Result<(Report, Option<Active>), Failure> {
+) -> Result<(Step, Option<Active>), Failure> {
     work.check()?;
     let active = match current {
         Some(active) => active,
         None => {
-            let handle = match backend.open(&job, work)? {
+            let handle = match backend.open(job, work)? {
                 Opened::Ready(handle) => handle,
                 Opened::Absent if matches!(job.action, Action::Verify { .. }) => {
-                    return Ok((Report::Absent, None));
+                    return Ok((Step::Done(Report::Absent), None));
                 }
                 Opened::Absent => return Err(Failure::Missing),
                 Opened::RetirementFinished
                     if matches!(job.action, Action::Change(Change::Retire, _)) =>
                 {
-                    return Ok((Report::Retired, None));
+                    return Ok((Step::Done(Report::Retired), None));
                 }
                 Opened::RetirementFinished => return Err(Failure::Retiring),
             };
@@ -333,18 +379,31 @@ fn access(
     let report = match &job.action {
         Action::Prepare(_) => Report::Prepared,
         Action::Verify { .. } => verified,
-        Action::Change(Change::Rotate, _) => active.handle.rotate(&job, work)?,
+        Action::Change(Change::Rotate, _) => active.handle.rotate(job, work)?,
         Action::Change(Change::Retire, _) => {
-            active.handle.retire(&job, work)?;
-            return Ok((Report::Retired, None));
+            active.handle.retire(job, work)?;
+            return Ok((Step::Done(Report::Retired), None));
         }
         Action::Publisher(request) => {
-            let status = active.handle.publisher(&job, request, work)?;
+            let status = active.handle.publisher(job, request, work)?;
             work.check()?;
             active.handle.verify(&active.target)?;
             Report::Publisher(status)
         }
+        Action::Save(request) => {
+            if matches!(verified, Report::ReadOnly { .. }) {
+                return Err(Failure::Pending);
+            }
+            let step = tokio::runtime::Handle::current().block_on(save::execute(
+                &job.target,
+                active.handle.as_ref(),
+                request,
+                approved,
+                work,
+            ))?;
+            return Ok((step, Some(active)));
+        }
     };
     work.check()?;
-    Ok((report, Some(active)))
+    Ok((Step::Done(report), Some(active)))
 }

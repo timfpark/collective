@@ -7,7 +7,7 @@ use super::super::{
     COMPONENTS, DIRECTORY_ENTRIES, DirectoryEntry, Entity, EntryKind, Error, LEAF_ENTRIES,
     PATH_BYTES, Span, add, malformed,
 };
-use super::{Bytes, Parts, ReadError, Target, Walk};
+use super::{Bytes, Capture, Parts, ReadError, Target, Walk, charge};
 
 enum Page {
     Root(Cid),
@@ -252,9 +252,13 @@ where
         root: &Cid,
         depth: u64,
         bytes: u64,
+        mut capture: Option<&mut Capture>,
     ) -> Result<(), ReadError<E>> {
         let mut stack = vec![(Pages::new(root), depth, bytes)];
         while let Some((pages, depth, bytes)) = stack.last_mut() {
+            if let Some(tree) = capture.as_deref_mut() {
+                tree.path.truncate(*bytes as usize);
+            }
             let Some(entry) = pages.next(self).await? else {
                 stack.pop();
                 continue;
@@ -264,12 +268,34 @@ where
             let bytes = PATH_BYTES
                 .check(*bytes + u64::from(depth > 1) + entry.name.len() as u64)
                 .map_err(invalid)?;
+            if let Some(tree) = capture.as_deref_mut() {
+                if !tree.path.is_empty() {
+                    tree.path.push('/');
+                }
+                tree.path.push_str(&entry.name);
+                tree.remaining.max_entries = tree
+                    .remaining
+                    .max_entries
+                    .checked_sub(1)
+                    .ok_or(ReadError::ResourceLimit)?;
+            }
             let cid = entry.child.cid();
             match entry.kind {
-                EntryKind::Directory => stack.push((Pages::new(cid), depth, bytes)),
+                EntryKind::Directory => {
+                    if let Some(tree) = capture.as_deref_mut() {
+                        tree.entries.insert(tree.path.clone(), None);
+                    }
+                    stack.push((Pages::new(cid), depth, bytes));
+                }
                 EntryKind::File => {
                     let mut file = Parts::open(self, cid, None).await?;
-                    while file.next(self).await?.is_some() {}
+                    if let Some(tree) = capture.as_deref_mut() {
+                        charge(&mut tree.remaining.max_content_bytes, file.range.end)?;
+                        let contents = file.collect(self).await?;
+                        tree.entries.insert(tree.path.clone(), Some(contents));
+                    } else {
+                        while file.next(self).await?.is_some() {}
+                    }
                 }
             }
         }

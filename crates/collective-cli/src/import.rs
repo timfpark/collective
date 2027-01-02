@@ -10,7 +10,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use collective_fs::draft::directory::{MAX_ENTRIES, validate_name};
-use collective_fs::draft::file::MAX_FILE_BYTES;
 use collective_fs::draft::snapshot::{Snapshot, SnapshotEntry, SnapshotLimits, build_snapshot};
 use collective_fs::draft::{MAX_PATH_BYTES, MAX_PATH_COMPONENTS};
 use collective_object::{FormatPolicy, ObjectError};
@@ -22,6 +21,18 @@ use crate::session::STORE_BYTES;
 pub(crate) const LIMITS: SnapshotLimits = SnapshotLimits {
     max_entries: 4_096,
     max_content_bytes: STORE_BYTES,
+};
+
+#[derive(Clone, Copy)]
+pub(crate) struct ScanLimits {
+    pub included: SnapshotLimits,
+    /// Bound the directory stream, including names checked before exclusions.
+    pub directory: usize,
+}
+
+const PREVIEW: ScanLimits = ScanLimits {
+    included: LIMITS,
+    directory: MAX_ENTRIES,
 };
 
 /// Verified relative names in display order. `None` denotes a directory,
@@ -52,7 +63,7 @@ pub(crate) fn capture(path: &Path) -> io::Result<Capture> {
     // path without following links. Never import through a resolved alias.
     let resolved = path.canonicalize()?;
     unchanged(&original, &fstat(open_root(&resolved)?)?)?;
-    let scan = Scan::read(&root, &include_all).map_err(|error| error.source)?;
+    let scan = Scan::read(&root, PREVIEW, &include_all).map_err(|error| error.source)?;
     let entries = scan
         .inputs
         .into_iter()
@@ -105,6 +116,7 @@ struct Input {
 pub(crate) struct Scan {
     root: Stat,
     inputs: BTreeMap<String, Input>,
+    limits: ScanLimits,
 }
 
 /// The path is for local review only. The public preview still reports just
@@ -161,20 +173,21 @@ impl DirHandle<'_> {
 }
 
 impl Scan {
-    pub(crate) fn read(root: &File, include: &Include<'_>) -> Result<Self, ScanError> {
-        let scan = Self::collect(root, LIMITS, include)?;
+    pub(crate) fn read(
+        root: &File,
+        limits: ScanLimits,
+        include: &Include<'_>,
+    ) -> Result<Self, ScanError> {
+        let scan = Self::collect(root, limits, include)?;
         scan.verify(root, include)?;
         Ok(scan)
     }
 
-    fn collect(
-        root: &File,
-        limits: SnapshotLimits,
-        include: &Include<'_>,
-    ) -> Result<Self, ScanError> {
+    fn collect(root: &File, limits: ScanLimits, include: &Include<'_>) -> Result<Self, ScanError> {
         let mut scan = Self {
             root: fstat(root).map_err(at(""))?,
             inputs: BTreeMap::new(),
+            limits,
         };
         walk(root, limits, include, |path, input| {
             if scan.inputs.insert(path.to_owned(), input).is_some() {
@@ -197,7 +210,7 @@ impl Scan {
             .iter()
             .map(|(path, input)| (path.as_str(), input))
             .collect();
-        walk(root, LIMITS, include, |path, input| {
+        walk(root, self.limits, include, |path, input| {
             let previous = pending.remove(path).ok_or_else(changed)?;
             unchanged(&previous.stat, &input.stat)?;
             if previous.bytes != input.bytes {
@@ -214,10 +227,11 @@ impl Scan {
 
 fn walk(
     root: &File,
-    mut remaining: SnapshotLimits,
+    limits: ScanLimits,
     include: &Include<'_>,
     mut visit: impl FnMut(&str, Input) -> io::Result<()>,
 ) -> Result<(), ScanError> {
+    let mut remaining = limits.included;
     let mut dirs: Vec<DirNode> = Vec::new();
     let mut pending: Vec<PendingDir> = Vec::new();
     let mut current = Some((None::<usize>, String::new(), 0usize, DirHandle::Root(root)));
@@ -229,7 +243,7 @@ fn walk(
         }
         // Drain and close the directory stream before opening children so deep
         // trees keep a small constant number of open file descriptors.
-        let entries = read_entries(parent.as_file(), &prefix, depth, &mut remaining)?;
+        let entries = read_entries(parent.as_file(), &prefix, depth, limits.directory)?;
         let mut next_dir: Option<(PendingDir, File)> = None;
 
         for entry in entries {
@@ -308,6 +322,10 @@ fn read_entry(
     if !include(&entry.path, &stat)? {
         return Ok(None);
     }
+    remaining.max_entries = remaining
+        .max_entries
+        .checked_sub(1)
+        .ok_or_else(too_many_entries)?;
     let kind = FileType::from_raw_mode(stat.st_mode);
     let child = open_child(parent, &entry.name, kind)?;
     unchanged(&stat, &fstat(&child)?)?;
@@ -330,7 +348,7 @@ fn read_entries(
     parent: &File,
     prefix: &str,
     depth: usize,
-    remaining: &mut SnapshotLimits,
+    max_names: usize,
 ) -> Result<Vec<DirEntry>, ScanError> {
     let mut entries = Vec::new();
     let mut names = BTreeSet::new();
@@ -351,13 +369,9 @@ fn read_entries(
         } else {
             format!("{prefix}/{name}")
         };
-        if entries.len() == MAX_ENTRIES || remaining.max_entries == 0 {
-            return Err(at(path)(io::Error::new(
-                ErrorKind::InvalidData,
-                "too many entries",
-            )));
+        if entries.len() == max_names {
+            return Err(at(path)(too_many_entries()));
         }
-        remaining.max_entries -= 1;
         validate_name(name).map_err(invalid).map_err(at(&path))?;
         // Check collisions before exclusions can hide one of the names.
         if !names.insert(name.to_ascii_lowercase()) {
@@ -413,7 +427,7 @@ fn step_dir(parent: &File, entry: &DirNode) -> io::Result<File> {
 
 fn read_file(file: &File, size: i64, remaining: &mut SnapshotLimits) -> io::Result<Vec<u8>> {
     let size = u64::try_from(size).map_err(|_| changed())?;
-    if size > MAX_FILE_BYTES || size > remaining.max_content_bytes {
+    if size > remaining.max_content_bytes {
         return Err(io::Error::new(
             ErrorKind::FileTooLarge,
             "snapshot content too large",
@@ -426,6 +440,10 @@ fn read_file(file: &File, size: i64, remaining: &mut SnapshotLimits) -> io::Resu
         return Err(changed());
     }
     Ok(bytes)
+}
+
+fn too_many_entries() -> io::Error {
+    io::Error::new(ErrorKind::FileTooLarge, "too many entries")
 }
 
 fn unchanged(before: &Stat, after: &Stat) -> io::Result<()> {

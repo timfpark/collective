@@ -88,6 +88,7 @@ impl Entity {
         }
         let fields = match (schema.entity_type, schema.schema_version, schemas) {
             (_, 1, _) => fields,
+            #[cfg(test)]
             ("inline-file", 2, SchemaSet::UpgradeFixture) => fields
                 .strip_prefix(&[0])
                 .ok_or_else(|| malformed("missing upgrade fixture flag"))?,

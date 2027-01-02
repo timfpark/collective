@@ -91,6 +91,7 @@ where
                         entry.child.cid(),
                         parents.len() as u64 + 1,
                         (path.len() - name.len() + to.len()) as u64,
+                        None,
                     )
                     .await?;
                 }

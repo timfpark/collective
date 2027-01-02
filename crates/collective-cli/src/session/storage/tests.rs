@@ -2,6 +2,7 @@
 //! The memory crash model owns the scripted item; locks and IPC are real.
 
 mod publishing;
+mod saving;
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -181,6 +182,7 @@ struct Fixture {
     vault: Arc<Vault>,
     memory: Arc<ProtectedMemoryStore>,
     signers: Arc<publishing::Signers>,
+    saves: Arc<Mutex<saving::Probe>>,
     opens: AtomicUsize,
     interactive: AtomicBool,
 }
@@ -206,6 +208,7 @@ impl Fixture {
             vault,
             memory: Arc::new(memory),
             signers: Arc::default(),
+            saves: Arc::default(),
             opens: AtomicUsize::default(),
             interactive: AtomicBool::default(),
         })
@@ -261,8 +264,10 @@ impl Fixture {
 
 struct MemoryHandle {
     memory: Arc<ProtectedMemoryStore>,
+    local: Arc<dyn collective_storage::LocalStore>,
     vault: Arc<Vault>,
     signers: Arc<publishing::Signers>,
+    saves: Arc<Mutex<saving::Probe>>,
     store_id: [u8; 16],
     _lock: Lease,
 }
@@ -274,6 +279,22 @@ impl Drop for MemoryHandle {
 }
 
 impl Handle for MemoryHandle {
+    fn store_id(&self) -> Result<[u8; 16], Failure> {
+        Ok(self.store_id)
+    }
+
+    fn local(&self) -> &dyn collective_storage::LocalStore {
+        self.local.as_ref()
+    }
+
+    fn preflight(&self, puts: &[collective_storage::StoreRecord]) -> Result<(), Failure> {
+        self.saves.lock().unwrap().preflight(puts)
+    }
+
+    fn staged(&self, key: &collective_storage::RecordKey) -> Result<(), Failure> {
+        self.saves.lock().unwrap().staged(key)
+    }
+
     fn publisher(
         &self,
         job: &Job,
@@ -343,8 +364,10 @@ impl AccountStoreBackend for Fixture {
         };
         Ok(Opened::Ready(Box::new(MemoryHandle {
             memory: self.memory.clone(),
+            local: self.memory.store(),
             vault: self.vault.clone(),
             signers: self.signers.clone(),
+            saves: self.saves.clone(),
             store_id: checkpoint.identity.store,
             _lock: lock,
         })))
@@ -356,6 +379,7 @@ struct Screen {
     input: VecDeque<String>,
     text: String,
     pause: Option<oneshot::Sender<()>>,
+    ticket: Option<save::Ticket>,
 }
 
 impl Screen {
@@ -376,6 +400,10 @@ impl Screen {
 }
 
 impl Terminal for Screen {
+    fn approved_save(&mut self, ticket: save::Ticket) {
+        assert!(self.ticket.replace(ticket).is_none());
+    }
+
     async fn ask(&mut self, message: &str) -> Result<String, Error> {
         self.text.push_str(message);
         if message.contains("reopen the saved vault")

@@ -1,16 +1,15 @@
 //! Application-side entity contracts for the read-only filesystem.
 //!
-//! Callers supply exact object bytes by CID to [`draft::reader`] or in-memory
-//! entries for [`draft::snapshot`] construction. Only applications know which
-//! schemas they understand and which references are required (ADR 0016).
+//! Select [`public_v1`] for durable editions or [`draft`] for the disposable
+//! preview. Only applications know which schemas they understand and which
+//! references are required (ADR 0016).
 
 use std::fmt;
 
 use collective_object::{Cid, FaultAttribution, ObjectError, ObjectRef};
 
 pub mod draft;
-#[cfg(test)]
-mod public_v1;
+pub mod public_v1;
 
 pub use collective_object::Schema;
 
