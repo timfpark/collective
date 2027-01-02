@@ -2,17 +2,17 @@
 import { strict as assert } from "node:assert";
 import objectTable from "../vectors/public-object-v1/bindings.json" with { type: "json" };
 import historyTable from "../vectors/public-history-v1/bindings.json" with { type: "json" };
-import bindings from "../vectors/candidate-public-filesystem-v1/bindings.json" with { type: "json" };
+import bindings from "../vectors/public-filesystem-v1/bindings.json" with { type: "json" };
 import { binary, text, u } from "./fixtures.mjs";
 import { PublicReader, VerificationError } from "./public.mjs";
 
 export const core = new PublicReader(objectTable, historyTable);
-export const namespace = "cd141aa5c3a745ef9d857216e6390c5a";
+export const namespace = "7e16ab78b862400fba510c6fba685005";
 export const types = [
   "directory", "directory-leaf", "directory-index", "inline-file", "flat-file", "file-index", "data",
 ];
 assert.deepEqual(bindings, {
-  table_version: 1, status: "test-only", object_bindings: "../public-object-v1/bindings.json",
+  table_version: 1, status: "frozen-on-approved-merge", object_bindings: "../public-object-v1/bindings.json",
   symbols: { FS_NS: namespace },
   schemas: Object.fromEntries(types.map(type => [type, { type, version: "1" }])),
 });

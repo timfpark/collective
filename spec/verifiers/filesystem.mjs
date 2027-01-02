@@ -10,7 +10,7 @@ export const filesystemBounds = {
   IndexRawBytes: 2_048, IndexEntityBytes: 2_048,
 };
 
-const namespace = "cd141aa5c3a745ef9d857216e6390c5a";
+const namespace = "7e16ab78b862400fba510c6fba685005";
 const types = [
   "directory", "directory-leaf", "directory-index", "inline-file", "data", "flat-file", "file-index",
 ];
@@ -242,7 +242,7 @@ class FilesystemInput extends Input {
 export class FilesystemReader {
   constructor(objects, table, { testInlineV2 = false } = {}) {
     assert.deepEqual(table, {
-      table_version: 1, status: "test-only", object_bindings: "../public-object-v1/bindings.json",
+      table_version: 1, status: "frozen-on-approved-merge", object_bindings: "../public-object-v1/bindings.json",
       symbols: { FS_NS: namespace },
       schemas: Object.fromEntries(types.map(type => [type, { type, version: "1" }])),
     });

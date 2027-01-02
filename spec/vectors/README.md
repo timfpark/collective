@@ -15,7 +15,7 @@ crates and independent decoders verify against these vectors
 | [`public-object-v1/`](./public-object-v1/README.md) | [`public-object-v1.md`](../formats/public-object-v1.md) | Frozen public bytes, blind relay, mixed schemas, limits, retired identifiers and ordered failures |
 | [`public-history-v1/`](./public-history-v1/README.md) | [`public-history-v1.md`](../formats/public-history-v1.md) | Frozen public commits and archive pages, shared directory bytes, history gaps, bounds, wrong roles and namespaces |
 | [`public-collection-v1/`](./public-collection-v1/README.md) | [`public-collection-v1.md`](../formats/public-collection-v1.md) | Frozen policies, endorsements, heads, Ed25519 inputs, public succession, rotation, gaps, rollback, freshness, conflicts and retired bindings |
-| [`candidate-public-filesystem-v1/`](./candidate-public-filesystem-v1/README.md) | [`candidate-public-filesystem-v1.md`](../formats/candidate-public-filesystem-v1.md) | Test-only public filesystem objects, compact boundaries, partial and failed proofs, exact edit histories, offline commits and mixed-version reads |
+| [`public-filesystem-v1/`](./public-filesystem-v1/README.md) | [`public-filesystem-v1.md`](../formats/public-filesystem-v1.md) | Public filesystem objects, shifted index boundaries, partial and failed proofs, exact edit histories, offline commits, mixed versions and retired schemas |
 | [`draft-object-v0/`](./draft-object-v0/README.md) | [`draft-object-v0.md`](../formats/draft-object-v0.md) | CIDs, envelopes, codecs, tagged references, opaque test payloads and retired serialization rejection |
 | [`draft-entity-v0/`](./draft-entity-v0/README.md) | [`draft-entity-v0.md`](../formats/draft-entity-v0.md) | Namespaced entity bytes, schema compatibility, canonical prefixes and required links |
 | [`draft-namespaced-library-v0/`](./draft-namespaced-library-v0/README.md) | [`draft-namespaced-library-v0.md`](../formats/draft-namespaced-library-v0.md) | Public and keyed library paths, repeated pages, mentions and exact dispatch errors |
@@ -46,15 +46,15 @@ The [public collection checks](../README.md#check-public-collection-v1)
 pin the durable assignments. Node.js and Rust check the same records,
 signature inputs, update traces and policy chain limit offline.
 
-The [filesystem candidate checks](../README.md#check-the-candidate-public-filesystem)
-use a separate test UUID. The [independent Node.js suite](../verifiers/filesystem.test.mjs)
+The [filesystem v1 checks](../README.md#check-public-filesystem-v1)
+use a fresh UUID, not the candidate's. The [independent Node.js suite](../verifiers/filesystem.test.mjs)
 and Rust check the same objects, Gear cuts, builds and partial reads.
 The [edition tests](../verifiers/filesystem-history.test.mjs) compare
 every reachable byte after each edit and reopen two cited commits offline.
-Keep the [fixture tests](../verifiers/candidate-public-filesystem.test.mjs)
+Keep the [fixture tests](../verifiers/public-filesystem.test.mjs)
 separate: their builders and proof helpers are not an independent reader.
-The [conformance record](../README.md#candidate-filesystem-conformance-record)
-does not assign a durable schema or promote a draft.
+[Human review and a collision check](../README.md#public-filesystem-v1-qualification-record)
+are required before the exact profile can freeze.
 
 `draft-object-v0`, `draft-entity-v0`, `draft-namespaced-library-v0`,
 `draft-file-v0`, `draft-file-cutoffs-v0`,

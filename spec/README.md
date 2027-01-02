@@ -34,27 +34,27 @@ reconstructs the objects from their fields and checks history walks and
 the first failure of each negative example. No package install, Rust build
 or network access is needed. [The full check](../tools/check) runs both suites.
 
-## Check the candidate public filesystem
+## Check public filesystem v1
 
-The [candidate](./formats/candidate-public-filesystem-v1.md) specifies
+The [public filesystem](./formats/public-filesystem-v1.md) specifies
 [ADR 0046](../docs/adrs/0046-adaptive-public-filesystem.md)'s layout on
-the frozen object framing. Its [offline examples](./vectors/candidate-public-filesystem-v1/README.md)
-use a test namespace only. They do not change the preview or authorize
-durable filesystem writes.
+the frozen object framing. Its [offline examples](./vectors/public-filesystem-v1/README.md)
+use the exact [proposed bindings](./vectors/public-filesystem-v1/bindings.json).
+They do not change the preview or authorize durable filesystem writes.
 
 Run the independent Node.js 24 [object](./verifiers/filesystem.test.mjs)
 and [edition](./verifiers/filesystem-history.test.mjs) tests and the
-[test-only Rust candidate](../crates/collective-fs/docs/external/README.md#offline-public-filesystem-candidate)
+[test-only Rust implementation](../crates/collective-fs/docs/external/README.md#offline-public-filesystem-v1)
 against the same inputs:
 
 ```sh
 node --test spec/verifiers/filesystem*.test.mjs
-cargo test --locked --offline -p collective-fs --lib candidate
+cargo test --locked --offline -p collective-fs --lib public_v1
 ./tools/check-spec-conformance
 ./tools/check
 ```
 
-The [reader](./verifiers/filesystem.mjs) pins the test table before
+The [reader](./verifiers/filesystem.mjs) pins the table before
 reading the manifest. It uses the [independent public verifier](./verifiers/public.mjs)
 for framing and checks all seven schemas, required links and first
 failures. The [builder](./verifiers/filesystem-build.mjs) reproduces exact
@@ -62,13 +62,9 @@ bytes and the [proof walker](./verifiers/filesystem-walk.mjs) checks only
 the requested paths, pages and ranges. A missing page cannot prove absence.
 
 `./tools/check-spec-conformance` runs these tests separately from the
-[original fixture checks](./verifiers/candidate-public-filesystem.test.mjs).
-The independent tests use neither their helpers nor Rust. `./tools/check`
-also runs Rust. Any disagreement disqualifies the candidate. For
-[#352](https://github.com/timfpark/collective/issues/352), rebuild from
-logical inputs with the proposed bindings, including cuts that depend
-on child CIDs, both commits and the mixed tree. Repeat all checks and
-reject the stand-ins before [human review of the exact final bytes](../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers).
+[fixture checks](./verifiers/public-filesystem.test.mjs), which also
+pin the specification and vector digests. The independent tests use
+neither the fixture builders nor Rust. `./tools/check` also runs Rust.
 
 ### Candidate filesystem conformance record
 
@@ -92,14 +88,18 @@ reader/writer revisions, including the tests, are Git trees
 | Test bindings | `95d1ae58e20116df246c2d49a4fadd128308bdd908d4200473bea734c8a5d424` |
 | Manifest | `f5c76a8c5d3f936d0e4efacd37a05be3ac139e328c81a807a4ffdb57af3165cd` |
 | F5a vector directory (219 tracked files) | `235acc870a5bc35871bc7b71afecfee2257856b2d7c82044cb7c27ead94a056b` |
-| F5b [edition inputs](./vectors/candidate-public-filesystem-v1/editions.json) | `79130c3be107c09340a9e48865769e0cc94a2541fa560991da9e7627a450a107` |
+| F5b `editions.json` | `79130c3be107c09340a9e48865769e0cc94a2541fa560991da9e7627a450a107` |
 | F5b vector directory (220 tracked files) | `a187a3971793e3def75c9e312b802be0c3d3b6a2a3aa703b20124348a7c5f2dc` |
 
-Run from the repository root at F5b. For the earlier directory digest,
-run the last command inside the vector directory at the F5a revision.
-It hashes the checksum lines in bytewise path order, including the guide.
+At F5b (`cef18117cc702bfecc8d9670984058b968574d03`), both suites passed
+again before the release rebuild, including the original matrix and
+all 21 edits at 11 checkpoints. Reproduce at that revision, not with
+the release readers. For the earlier directory digest, run the last
+command inside the vector directory at the F5a revision.
 
 ```sh
+./tools/check-spec-conformance
+cargo test --locked --offline -p collective-fs --lib candidate
 git rev-parse HEAD:crates/collective-fs/src/candidate HEAD:spec/verifiers
 shasum -a 256 spec/formats/candidate-public-filesystem-v1.md
 cd spec/vectors/candidate-public-filesystem-v1
@@ -107,28 +107,114 @@ shasum -a 256 bindings.json manifest.json editions.json
 git ls-files | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256
 ```
 
+### Public filesystem v1 qualification record
+
+**[#352 (F5c)](https://github.com/timfpark/collective/issues/352) requires
+[human review](../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers)
+of these exact bytes and a final collision check.** Until both pass, the
+UUID is unassigned and unreserved. Only the approved merge registers
+the [seven v1 triples](./formats/README.md#public-filesystem-v1) and freezes
+the specification, mapping and vectors as one change. Do not change a
+status field at merge. Stop on any failed gate. A changed byte or
+mapping requires fresh qualification, never a partial freeze.
+
+The [replay](./verifiers/rebuild-filesystem.mjs) checks the F5b manifest
+digest, then rebuilds from logical contents, names, counts, queries and
+[fault recipes](./verifiers/filesystem-negatives.mjs), not candidate
+object bytes. It recomputes grouping at each height, link order, roots,
+both commits and the mixed tree. It compares every resulting binary and
+both JSON files byte for byte without writing. With the new UUID, the
+old 8,193-part example fits in four levels instead of requiring five.
+A second input still exercises rejection at five.
+
+Node.js 26.15.1 and Rust 1.100.0 agreed on **57 valid, 79 boundary,
+35 contextual and 86 malformed objects**, including the seven retired
+schemas, 7 Gear cases, 36 builds and 86 proof traces. They compared raw
+CIDs, fields, required references, visible links, visits and first
+failures. The [matrix and history gate](#offline-edition-compatibility-matrix)
+passed on these same fixtures. The object and history specifications
+and vectors remain unchanged from #344.
+
+| Review input | Git tree |
+| --- | --- |
+| `crates/collective-fs/src` (including tests) | `f57f5d5ecf08655f4c2afb8bfa48b4170598318c` |
+| `spec/verifiers` | `38899c958a3336e13410ab9d432b0c4f5d7e5bce` |
+| `spec/vectors/public-filesystem-v1` | `d34bf4a4f5a711b48ad060d18beae9a44bb695da` |
+
+| Input | SHA-256 |
+| --- | --- |
+| `public-filesystem-v1.md` | `9326ad536c2dcf73ecec51f67da051234e3620dd95f1e9843f6645d9d17c5ae5` |
+| `bindings.json` | `1976c6dd9b9a9ccdd65bdf2630e02ea56831d8c64afd1665fc4bd4f3ac083c07` |
+| `manifest.json` | `363f6e2033d425f945245a78b487712437f2a034f8c9c8a24a00f69e1618d7b6` |
+| `editions.json` | `3a35359397adb4e11067e9a1fc0869c80d625b466e983fafe862e6606352401e` |
+| Vector directory (261 tracked files) | `3c750b3ca6b7fbb01809bfc7ff67e62e65155103415cc8fc47c3f13112763acf` |
+
+Run the [checks above](#check-public-filesystem-v1) and, with the F5b
+revision available locally, replay from the repository root. The last
+command hashes the checksum lines in bytewise path order, including
+the guide (lowercase hex, two spaces, relative path, LF).
+
+```sh
+git show cef18117:spec/vectors/candidate-public-filesystem-v1/manifest.json |
+  node spec/verifiers/rebuild-filesystem.mjs
+git diff --exit-code 73b6c1f2c7d6631f761c11e718389529fd29fca6 HEAD -- \
+  spec/formats/public-object-v1.md spec/formats/public-history-v1.md \
+  spec/vectors/public-object-v1 spec/vectors/public-history-v1
+git rev-parse HEAD:crates/collective-fs/src HEAD:spec/verifiers \
+  HEAD:spec/vectors/public-filesystem-v1
+shasum -a 256 spec/formats/public-filesystem-v1.md
+cd spec/vectors/public-filesystem-v1
+shasum -a 256 bindings.json manifest.json editions.json
+git ls-files | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256
+```
+
+The F5b base had no match for the proposed UUID as raw octets, compact
+or dashed text, a Rust literal or a byte-array prefix. No new registry
+octets are needed. Repeat on the current merge target from the repository
+root immediately before approval. Expect exit 1 (no match) for each
+search. Stop on a collision or a search error.
+
+```sh
+LC_ALL=C git grep -ailE \
+  -e '7e16ab78[-_]?b862[-_]?400f[-_]?ba51[-_]?0c6fba685005' \
+  -e '0x7e, *0x16, *0xab, *0x78' origin/main --
+LC_ALL=C git grep -alF "$(
+  printf '\176\026\253\170\270\142\100\017\272\121\014\157\272\150\120\005'
+)" origin/main --
+```
+
 ### Offline edition compatibility matrix
 
 Node.js 26.15.1 and Rust 1.100.0 agreed on every cell below. Each
 implementation reproduced the same exact writer bytes and read the
-original fixtures offline. The [two reader configurations](./vectors/candidate-public-filesystem-v1/README.md#offline-editions-and-compatibility)
+original fixtures offline. The [two reader configurations](./vectors/public-filesystem-v1/README.md#offline-editions-and-compatibility)
 model an upgrade for this first release. There is no released predecessor.
 Neither the preview nor the extra test schema is a migration path.
 
-| Writer and input | Candidate reader | Upgraded test reader |
+| Writer and input | V1 reader | Upgraded test reader |
 | --- | --- | --- |
-| Candidate: `wide` commit | Original 16,384 bytes | Same bytes and citation |
-| Candidate: `split` commit without its parent | Original bytes plus `7f` | Same edited bytes and citation |
+| V1: `wide` commit | Original 16,384 bytes | Same bytes and citation |
+| V1: `split` commit without its parent | Original bytes plus `7f` | Same edited bytes and citation |
 | Test writer: mixed directory | Opens `previous/archive/clip.bin`; `UnsupportedSchema` at `note` with CID and full triple | Opens both, including `note` (`1891`) |
 | Mixed directory with damaged `note` | `CorruptLocalData` | `CorruptLocalData` |
+| Damaged `note` under its own new CID | `UnsupportedSchema` | `MalformedEncoding` |
+| V1 directory with retired inline child | Opens `page`; `UnsupportedSchema` at `note` | Same result |
 
-No read changed the retained bytes. The distinct data roots shared
-all 13 objects under `archive/album`. Both implementations rejected
-tampering and draft identifiers and refused to infer absence from a
-missing page.
+The [citations](./vectors/public-filesystem-v1/editions.json) identify
+these commits and their only visible links:
 
-Both passed the [exact history gate](./vectors/candidate-public-filesystem-v1/README.md#exact-history-gate):
-two histories, 21 edits, all 11 checkpoints. After each edit the root
+| Edition | Commit CID | Directory CID |
+| --- | --- | --- |
+| `wide` | `0101201d663ae77c7caedb4ebabfb3c147bd21506077a8df68525e81bcb44d51c7d802` | `010120e3ccac1f03dae9d09c3a70ae2b8e62b132e00d53c3e9e730655a9891ad4fd9da` |
+| `split` | `010120adde7761f8a8cc28dea12537e5e959b91f5e9d20b5661a3b386f2d8fb209499e` | `0101207339f77abbf922ff620c12f824d9eb757398d4841fa1015721e38c229364554c` |
+
+No read changed the retained bytes. The editions shared exactly the
+13 objects under `archive/album`. The second opened without the first
+commit or its directory root. Both implementations rejected tampering
+and draft identifiers and refused to infer absence from a missing page.
+
+Both passed the [exact history gate](./vectors/public-filesystem-v1/README.md#exact-history-gate):
+three histories, 32 edits, all 16 checkpoints. After each edit the root
 and **every reachable CID and raw byte**, including interior indexes,
 matched both a clean import and the committed graph. This comparison
 starts at the data root, excluding commits, unreachable objects, other

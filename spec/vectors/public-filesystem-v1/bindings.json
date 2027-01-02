@@ -1,0 +1,15 @@
+{
+  "table_version": 1,
+  "status": "frozen-on-approved-merge",
+  "object_bindings": "../public-object-v1/bindings.json",
+  "symbols": { "FS_NS": "7e16ab78b862400fba510c6fba685005" },
+  "schemas": {
+    "directory": { "type": "directory", "version": "1" },
+    "directory-leaf": { "type": "directory-leaf", "version": "1" },
+    "directory-index": { "type": "directory-index", "version": "1" },
+    "inline-file": { "type": "inline-file", "version": "1" },
+    "flat-file": { "type": "flat-file", "version": "1" },
+    "file-index": { "type": "file-index", "version": "1" },
+    "data": { "type": "data", "version": "1" }
+  }
+}
