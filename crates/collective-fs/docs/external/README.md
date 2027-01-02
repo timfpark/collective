@@ -77,18 +77,20 @@ first. Publication is up to the caller. An error returns neither part.
 The [draft format](../../../../spec/formats/draft-entity-v0.md) requires
 explicit draft permission. It is not for durable data or real secrets.
 
-## Offline public filesystem candidate
+## Offline public filesystem v1
 
-Run `cargo test --locked -p collective-fs --lib candidate` for the
-[candidate examples](../../../../spec/vectors/candidate-public-filesystem-v1/README.md).
-Only that test build includes the [candidate](../../src/candidate/mod.rs).
-Neither format policy enables it for callers. Do not save, cite or serve
-these objects. The preview still uses drafts.
+Run `cargo test --locked --offline -p collective-fs --lib public_v1` for the
+[public filesystem examples](../../../../spec/vectors/public-filesystem-v1/README.md).
+Only that test build includes the [v1 implementation](../../src/public_v1/mod.rs).
+The [format review](../../../../spec/README.md#public-filesystem-v1-qualification-record)
+does not enable saves or sharing. The preview still uses drafts.
+The [offline compatibility matrix](../../../../spec/README.md#offline-edition-compatibility-matrix)
+includes a test-only upgrade. Neither reader accepts the retired test namespace.
 
-- [Import](../../src/candidate/build.rs) accepts relative paths and byte
-  buffers. An [edit](../../src/candidate/reader/edit.rs) returns a new
+- [Import](../../src/public_v1/build.rs) accepts relative paths and byte
+  buffers. An [edit](../../src/public_v1/reader/edit.rs) returns a new
   root and a batch to keep alongside the old in-memory objects.
-- The [reader](../../src/candidate/reader.rs) asks for bytes by bare CID.
+- The [reader](../../src/public_v1/reader.rs) asks for bytes by bare CID.
   `lookup` proves a name or its absence, not the availability of a named
   child. Finish `list` through `Ok(None)` to check the whole directory.
   Discard all windows on error. `read_range` checks only the path, file

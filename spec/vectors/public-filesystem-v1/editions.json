@@ -1,0 +1,54 @@
+{
+  "status": "frozen-on-approved-merge",
+  "bindings": "bindings.json",
+  "table_version": 1,
+  "history_bindings": "../public-history-v1/bindings.json",
+  "commits": [
+    {
+      "id": "wide",
+      "kind": "commit",
+      "cid": "0101201d663ae77c7caedb4ebabfb3c147bd21506077a8df68525e81bcb44d51c7d802",
+      "raw_hex": "0101010120e3ccac1f03dae9d09c3a70ae2b8e62b132e00d53c3e9e730655a9891ad4fd9da010100003d0aa31731d645938a6e55780bbe254b06636f6d6d69740100010120e3ccac1f03dae9d09c3a70ae2b8e62b132e00d53c3e9e730655a9891ad4fd9da00000d4f726967696e616c20636c697000",
+      "links": [
+        "010120e3ccac1f03dae9d09c3a70ae2b8e62b132e00d53c3e9e730655a9891ad4fd9da"
+      ],
+      "data_root": "010120e3ccac1f03dae9d09c3a70ae2b8e62b132e00d53c3e9e730655a9891ad4fd9da",
+      "parents": [],
+      "committed_at": null,
+      "message": "Original clip",
+      "author": null
+    },
+    {
+      "id": "split",
+      "kind": "commit",
+      "cid": "010120adde7761f8a8cc28dea12537e5e959b91f5e9d20b5661a3b386f2d8fb209499e",
+      "raw_hex": "01010101207339f77abbf922ff620c12f824d9eb757398d4841fa1015721e38c229364554c010100003d0aa31731d645938a6e55780bbe254b06636f6d6d697401000101207339f77abbf922ff620c12f824d9eb757398d4841fa1015721e38c229364554c01000101201d663ae77c7caedb4ebabfb3c147bd21506077a8df68525e81bcb44d51c7d802000f417070656e64206f6e65206279746500",
+      "links": [
+        "0101207339f77abbf922ff620c12f824d9eb757398d4841fa1015721e38c229364554c"
+      ],
+      "data_root": "0101207339f77abbf922ff620c12f824d9eb757398d4841fa1015721e38c229364554c",
+      "parents": [
+        "0101201d663ae77c7caedb4ebabfb3c147bd21506077a8df68525e81bcb44d51c7d802"
+      ],
+      "committed_at": null,
+      "message": "Append one byte",
+      "author": null
+    }
+  ],
+  "upgrade": {
+    "schema": {
+      "namespace_uuid": "7e16ab78b862400fba510c6fba685005",
+      "type": "inline-file",
+      "version": "2"
+    },
+    "content_hex": "31383931",
+    "leaf": {
+      "cid": "010120636f939e2595e8b5eaca10768244d4a74c365c99d2e48cd07cca4c7f1ddc509b",
+      "raw_hex": "0100010100007e16ab78b862400fba510c6fba6850050b696e6c696e652d66696c6502000431383931"
+    },
+    "root": {
+      "cid": "010120cfab37c0ebe862cfbfbdd93e6aae21f25c2f5d1d34ee7ce48d64c65dbef06a67",
+      "raw_hex": "0102010120636f939e2595e8b5eaca10768244d4a74c365c99d2e48cd07cca4c7f1ddc509b010120e3ccac1f03dae9d09c3a70ae2b8e62b132e00d53c3e9e730655a9891ad4fd9da010100007e16ab78b862400fba510c6fba685005096469726563746f72790102046e6f74650000010120636f939e2595e8b5eaca10768244d4a74c365c99d2e48cd07cca4c7f1ddc509b0870726576696f75730100010120e3ccac1f03dae9d09c3a70ae2b8e62b132e00d53c3e9e730655a9891ad4fd9da"
+    }
+  }
+}

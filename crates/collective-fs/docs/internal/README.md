@@ -3,7 +3,7 @@
 - Keep the [schema identity and reference contract](../../src/lib.rs)
   independent of storage hosts. `Schema` re-exports the
   [shared prefix codec](../../../collective-object/src/entity.rs).
-  Keep the [draft](../../src/draft.rs) and offline candidate field codecs,
+  Keep the [draft](../../src/draft.rs) and offline public v1 field codecs,
   identifiers and decoder selection separate.
 - Add field codecs as separate modules. Use the shared object pipeline and
   exact decoder selection. Return any unread bytes for the common end check.
@@ -80,25 +80,31 @@
   [shared test support](../../tests/support/mod.rs).
   Run `cargo test --locked -p collective-fs`.
 
-## Offline public filesystem candidate
+## Offline public filesystem v1
 
 Keep [ADR 0046](../../../../docs/adrs/0046-adaptive-public-filesystem.md)'s
-[candidate](../../src/candidate/mod.rs) under `cfg(test)`. Share the
-portable name and path rules, not draft encodings. The
-[codec](../../src/candidate/wire.rs) checks public v1 framing, the exact
+[public v1 implementation](../../src/public_v1/mod.rs) under `cfg(test)`.
+Share the portable name and path rules, not draft encodings. The
+[codec](../../src/public_v1/wire.rs) checks public v1 framing, the exact
 schema, all local fields and visible links before checking the role.
 
-- [Directory proofs](../../src/candidate/reader/directory.rs) track
+- [Directory proofs](../../src/public_v1/reader/directory.rs) track
   positions across pages. A gap needs both edges. Share declarations and
   budgets across the operation, not across independent reads.
-- [Gear and grouping](../../src/candidate/file.rs) start from final
-  contents. [Range traversal](../../src/candidate/reader/parts.rs) checks
+- [Gear and grouping](../../src/public_v1/file.rs) start from final
+  contents. [Range traversal](../../src/public_v1/reader/parts.rs) checks
   the right-edge rules on each occurrence, even for a repeated CID.
-- [Object and build vectors](../../src/candidate/tests/mod.rs),
-  [read traces](../../src/candidate/tests/reads.rs) and the
-  [history gate](../../src/candidate/tests/history.rs) use the test table
-  only. Compare entire reachable CID-to-byte maps after each edit, not
-  inventories, counts or digests.
+- [Object and build vectors](../../src/public_v1/tests/mod.rs),
+  [read traces](../../src/public_v1/tests/reads.rs) and the
+  [history gate](../../src/public_v1/tests/history.rs) pin the
+  [v1 table](../../../../spec/vectors/public-filesystem-v1/bindings.json).
+  Changed child CIDs move cuts. Compare entire reachable CID-to-byte maps
+  after each edit, not inventories, counts or digests.
+- [Edition tests](../../src/public_v1/tests/editions.rs) retain each
+  public v1 commit by verified links before reading its data root.
+  Only `SchemaSet::UpgradeFixture` knows the extra inline version in the
+  [compatibility probe](../../../../spec/vectors/public-filesystem-v1/README.md#offline-editions-and-compatibility).
+  Never choose decoders from the fixture or rewrite a citation on read.
 
 ## Membership trial
 

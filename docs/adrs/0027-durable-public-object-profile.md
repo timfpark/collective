@@ -23,7 +23,9 @@ subsystems:
 Status: Accepted; amends
 [ADR 0023](./0023-working-folders-and-local-editions.md);
 amended 2026-12-30 by
-[ADR 0036](./0036-private-saves-and-adaptive-compression.md)
+[ADR 0036](./0036-private-saves-and-adaptive-compression.md);
+amended 2027-01-01 by [ADR 0049](./0049-public-direct-handoff.md)
+(pending human approval)
 
 **A citation must still open the same bytes after a software upgrade.**
 For the first single-author public editions, use SHA-256, one canonical
@@ -47,6 +49,11 @@ are outside this decision.
 public baseline and a permanent citation format, not the only profile
 for the first general-purpose release. Qualify any compressed public
 encoding separately. Never reinterpret v1 bytes.*
+
+*ADR 0049 proposes a distinct collection link version for one approved
+direct route. Both people must select the prototype mode independently
+of the link. Neither snapshot grammar below changes. An exact citation
+without a peer hint still opens locally only.*
 
 ## What does Sam cite?
 

@@ -20,7 +20,7 @@ subsystems:
 
 Status: Accepted; amends [ADR 0012](./0012-threat-model-and-privacy-goals.md);
 amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md);
-amended 2027-01-01 by [ADR 0049](./0049-resuming-local-saves.md) (proposed)
+amended 2027-01-01 by [ADR 0050](./0050-resuming-local-saves.md) (proposed)
 
 **Encrypt and authenticate every durable account store, even for public
 editions.** Protect the contents, the names used to find them and every
@@ -44,7 +44,7 @@ user's ordinary files, make public data private on the wire or change the
 platforms. Keep Linux enrollment settings outside the store. Unattended
 access can reopen an existing store, never provision one.*
 
-*ADR 0049 proposes keeping the restore read-only when the original
+*ADR 0050 proposes keeping the restore read-only when the original
 computer is lost. With separate consent, use the verified editions in
 a new working copy in a different protected store. This neither clears
 the restore's write block nor restores publishing or serving authority.*

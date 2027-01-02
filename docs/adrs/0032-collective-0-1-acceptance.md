@@ -26,7 +26,7 @@ Status: Accepted; amended 2026-12-30 by [ADR 0038](./0038-link-targets.md);
 amended 2026-12-31 by
 [ADR 0044](./0044-defer-newcomer-trial-from-filesystem-gate.md);
 amended 2027-01-01 by [ADR 0046](./0046-adaptive-public-filesystem.md);
-amended 2027-01-01 by [ADR 0049](./0049-resuming-local-saves.md) (proposed)
+amended 2027-01-01 by [ADR 0050](./0050-resuming-local-saves.md) (proposed)
 
 **The test for Collective 0.1 ends with an offline read.** Sam saves
 privately, publishes only the blog he reviewed and separately offers
@@ -55,7 +55,7 @@ from #218 and defers it to M2. All filesystem simulation,
 history-independence, hardware cold-read (#634) and human-approval gates
 on #218 remain unchanged.*
 
-*ADR 0049 proposes testing whether Sam can build on a recovered edition
+*ADR 0050 proposes testing whether Sam can build on a recovered edition
 in a new working copy at M7. M2 still checks the saved folder binding
 and reads both editions without needing a writable folder.*
 
@@ -317,7 +317,7 @@ N+1   collective open '<P1-snapshot-link>' posts/hello-world.html -> Hello
 N+1   collective open '<P2-snapshot-link>' posts/hello-world.html -> Hello again
 ```
 
-Under [ADR 0049's proposed test](./0049-resuming-local-saves.md#sams-first-save-after-recovery),
+Under [ADR 0050's proposed test](./0050-resuming-local-saves.md#sams-first-save-after-recovery),
 verify that the new folder has its own identity and that E5's sole
 parent is the exact local commit for E4, not P2. Reopen all four earlier
 editions and both public citations unchanged. Repeat with two copies

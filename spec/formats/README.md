@@ -23,7 +23,7 @@ draft `0x81`.
 | [`public-object-v1.md`](./public-object-v1.md) | Frozen durable | Public SHA-256 CIDs, envelopes, links, tagged references, identity transformations and namespaced serialization |
 | [`public-history-v1.md`](./public-history-v1.md) | Frozen durable | Public commits with bare parent mentions and separate history indexes with required archive links |
 | [`public-collection-v1.md`](./public-collection-v1.md) | Frozen durable | Collection identity, policy succession, signed public numbers and commit targets, replay and conflict rules |
-| [`candidate-public-filesystem-v1.md`](./candidate-public-filesystem-v1.md) | Candidate, offline only | Adaptive directories, Gear parts, flat and indexed files, proofs and exact history independence on public object v1 |
+| [`public-filesystem-v1.md`](./public-filesystem-v1.md) | Frozen on human-approved merge only | Adaptive directories, Gear parts, flat and indexed files, proofs and exact history independence on public object v1 |
 | [`draft-object-v0.md`](./draft-object-v0.md) | Unstable / non-durable draft (`0x80..=0xFE`) | Stage 1–2 simulation binary/text `Cid`, `ObjectEnvelope`, `PayloadCodecHeader`, `ObjectRef`, draft codec stages, and six-step pipeline |
 | [`draft-entity-v0.md`](./draft-entity-v0.md) | Unstable / non-durable draft (`0x82` serialization) | Namespaced application entity prefix, exact version selection and child reference checks |
 | [`draft-namespaced-library-v0.md`](./draft-namespaced-library-v0.md) | Simulation only (`0x82` serialization) | Library `collection`, `book` and `page` v1, repeated references and non-required mentions |
@@ -50,7 +50,7 @@ independently to CID version, SHA-256, envelope version, payload codec
 version and namespaced serialization. Compression and encryption are
 both `none` (`0x00`). The [durable core](./public-history-v1.md#exact-bytes)
 uses UUIDv4 `3d0aa317-31d6-4593-8a6e-55780bbe254b` for `commit` v1 and
-`history-index` v1. No filesystem schema is assigned here.
+`history-index` v1. These core assignments do not select a filesystem.
 
 [Public collection v1](./public-collection-v1.md#durable-assignments)
 assigns `0x21` to the collection ID, `0x22` and `0x23` to the endorsement
@@ -62,6 +62,17 @@ commit, history page or peer operation.
 Keep these versions and [vectors](../vectors/README.md) unchanged for
 existing citations. Retired test identifiers `0xe1..=0xe6` and `0xf1..=0xf5`
 and the test UUIDs are not aliases. [Qualify new versions separately](../../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers).
+
+### Public filesystem v1
+
+**Effective only on human-approved merge of the [qualified change](../README.md#public-filesystem-v1-qualification-record)
+after a final collision check.** Until then the [review table](../vectors/public-filesystem-v1/bindings.json)
+reserves nothing. That merge registers UUIDv4 `7e16ab78-b862-400f-ba51-0c6fba685005`
+for exactly `directory`, `directory-leaf`, `directory-index`, `inline-file`,
+`flat-file`, `file-index` and `data`, each at version 1. It freezes the
+[byte rules](./public-filesystem-v1.md) and [vectors](../vectors/public-filesystem-v1/README.md)
+in the same change. No other versions or octets. Reject the retired
+`cd141aa5-c3a7-45ef-9d85-7216e6390c5a` test namespace.
 
 ## Draft status
 
