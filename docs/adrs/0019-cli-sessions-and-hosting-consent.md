@@ -26,7 +26,9 @@ amended 2026-12-28 by [ADR 0028](./0028-browsing-joined-collections.md);
 amended 2026-12-30 by [ADR 0035](./0035-collection-cli.md);
 amended 2026-12-30 by [ADR 0037](./0037-fixed-and-following-readers.md);
 amended 2026-12-31 by [ADR 0039](./0039-independent-snapshot-shares.md);
-amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md)
+amended 2026-12-31 by [ADR 0041](./0041-protected-storage-setup.md);
+amended 2027-01-01 by [ADR 0049](./0049-public-direct-handoff.md)
+(pending human approval)
 
 **Use one `collective` executable. Never start a background service.**
 Commands attach to the account's explicitly started `collective host` if
@@ -73,6 +75,11 @@ The draft exception and the separation from reading stand.*
 *ADR 0041 adds a standalone storage owner to `status` and `stop`.
 A foreground host opens protected storage only on demand. Starting
 the host and using the preview still require no store or key service.*
+
+*ADR 0049 proposes one exception for a separately selected public
+prototype. Confirm a publication share before a foreground host may
+accept reads from a second computer on the approved route. Restart
+restores no permission. The preview and snapshot shares stay on loopback.*
 
 ## Two different requests
 
