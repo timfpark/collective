@@ -231,6 +231,9 @@ and its self-tests, verify the Rust toolchain, and check formatting,
 PR smoke scenarios (`stage1-opening-speed` and `stage2-edits-and-departures`)
 and compares the results against the [active scorecard](./scorecard/README.md#status)
 baseline and thresholds separately for direct and simulated Tor links.
+The [PR safeguards](./scorecard/README.md#pr-safeguards) check disclosure,
+retained access, storage limits and the first verified page without
+running the installed walkthrough twice.
 To run the check outside the container, use the same npm registry, tool
 versions, and Rust toolchain as the
 [Dockerfile](./.devcontainer/Dockerfile).

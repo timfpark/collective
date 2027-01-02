@@ -62,6 +62,8 @@ installed CLI visits for [one](../../../../scenarios/walkthrough/README.md#run-t
 or [two collections](../../../../scenarios/walkthrough/README.md#compare-two-collections).
 The separate [trial forms](../../../../scenarios/walkthrough/trials.md)
 are for human facilitators. None runs a scorecard suite.
+[`./tools/check`](../../../../tools/check) uses the separate
+[PR product check](./reports.md#pr-product-evidence) inside the Smoke budget.
 
 ## Supplemental runs
 

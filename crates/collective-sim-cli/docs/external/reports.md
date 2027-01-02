@@ -45,6 +45,22 @@ Use the same scenarios, profiles, and ordered seeds as the baseline.
 `--allow-rebaseline-audit` permits provenance drift only for explicit audits;
 it does not waive [coverage or floor checks](../../src/compare/engine.rs).
 
+## PR product evidence
+
+Use [`./tools/check`](../../../../tools/check) for the
+[complete PR gate](../../../../scorecard/README.md#pr-safeguards).
+Its `product-evidence check-pr --walkthrough-dir <dir>` step reads the
+current tests' `public-preview-v1` visits and collects `access-revocation-v1`
+and `fairness-v1` with the fixed `pr_smoke` plans. It validates the
+canonical reports in memory. It accepts no suite, case or seed override.
+The scoped-session audit runs in the tests, not in this command.
+
+Read row counts per case and environment. `n` counts seeds, not replays.
+`unmeasurable` means no denominator, `unsupported` means no producer and
+`not_scheduled` includes human trials. None is a measured zero. Missing or
+failed visits and invalid or unsafe evidence exit nonzero even on advisory
+rows. This summary makes no performance comparison or Stage 2 verdict.
+
 ## Opt-in product evidence
 
 `product-evidence` uses the separate [ADR 0034](../../../../docs/adrs/0034-qualifying-scorecard-dimensions.md)

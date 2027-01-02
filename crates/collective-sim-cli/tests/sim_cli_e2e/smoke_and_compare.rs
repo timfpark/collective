@@ -21,6 +21,29 @@ fn assert_stage2_golden(out: &Output, json: &Path, code: i32, markdown_sha: &str
 }
 
 #[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn pr_check_requires_the_installed_visits_and_rejects_schedule_overrides() {
+    let temp = TempTestDir::new("missing-visits");
+    let run = |extra: &[&str]| {
+        Command::new(BIN_PATH)
+            .current_dir(repo_root())
+            .args(["product-evidence", "check-pr", "--walkthrough-dir"])
+            .arg(temp.path("absent"))
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let missing = run(&[]);
+    assert_eq!(missing.status.code(), Some(1));
+    let summary = String::from_utf8(missing.stdout).unwrap();
+    assert!(summary.contains("separate from Stage 2") && summary.contains("Performance: advisory"));
+    assert!(summary.contains("public-preview-v1") && summary.contains("missing"));
+    assert!(summary.contains("not_scheduled") && !summary.contains("PASS"));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("install_to_first_page_steps"));
+    assert_eq!(run(&["--suite", "nightly"]).status.code(), Some(2));
+}
+
+#[test]
 fn human_trials_emit_only_deterministic_aggregates_and_reject_scripted_or_private_input() {
     let dir = TempTestDir::new("human-trials");
     let run = |input: &str| {
