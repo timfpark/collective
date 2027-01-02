@@ -10,7 +10,8 @@ use super::{
     DIRECTORY_ENTRIES, DIRECTORY_HEIGHT, DIRECTORY_NAMES, DIRECTORY_WIDTH, DirectoryEntry, Entity,
     EntryKind, Error, FILE_BYTES, LEAF_ENTRIES, Span, add, malformed, path_components,
 };
-use crate::draft::{directory::validate_entries, snapshot::SnapshotLimits};
+use crate::draft::directory::validate_entries;
+pub use crate::draft::snapshot::SnapshotLimits;
 
 /// A nonempty relative path. Name an empty directory explicitly. Buffer
 /// boundaries have no effect on the resulting file.
@@ -27,9 +28,21 @@ pub enum Input<'a> {
 
 /// A clean import contains every reachable object. An edit contains
 /// the new file and repacked directories, referring into the old tree.
+#[derive(PartialEq, Eq)]
 pub struct Batch {
     pub root: Cid,
-    pub objects: BTreeMap<Cid, Vec<u8>>,
+    pub(super) objects: BTreeMap<Cid, Vec<u8>>,
+    order: Vec<Cid>,
+}
+
+impl Batch {
+    /// Distinct objects in construction order, children before parents.
+    /// An edit can also refer to objects retained from the original tree.
+    pub fn objects(&self) -> impl ExactSizeIterator<Item = (&Cid, &[u8])> {
+        self.order
+            .iter()
+            .map(|cid| (cid, self.objects[cid].as_slice()))
+    }
 }
 
 /// Count implicit directories and repeated content before deduplication.
@@ -90,12 +103,16 @@ struct Node<'a> {
 #[derive(Default)]
 pub(super) struct Writer {
     objects: BTreeMap<Cid, Vec<u8>>,
+    order: Vec<Cid>,
 }
 
 impl Writer {
     pub(super) fn store(&mut self, value: &Entity) -> Result<Cid, Error> {
         let (cid, bytes) = value.encode()?.into_parts();
-        self.objects.entry(cid.clone()).or_insert(bytes);
+        if let Entry::Vacant(slot) = self.objects.entry(cid.clone()) {
+            self.order.push(cid.clone());
+            slot.insert(bytes);
+        }
         Ok(cid)
     }
 
@@ -103,6 +120,7 @@ impl Writer {
         Batch {
             root,
             objects: self.objects,
+            order: self.order,
         }
     }
 

@@ -3,7 +3,7 @@
 The [public preview](../external/README.md#commands-and-exit-codes) keeps
 readers and up to four separately confirmed shares in memory on loopback.
 [Protected storage](../external/storage.md) is independent of the preview.
-**Working-folder review is internal only.** No command registers a folder
+**Working-folder saves are internal only.** No command registers a folder
 or saves an edition.
 
 | Task | Implementation | Tests |
@@ -16,6 +16,7 @@ or saves an edition.
 | [Manage protected storage](#protected-storage) | [`storage::run`](../../src/session/storage/mod.rs) | [Consent, locking, rotation and retirement](../../src/session/storage/tests.rs) |
 | [Review publisher authority (internal only)](#publisher-identity) | [Publisher owner](../../src/session/storage/publisher/mod.rs) | [Isolated custody, release and recovery](../../src/session/storage/tests/publishing.rs) |
 | [Review a working folder (internal only)](#reviewing-the-whole-folder) | [`Base::read`](../../src/working_folder/review/base.rs), then [`ReviewFolder::review` and `Review::revalidate`](../../src/working_folder/review.rs) | [Offline base, exclusions and changed files](../../src/working_folder/tests/review.rs) |
+| [Save or check an interrupted save (internal only)](#saving-and-recovering) | [Save coordinator](../../src/session/storage/save.rs) and [caller review](../../src/session/storage/save/review.rs) | [Concurrent decisions, interruptions and exact retained bytes](../../src/session/storage/tests/saving.rs) |
 | [Check the walkthrough](#walkthrough-evidence) | [Action counter](../../tests/walkthrough/task/mod.rs) and [recorder](../../tests/walkthrough/evidence.rs) | [Synthetic traces](../../tests/walkthrough/task/tests.rs), [installed binary](../../tests/walkthrough.rs) |
 
 The [mount trial example](../../examples/mount-trial.rs) is outside this
@@ -102,11 +103,12 @@ The preview neither opens an account store nor persists its draft snapshots.
 
 ### Reviewing the whole folder
 
-1. Load the [base](../../src/working_folder/review/base.rs) with
-   `Base::read` and `host.local_reader_with_cancel(token.clone())`.
-   Verify the saved commit and every directory, file and data part locally,
-   even for a proposed deletion. Only use `Base::empty()` when there has
-   never been an edition, not after a failed read.
+1. Load the [base](../../src/working_folder/review/base.rs) from the
+   owner's protected `LocalStore` or pass a host's local-only reader to
+   `Base::read`. Verify the public v1 commit and the
+   [complete v1 tree](../../../collective-fs/docs/external/README.md#offline-public-filesystem-v1)
+   locally, even for a proposed deletion. Only use `Base::empty()` when
+   there has never been an edition, not after a failed read.
 2. `ReviewFolder::review` resolves the caller and runs the bounded
    [importer](#local-directory-import) from the registered root. Check
    names, collisions and links **before** skipping excluded subtrees.
@@ -115,12 +117,37 @@ The preview neither opens an account store nor persists its draft snapshots.
    Only a complete scan can propose removals. The report lists changes
    by root-relative path, with short text comparisons, file sizes and a
    separate list of fixed exclusions.
-3. Drop the review to decline. At confirmation, supply a freshly verified
-   base to `Review::revalidate` under the future owner's save gate. Check
-   the exact commit, folder identities, names and bytes again. Only the
-   original snapshot comes back. A cancellation, failure or change means
-   no batch. Later edits stay in the folder. See the
-   [review tests](../../src/working_folder/tests/review.rs).
+3. Allow **4,096 included entries below the root and 16 MiB of file
+   contents** per tree, before deduplication. Apply these temporary limits
+   independently to the base, proposal and repeated checks. Reject excess
+   input, never truncate. Encoded bytes can exceed 16 MiB. Never select
+   draft codecs, the preview store or its per-directory cap here.
+
+### Saving and recovering
+
+- [Save](../../src/session/storage/save.rs) uses the same [account owner](../../src/session/storage/owner.rs)
+  standalone and attached. Keep `Directory::current()` open at the caller.
+  Send the physical path, device and inode, operation ID, note and storage
+  options, not files. The owner checks the directory and catalog, reads
+  the base and freezes the proposed bytes. A note alone is not an edit.
+- Release the gate before [asking the caller](../../src/session/storage/save/review.rs).
+  The [private exchange](../../src/control/storage.rs) carries the complete
+  review in frames of at most 16 KiB, including removals and fixed exclusions.
+  Approval names that exact review. No confirmation means no write.
+- Under the gate again, check for a recorded outcome first. Recheck the
+  folder, binding revision, base, pending tip and exact contents. Use
+  `Catalog::prepare_save` on the clean store. Check both space limits for
+  the full batch. Stage the original objects children first, the
+  [public commit](../../src/working_folder.rs), its own pin, the numbered
+  receipt, binding and tip. Only one `LocalStore::flush` makes them durable.
+  Never call the host's separately flushing commit path. Later edits stay
+  pending. No signing, publication, peer calls or sharing.
+- Drop a failed batch with its handle before releasing the gate. On
+  `OutcomeUnknown`, block writes and reclamation until
+  [store recovery](../../../collective-storage-fs/docs/internal/README.md#account-store)
+  rechecks the durable decision and repeats the barriers. A ticket is
+  for lookup only. Verify the catalog and selected filesystem locally
+  before reporting the old or new edition. Never retry a lost reply.
 
 ### Other local edition reads
 
@@ -237,8 +264,8 @@ Other platforms have no control channel or network fallback.
 - [Storage control](../../src/control/storage.rs) keeps one private
   exchange across review and vault confirmations. Setup asks once;
   rotation, retirement and new publisher setup ask separately for each
-  created or deleted key. Only the bounded operation, reviewed settings,
-  location identity, confirmations and a closed result cross the socket.
+  created or deleted key. Send only bounded operations, settings, location
+  identities, reviews, confirmations and a closed result across the socket.
   Reject lost replies without trying another owner. Map failures to
   [safe guidance](../../src/session/storage/failure.rs) before sending.
 - The [owner](../../src/session/storage/owner.rs) moves the handle and

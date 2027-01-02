@@ -138,7 +138,7 @@ fn refuses_fifos_non_utf8_and_case_collisions() {
     );
     let root = open_root(&dir.0).unwrap();
     assert!(matches!(
-        Scan::read(&root, &|path, _| Ok(path != "notes")),
+        Scan::read(&root, PREVIEW, &|path, _| Ok(path != "notes")),
         Err(ScanError { path, source })
             if (path == Path::new("notes") || path == Path::new("Notes"))
                 && source.kind() == ErrorKind::InvalidData
@@ -170,7 +170,7 @@ fn denial_on_the_second_pass_is_not_an_absent_name_even_for_privileged_runners()
     fs::write(dir.0.join("pages/map"), b"map").unwrap();
     let root = open_root(&dir.0).unwrap();
     let seen = std::cell::Cell::new(false);
-    let scan = Scan::read(&root, &|path, _| {
+    let scan = Scan::read(&root, PREVIEW, &|path, _| {
         if path == "pages/map" && seen.replace(true) {
             return Err(ErrorKind::PermissionDenied.into());
         }
@@ -186,7 +186,7 @@ fn rejects_growth_short_reads_and_changes_between_passes() {
     let page = dir.0.join("page");
     fs::write(&page, b"1890").unwrap();
     let root = open_root(&dir.0).unwrap();
-    let mut scan = Scan::collect(&root, LIMITS, &include_all).unwrap();
+    let mut scan = Scan::collect(&root, PREVIEW, &include_all).unwrap();
     fs::write(&page, b"1891").unwrap();
     // Model a filesystem on which both writes have the same timestamps.
     scan.inputs.get_mut("page").unwrap().stat =
@@ -196,7 +196,7 @@ fn rejects_growth_short_reads_and_changes_between_passes() {
         Path::new("page")
     );
 
-    let inputs = Scan::collect(&root, LIMITS, &include_all).unwrap();
+    let inputs = Scan::collect(&root, PREVIEW, &include_all).unwrap();
     fs::write(dir.0.join("replacement"), b"1891").unwrap();
     fs::rename(dir.0.join("replacement"), &page).unwrap();
     assert!(inputs.verify(&root, &include_all).is_err());
@@ -211,7 +211,7 @@ fn rejects_growth_short_reads_and_changes_between_passes() {
             ErrorKind::InvalidData
         );
     }
-    let inputs = Scan::collect(&root, LIMITS, &include_all).unwrap();
+    let inputs = Scan::collect(&root, PREVIEW, &include_all).unwrap();
     fs::remove_file(&page).unwrap();
     assert_eq!(
         inputs.verify(&root, &include_all).unwrap_err().path,
@@ -226,15 +226,16 @@ fn bounds_files_and_total_input_before_deduplication() {
     fs::create_dir(dir.0.join("town")).unwrap();
     fs::write(dir.0.join("town/a"), b"xx").unwrap();
     fs::hard_link(dir.0.join("town/a"), dir.0.join("town/b")).unwrap();
-    let mut limits = SnapshotLimits {
+    let mut limits = PREVIEW;
+    limits.included = SnapshotLimits {
         max_entries: 3,
         max_content_bytes: 4,
     };
     assert!(Scan::collect(&root, limits, &include_all).is_ok());
-    limits.max_entries = 2;
+    limits.included.max_entries = 2;
     assert!(Scan::collect(&root, limits, &include_all).is_err());
-    limits.max_entries = 3;
-    limits.max_content_bytes = 3;
+    limits.included.max_entries = 3;
+    limits.included.max_content_bytes = 3;
     assert!(
         matches!(Scan::collect(&root, limits, &include_all), Err(e) if e.source.kind() == ErrorKind::FileTooLarge)
     );
@@ -288,7 +289,7 @@ fn bounds_width_and_depth_during_traversal() {
         .unwrap()
     );
     fs::write(deep.join("page"), b"").unwrap();
-    assert!(Scan::collect(&open_root(&dir.0).unwrap(), LIMITS, &include_all).is_err());
+    assert!(Scan::collect(&open_root(&dir.0).unwrap(), PREVIEW, &include_all).is_err());
     // Remove the deep chain bottom-up so `PrivateDir::drop` does not open
     // O(depth) descriptors via `fs::remove_dir_all` under tight FD limits.
     fs::remove_file(deep.join("page")).unwrap();
@@ -301,5 +302,5 @@ fn bounds_width_and_depth_during_traversal() {
     for i in 0..=MAX_ENTRIES {
         fs::write(wide.0.join(i.to_string()), b"").unwrap();
     }
-    assert!(Scan::collect(&open_root(&wide.0).unwrap(), LIMITS, &include_all).is_err());
+    assert!(Scan::collect(&open_root(&wide.0).unwrap(), PREVIEW, &include_all).is_err());
 }

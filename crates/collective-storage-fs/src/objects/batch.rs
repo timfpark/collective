@@ -118,6 +118,53 @@ impl Session {
         Ok(pages)
     }
 
+    pub(super) fn preflight_puts(&self, puts: &[StoreRecord]) -> Result<()> {
+        if self.dirty() {
+            return Err(LocalStoreError::Busy);
+        }
+        let mut charges = self.live.charges;
+        let mut count = self.live.pages.len();
+        let mut pending = PendingPages::default();
+        let mut seen = BTreeSet::new();
+        for record in puts {
+            self.owner.check()?;
+            let key = &record.key;
+            match key {
+                RecordKey::Object(cid) => super::verify_object(cid, &record.value)?,
+                RecordKey::Pin(cid) => super::check_cid(cid)?,
+                RecordKey::Metadata(..) => {}
+                RecordKey::Control(_) => return Err(corrupt()),
+            }
+            let new = index::charge(key, &record.value)?;
+            let found = self.lookup(key)?;
+            if !seen.insert(found.token) {
+                return Err(collective_storage::ProtectionError::LookupCollision.into());
+            }
+            if let Some(value) = found.live {
+                if value.0 == record.value {
+                    continue;
+                }
+                if matches!(key, RecordKey::Object(_)) {
+                    return Err(corrupt());
+                }
+            } else {
+                count = count.checked_add(1).ok_or_else(corrupt)?;
+            }
+            let old = self
+                .live
+                .pages
+                .get(&found.token)
+                .map_or(0, |page| page.bytes);
+            charges = charges.replace(self.live.limits.logical, key, old, new)?;
+            // A replacement needs a new sealed row alongside its predecessor.
+            pending = pending.replace(None, Some(crate::record::sealed_len(record)?))?;
+        }
+        if !pending.is_empty() {
+            self.reserve(pending, index::root_len(count)?)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn stage(&mut self, key: RecordKey, value: Option<Arc<[u8]>>) -> Result<()> {
         let new = value
             .as_ref()

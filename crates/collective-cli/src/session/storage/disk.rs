@@ -4,7 +4,7 @@
 use std::io;
 use std::path::Path;
 
-use collective_storage::{LocalStore, StoreKeyProvider};
+use collective_storage::{LocalStore, StoreKeyProvider, StoreRecord};
 #[cfg(target_os = "linux")]
 use collective_storage_fs::LinuxSecretService as Provider;
 #[cfg(target_os = "macos")]
@@ -99,7 +99,7 @@ impl AccountStoreBackend for Disk {
                 work,
                 None,
             )?))),
-            Action::Verify { .. } | Action::Change(..) | Action::Publisher(_) => {
+            Action::Verify { .. } | Action::Change(..) | Action::Publisher(_) | Action::Save(_) => {
                 Open::verify_existing(location, job, work)
             }
         }
@@ -291,6 +291,18 @@ impl Open {
 }
 
 impl Handle for Open {
+    fn store_id(&self) -> Result<[u8; 16], Failure> {
+        Ok(self.store.checkpoint()?.identity.store)
+    }
+
+    fn local(&self) -> &dyn LocalStore {
+        &self.store
+    }
+
+    fn preflight(&self, puts: &[StoreRecord]) -> Result<(), Failure> {
+        Ok(self.store.preflight_puts(puts)?)
+    }
+
     fn publisher(
         &self,
         job: &Job,
@@ -302,7 +314,7 @@ impl Handle for Open {
             target: &job.target,
             account_id: &|| {
                 self.check_enrollment(&job.target)?;
-                Ok(self.store.checkpoint()?.identity.store)
+                self.store_id()
             },
             store: &self.store,
             keys: &self.store.signing(&provider),

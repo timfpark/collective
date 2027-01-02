@@ -83,14 +83,18 @@
 ## Offline public filesystem v1
 
 Keep [ADR 0046](../../../../docs/adrs/0046-adaptive-public-filesystem.md)'s
-[public v1 implementation](../../src/public_v1/mod.rs) under `cfg(test)`.
-Share the portable name and path rules, not draft encodings. The
+[public v1 implementation](../../src/public_v1/mod.rs) on `DurableOnly`.
+Keep upgrade fixtures under `cfg(test)`. Share the portable name and
+path rules, not draft encodings. The
 [codec](../../src/public_v1/wire.rs) checks public v1 framing, the exact
 schema, all local fields and visible links before checking the role.
 
 - [Directory proofs](../../src/public_v1/reader/directory.rs) track
   positions across pages. A gap needs both edges. Share declarations and
-  budgets across the operation, not across independent reads.
+  budgets across the operation, not across independent reads. Full-tree
+  capture charges each path and the entire declared file length before
+  following parts. The [writer](../../src/public_v1/build.rs) records
+  first-emission order separately from the CID map for staging.
 - [Gear and grouping](../../src/public_v1/file.rs) start from final
   contents. [Range traversal](../../src/public_v1/reader/parts.rs) checks
   the right-edge rules on each occurrence, even for a repeated CID.

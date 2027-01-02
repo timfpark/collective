@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use collective_object::Cid;
 use collective_runtime::{BoxFuture, CancellationToken};
 use collective_storage::{
-    CheckpointId, LocalStore, LocalStoreError, MetadataNamespace, StorageUsage, VerifiedGeneration,
+    CheckpointId, LocalStore, LocalStoreError, MetadataNamespace, StorageUsage, StoreRecord,
+    VerifiedGeneration,
 };
 
 use super::gc::Step;
@@ -169,6 +170,15 @@ impl FsLocalStore {
                 })
             })
         })
+    }
+
+    /// Check a whole sequence of distinct object, pin and metadata puts
+    /// against the clean inventory before staging any of them. Charge net
+    /// logical growth and probe peak disk space independently. Keep the
+    /// owner's write gate through staging and flush: this does not reserve
+    /// external free space against other processes.
+    pub fn preflight_puts(&self, puts: &[StoreRecord]) -> Result<()> {
+        self.apply(|store| store.write(|session| session.preflight_puts(puts)))
     }
 
     /// Non-destructive. Reads and normal saves use only the selected image.

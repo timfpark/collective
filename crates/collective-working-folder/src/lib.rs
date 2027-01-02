@@ -78,6 +78,12 @@ pub struct Directory {
 }
 
 impl Directory {
+    /// Send the physical path and device/inode pair to the account owner
+    /// together. Keep this handle open until that operation finishes.
+    pub fn location(&self) -> (&Path, (u64, u64)) {
+        (&self.path, self.id)
+    }
+
     /// Capture in the calling process, not in a host. Check the OS-resolved
     /// name against `.` itself, without consulting the shell's logical PWD.
     pub fn current() -> Result<Self, Error> {

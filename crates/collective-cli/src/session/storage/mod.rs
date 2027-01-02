@@ -9,6 +9,7 @@ mod failure;
 mod offline;
 mod owner;
 pub(crate) mod publisher;
+pub(super) mod save;
 #[cfg(test)]
 mod tests;
 
@@ -86,13 +87,14 @@ enum Action {
     Prepare(Box<Approval>),
     Change(Change, Reviewed),
     Publisher(Box<publisher::Request>),
+    Save(Box<save::Request>),
 }
 
 impl Action {
     #[cfg(any(target_os = "linux", test))]
     fn interactive(&self, owner_terminal: bool) -> bool {
         match self {
-            Self::Prepare(_) | Self::Change(..) | Self::Publisher(_) => true,
+            Self::Prepare(_) | Self::Change(..) | Self::Publisher(_) | Self::Save(_) => true,
             Self::Verify { non_interactive } => owner_terminal && !non_interactive,
         }
     }
@@ -100,7 +102,7 @@ impl Action {
     fn questions(&self) -> Questions {
         use VaultQuestion::*;
         let plans: &'static [&'static [VaultQuestion]] = match self {
-            Self::Verify { .. } => &[],
+            Self::Verify { .. } | Self::Save(_) => &[],
             Self::Prepare(_) => &[&[Created]],
             Self::Change(Change::Rotate, _) => &[&[Created, Deleted], &[Deleted]],
             Self::Change(Change::Retire, _) => &[&[Deleted, Deleted]],
@@ -119,12 +121,7 @@ impl Action {
         }
     }
 
-    fn accepts(
-        &self,
-        report: Report,
-        answers: &[VaultQuestion],
-        reviewed: Option<publisher::Status>,
-    ) -> bool {
+    fn accepts(&self, report: Report, answers: &[VaultQuestion], reviewed: Option<Report>) -> bool {
         use VaultQuestion::*;
         let saved = |expected: &[VaultQuestion]| {
             answers == expected || (!cfg!(target_os = "linux") && answers.is_empty())
@@ -143,12 +140,15 @@ impl Action {
                     || saved(&[Deleted, Deleted])
                     || (review.retiring && answers.is_empty())
             }
-            (Self::Publisher(request), Report::Publisher(status)) if reviewed == Some(status) => {
+            (Self::Publisher(request), Report::Publisher(_)) if reviewed == Some(report) => {
                 match request.destination {
                     publisher::Destination::New { .. } => saved(&[Created, Created]),
                     publisher::Destination::PrepareReplacement { .. } => saved(&[Created]),
                     _ => answers.is_empty(),
                 }
+            }
+            (Self::Save(request), Report::Save(status)) => {
+                answers.is_empty() && request.accepts(status, reviewed)
             }
             _ => false,
         }
@@ -159,10 +159,17 @@ struct Questions {
     plans: &'static [&'static [VaultQuestion]],
     asked: Vec<VaultQuestion>,
     declined: bool,
-    reviewed: Option<publisher::Status>,
+    reviewed: Option<Report>,
 }
 
 impl Questions {
+    fn review<T: serde::de::DeserializeOwned>(&self, body: Vec<u8>) -> io::Result<T> {
+        if self.declined || self.reviewed.is_some() || !self.asked.is_empty() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        serde_json::from_slice(&body).map_err(|_| io::ErrorKind::InvalidData.into())
+    }
+
     fn check(&mut self, change: VaultQuestion) -> io::Result<()> {
         self.asked.push(change);
         if self.declined
@@ -214,6 +221,7 @@ enum Report {
     Cleaned(Selected),
     Retired,
     Publisher(publisher::Status),
+    Save(save::Status),
 }
 
 fn terminal() -> bool {
@@ -222,6 +230,8 @@ fn terminal() -> bool {
 
 trait Terminal {
     async fn ask(&mut self, message: &str) -> Result<String, Error>;
+
+    fn approved_save(&mut self, _ticket: save::Ticket) {}
 
     async fn saved(&mut self, change: VaultQuestion) -> io::Result<bool> {
         let action = match change {
@@ -426,13 +436,19 @@ async fn attached(
                 let Action::Publisher(request) = &job.action else {
                     return Err(io::ErrorKind::InvalidData.into());
                 };
-                if questions.declined || questions.reviewed.is_some() || !questions.asked.is_empty()
-                {
+                let review: publisher::Review = questions.review(bytes)?;
+                questions.reviewed =
+                    Some(Report::Publisher(review.validate(&job.target, request)?));
+                questions.declined = !review.ask(tty).await?;
+                Ok(!questions.declined)
+            }
+            StorageQuestion::Save(bytes) => {
+                let Action::Save(request) = &job.action else {
                     return Err(io::ErrorKind::InvalidData.into());
-                }
-                let review: publisher::Review =
-                    serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
-                questions.reviewed = Some(review.validate(&job.target, request)?);
+                };
+                let review: save::Review = questions.review(bytes)?;
+                let status = review.validate(&job.target, request)?;
+                questions.reviewed = Some(Report::Save(status));
                 questions.declined = !review.ask(tty).await?;
                 Ok(!questions.declined)
             }
@@ -589,7 +605,24 @@ async fn publisher_request(
     account: Account,
     interrupt: &mut Interrupt,
 ) -> Result<publisher::Status, Error> {
-    target.validate(root)?;
+    let job = Job {
+        target,
+        action: Action::Publisher(Box::new(request)),
+    };
+    let Report::Publisher(status) = owner_request(root, job, tty, account, interrupt).await? else {
+        return Err(Error::Unknown);
+    };
+    Ok(status)
+}
+
+async fn owner_request(
+    root: &Path,
+    job: Job,
+    tty: &mut impl Terminal,
+    account: Account,
+    interrupt: &mut Interrupt,
+) -> Result<Report, Error> {
+    job.target.validate(root)?;
     let client = tokio::select! {
         biased;
         () = interrupt.received() => return Err(Error::Interrupted),
@@ -598,16 +631,9 @@ async fn publisher_request(
             None => None,
         },
     };
-    let job = Job {
-        target,
-        action: Action::Publisher(Box::new(request)),
-    };
-    let (Report::Publisher(status), _) =
-        dispatch(root, job, client, tty, account, interrupt).await?
-    else {
-        return Err(Error::Unknown);
-    };
-    Ok(status)
+    Ok(dispatch(root, job, client, tty, account, interrupt)
+        .await?
+        .0)
 }
 
 pub(super) async fn run(
@@ -636,7 +662,7 @@ fn write_report(
     err: &mut impl Write,
 ) -> io::Result<()> {
     match report {
-        Report::Publisher(_) => return Err(io::ErrorKind::InvalidData.into()),
+        Report::Publisher(_) | Report::Save(_) => return Err(io::ErrorKind::InvalidData.into()),
         Report::Prepared => return writeln!(err, "Account store ready. No folder registered yet."),
         Report::Rotated => {
             return writeln!(

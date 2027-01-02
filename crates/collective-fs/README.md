@@ -23,9 +23,10 @@ The simulator can also opt into
 and [directory layout comparisons](./docs/external/README.md#directory-experiments)
 without changing the preview's reader, writer or file format.
 
-The [adaptive public filesystem v1 suite](./docs/external/README.md#offline-public-filesystem-v1)
-builds, edits and reads synthetic trees on public object v1. It compiles
-only into this crate's offline tests, not into the preview or library builds.
+The [adaptive public filesystem v1 implementation](./docs/external/README.md#offline-public-filesystem-v1)
+builds, edits and verifies durable public trees. Working-folder review
+uses it separately from the draft preview. Only offline tests enable
+the synthetic upgrade reader.
 
 - [Public interface](./docs/external/README.md)
 - [Internal modules and tests](./docs/internal/README.md)

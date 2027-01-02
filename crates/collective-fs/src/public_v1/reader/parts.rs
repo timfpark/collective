@@ -142,6 +142,28 @@ impl Parts {
         }
         Ok(None)
     }
+
+    pub(super) async fn collect<F, B, E>(
+        mut self,
+        walk: &mut Walk<'_, F>,
+    ) -> Result<Vec<u8>, ReadError<E>>
+    where
+        F: AsyncFnMut(&Cid) -> Result<Bytes<B>, E>,
+        B: AsRef<[u8]>,
+    {
+        let length = (self.range.end - self.range.start) as usize;
+        let mut result = Vec::new();
+        while let Some(bytes) = self.next(walk).await? {
+            // Grow from verified slices, not a publisher's declared length.
+            if result.len() + bytes.len() > result.capacity() && result.capacity() > length / 2 {
+                result
+                    .try_reserve_exact(length - result.len())
+                    .map_err(|_| ReadError::ResourceLimit)?;
+            }
+            result.extend_from_slice(&bytes);
+        }
+        Ok(result)
+    }
 }
 
 impl<F, B, E> Walk<'_, F>
@@ -166,18 +188,6 @@ where
         } else {
             self.root.clone()
         };
-        let mut parts = Parts::open(self, &cid, range).await?;
-        let length = (parts.range.end - parts.range.start) as usize;
-        let mut result = Vec::new();
-        while let Some(bytes) = parts.next(self).await? {
-            // Grow from verified slices, not a publisher's declared length.
-            if result.len() + bytes.len() > result.capacity() && result.capacity() > length / 2 {
-                result
-                    .try_reserve_exact(length - result.len())
-                    .map_err(|_| ReadError::ResourceLimit)?;
-            }
-            result.extend_from_slice(&bytes);
-        }
-        Ok(result)
+        Parts::open(self, &cid, range).await?.collect(self).await
     }
 }

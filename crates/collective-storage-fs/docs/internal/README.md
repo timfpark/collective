@@ -58,6 +58,9 @@
   the owner to classify opaque metadata, and recheck before deletion.
   Drain incremental vacuum in the removal transaction.
 - [Capacity](../../src/objects/capacity.rs): Charge net logical growth.
+  [Preflight](../../src/objects/batch.rs) checks the whole proposed
+  batch against authenticated rows. Skip identical records and charge
+  full sealed lengths for replacements on disk.
   Before staging and again at flush, count existing blocks, including
   leftovers, and reserve for all pending rows, the tree, WAL and a
   recovery copy. Check free space and probe quotas with an unlinked

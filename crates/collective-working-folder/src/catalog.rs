@@ -83,6 +83,11 @@ impl History {
         self.binding.key
     }
 
+    /// The binding revision is independent of the local edition number.
+    pub fn revision(&self) -> u64 {
+        self.binding.revision
+    }
+
     pub fn saved_base(&self) -> Option<&Edition> {
         self.binding.base.as_ref()
     }

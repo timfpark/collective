@@ -1,10 +1,10 @@
-//! Offline application contract for public-filesystem-v1 (ADR 0046).
-//! Only the conformance build selects this table. Neither object policy
-//! selects a filesystem, and no production caller can use these bindings.
+//! Frozen public-filesystem-v1 bindings (ADR 0046). Select these explicitly
+//! before import or verification. No draft fallback or conversion on read.
 
 pub mod build;
 mod file;
 pub mod reader;
+#[cfg(test)]
 mod tests;
 mod wire;
 
@@ -19,6 +19,7 @@ const POLICY: FormatPolicy = FormatPolicy::DurableOnly;
 #[derive(Clone, Copy)]
 enum SchemaSet {
     V1,
+    #[cfg(test)]
     UpgradeFixture,
 }
 

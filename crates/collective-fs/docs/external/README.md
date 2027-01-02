@@ -81,20 +81,24 @@ explicit draft permission. It is not for durable data or real secrets.
 
 Run `cargo test --locked --offline -p collective-fs --lib public_v1` for the
 [public filesystem examples](../../../../spec/vectors/public-filesystem-v1/README.md).
-Only that test build includes the [v1 implementation](../../src/public_v1/mod.rs).
-The [format review](../../../../spec/README.md#public-filesystem-v1-qualification-record)
-does not enable saves or sharing. The preview still uses drafts.
+Select [`public_v1`](../../src/public_v1/mod.rs) explicitly for durable
+public editions. The [working-folder owner](../../../collective-cli/docs/internal/README.md#saving-and-recovering)
+uses these bindings. The preview still uses drafts.
 The [offline compatibility matrix](../../../../spec/README.md#offline-edition-compatibility-matrix)
 includes a test-only upgrade. Neither reader accepts the retired test namespace.
 
 - [Import](../../src/public_v1/build.rs) accepts relative paths and byte
-  buffers. An [edit](../../src/public_v1/reader/edit.rs) returns a new
-  root and a batch to keep alongside the old in-memory objects.
+  buffers. `Batch::objects()` yields each distinct object once, children
+  first. An [edit](../../src/public_v1/reader/edit.rs) returns a new
+  root and a batch to keep alongside the old objects.
 - The [reader](../../src/public_v1/reader.rs) asks for bytes by bare CID.
   `lookup` proves a name or its absence, not the availability of a named
   child. Finish `list` through `Ok(None)` to check the whole directory.
   Discard all windows on error. `read_range` checks only the path, file
-  root and intersecting parts. Only `verify_tree` checks every path.
+  root and intersecting parts. `verify_tree` checks every path without
+  assembling files. `read_snapshot` does the same walk and returns all
+  names and contents or a path-specific error. Supply `SnapshotLimits`
+  as well as traversal budgets. Count every occurrence, including repeats.
 
 ## Temporary snapshot membership
 

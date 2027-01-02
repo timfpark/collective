@@ -39,12 +39,12 @@ or network access is needed. [The full check](../tools/check) runs both suites.
 The [public filesystem](./formats/public-filesystem-v1.md) specifies
 [ADR 0046](../docs/adrs/0046-adaptive-public-filesystem.md)'s layout on
 the frozen object framing. Its [offline examples](./vectors/public-filesystem-v1/README.md)
-use the exact [proposed bindings](./vectors/public-filesystem-v1/bindings.json).
-They do not change the preview or authorize durable filesystem writes.
+use the exact [v1 bindings](./vectors/public-filesystem-v1/bindings.json).
+The preview remains on separate draft formats.
 
 Run the independent Node.js 24 [object](./verifiers/filesystem.test.mjs)
 and [edition](./verifiers/filesystem-history.test.mjs) tests and the
-[test-only Rust implementation](../crates/collective-fs/docs/external/README.md#offline-public-filesystem-v1)
+[Rust implementation](../crates/collective-fs/docs/external/README.md#offline-public-filesystem-v1)
 against the same inputs:
 
 ```sh
