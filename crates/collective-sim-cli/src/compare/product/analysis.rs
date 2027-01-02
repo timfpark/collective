@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use super::plan::Metric;
 use super::report::{Report, Row, in_units, raw};
-use super::{Error, Json, object, preview, reader, resilience, roles, sha256_hex};
+use super::{Error, Json, object, personal_web, preview, reader, resilience, roles, sha256_hex};
 use crate::compare::exact::build_exact_paired_deltas;
 use crate::compare::{
     DEFAULT_BOOTSTRAP_RESAMPLES, DEFAULT_BOOTSTRAP_SEED, DecimalBound, FULL_ADR_MIN_SEEDS,
@@ -209,6 +209,7 @@ fn limitations(id: &str) -> Option<&'static str> {
         ),
         reader::ID => Some(reader::LIMITATIONS),
         roles::HOLDER | roles::PUBLISHER => Some(roles::LIMITATIONS),
+        personal_web::ID => Some(personal_web::LIMITATIONS),
         resilience::ID => Some(resilience::LIMITATIONS),
         _ => None,
     }

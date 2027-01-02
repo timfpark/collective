@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use collective_host::{CachePolicy, DagNode, DagTraversalError, Host, ReadError};
-use collective_object::{EncodedObject, WriteEncryption};
+use collective_object::{Cid, EncodedObject, WriteEncryption};
 use collective_runtime::CancellationToken;
 use collective_sim::{HostId, SimConfig, Simulator, TraceMode};
 use collective_storage::pin_record_bytes;
@@ -22,7 +22,7 @@ use super::coverage::Coverage;
 use super::workload::*;
 use super::{Error, Json, MAX_STEPS, object};
 
-pub(super) const BUDGET: u64 = 256_000;
+pub(crate) const BUDGET: u64 = 256_000;
 
 struct Edition {
     root: EncodedObject,
@@ -74,8 +74,44 @@ impl Edition {
     }
 }
 
-fn id(disk: usize) -> HostId {
+pub(crate) fn id(disk: usize) -> HostId {
     HostId::new(disk as u64)
+}
+
+/// A prefix of the same physical roster, never a second host for a reader
+/// or for another transport on the same device.
+pub(crate) fn network(
+    seed: u64,
+    profile: &LinkProfileConfig,
+    disks: &[(u64, CachePolicy)],
+) -> Result<(Simulator, Vec<Arc<Host>>), Error> {
+    let mut sim = Simulator::new(
+        SimConfig::new(seed)
+            .without_wall_clock_epoch()
+            .with_trace_mode(TraceMode::FingerprintOnly)
+            .with_max_steps(MAX_STEPS),
+    );
+    let mut hosts = Vec::new();
+    for (i, &(budget, cache)) in disks.iter().enumerate() {
+        let device = DEVICES.get(i).ok_or("unknown personal web disk")?;
+        let ctx = sim.add_host_with_id(id(i), device.config(profile, budget)?)?;
+        let host = read_sim::host(&ctx, 0, cache)?;
+        if !ctx.register_handler(host.peer_handler()) {
+            return Err("cannot register personal web handler".into());
+        }
+        hosts.push(Arc::new(host));
+    }
+    Ok((sim, hosts))
+}
+
+pub(crate) async fn pull(host: &Host, root: &Cid, limit: usize, count: usize) -> Result<(), Error> {
+    let copy = host.fetch_dag_subtree_bytes(root, Some(limit)).await?;
+    if !copy.complete || copy.visited_cids.len() != count {
+        return Err("incomplete personal web traversal".into());
+    }
+    host.store().pin_object(root).await?;
+    host.store().flush().await?;
+    Ok(())
 }
 
 struct Trial {
@@ -86,25 +122,14 @@ struct Trial {
 
 impl Trial {
     fn new(seed: u64, profile: &LinkProfileConfig) -> Result<Self, Error> {
-        let mut sim = Simulator::new(
-            SimConfig::new(seed)
-                .without_wall_clock_epoch()
-                .with_trace_mode(TraceMode::FingerprintOnly)
-                .with_max_steps(MAX_STEPS),
-        );
-        let mut hosts = Vec::new();
-        for (i, d) in DEVICES.iter().enumerate() {
-            let ctx = sim.add_host_with_id(id(i), d.config(profile, BUDGET)?)?;
+        let disks: [_; N] = std::array::from_fn(|i| {
             let cache = match i {
                 LAPTOP | DESKTOP => CachePolicy::Disabled,
                 _ => CachePolicy::Opportunistic,
             };
-            let host = read_sim::host(&ctx, 0, cache)?;
-            if !ctx.register_handler(host.peer_handler()) {
-                return Err("cannot register personal web handler".into());
-            }
-            hosts.push(Arc::new(host));
-        }
+            (BUDGET, cache)
+        });
+        let (sim, hosts) = network(seed, profile, &disks)?;
         let accounting = Accounting::new([BUDGET; N], Service::Exact(Measured::default()));
         Ok(Self {
             sim,
@@ -178,15 +203,8 @@ impl Trial {
         host.set_known_peers([id(source).to_peer_id()]);
         let root = edition.root.cid().clone();
         let count = edition.leaves.len() + 1;
-        self.sim.block_on(async move {
-            let copy = host.fetch_dag_subtree_bytes(&root, Some(4)).await?;
-            if !copy.complete || copy.visited_cids.len() != count {
-                return Err("incomplete personal web traversal".into());
-            }
-            host.store().pin_object(&root).await?;
-            host.store().flush().await?;
-            Ok::<_, Error>(())
-        })??;
+        self.sim
+            .block_on(async move { pull(&host, &root, 4, count).await })??;
         self.settle(c, phase)?;
         self.check_store(c, disk, edition)
     }

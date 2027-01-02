@@ -213,6 +213,58 @@ pub(crate) struct Timeline {
     report: Report,
 }
 
+/// A fixed set of physical stores, without the Stage 2 edition schedule,
+/// adjacent-slot domains or placement solver. Keep the same sparse timeline
+/// and capture limits. A role or a second route cannot add another disk.
+#[derive(Default)]
+pub(crate) struct DiskTimeline {
+    current: Inventory,
+    report: Report,
+}
+
+impl DiskTimeline {
+    pub(crate) fn sample(
+        &mut self,
+        at: Moment,
+        stores: &[SimLocalStore],
+        sleeping: &BTreeSet<HostId>,
+    ) -> Result<(), RunError> {
+        let mut disks = BTreeSet::new();
+        let mut next = Inventory::new();
+        for store in stores {
+            let disk = store.host_id();
+            if !disks.insert(disk) {
+                return Err(RunError::new("duplicate physical replica store"));
+            }
+            if store.is_destroyed() {
+                continue;
+            }
+            let asleep = sleeping.contains(&disk);
+            let pins = store.durable_pinned_cids();
+            for cid in store.durable_object_cids() {
+                if verified_durable_object(store, &cid).is_none() {
+                    return Err(RunError::new("invalid flushed replica"));
+                }
+                let holding = Holding {
+                    reachable: !asleep,
+                    pinned: pins.contains(&cid),
+                    sleeping: asleep,
+                    isolated: false,
+                };
+                next.entry(cid).or_default().insert(disk, holding);
+            }
+        }
+        self.report
+            .record_changes(at, &self.current, &next, disks.iter().copied());
+        self.current = next;
+        self.report.check_bounds()
+    }
+
+    pub(crate) fn changes(&self) -> &BTreeMap<(Moment, HostId, Cid), Option<Holding>> {
+        &self.report.changes
+    }
+}
+
 impl Timeline {
     pub(crate) fn new(sim: &Simulator, manifest: &ScenarioManifest) -> Result<Self, RunError> {
         let mut report = Report::default();
@@ -375,7 +427,9 @@ impl Timeline {
                 self.report.departed.entry(id).or_insert(at);
             }
         }
-        self.record_changes(at, inventory);
+        self.report
+            .record_changes(at, &self.current, &inventory, stores.keys().copied());
+        self.current = inventory;
         self.report.samples.insert(at.0, sample);
         self.report.check_bounds()
     }
@@ -414,30 +468,33 @@ impl Timeline {
         }
         result
     }
+}
 
-    fn record_changes(&mut self, at: Moment, next: Inventory) {
-        let removed = self.current.keys().filter(|cid| !next.contains_key(*cid));
+impl Report {
+    fn record_changes(
+        &mut self,
+        at: Moment,
+        current: &Inventory,
+        next: &Inventory,
+        hosts: impl Iterator<Item = HostId> + Clone,
+    ) {
+        let removed = current.keys().filter(|cid| !next.contains_key(*cid));
         for cid in next.keys().chain(removed) {
-            let old = self.current.get(cid);
+            let old = current.get(cid);
             let new = next.get(cid);
             if old == new {
                 continue;
             }
             if old.is_none() || new.is_none() {
-                self.report
-                    .requirements
-                    .insert((at, cid.clone()), new.is_some());
+                self.requirements.insert((at, cid.clone()), new.is_some());
             }
-            for &host in self.report.sites.keys() {
+            for host in hosts.clone() {
                 let before = old.and_then(|h| h.get(&host));
                 let after = new.and_then(|h| h.get(&host));
                 if before != after {
-                    self.report
-                        .changes
-                        .insert((at, host, cid.clone()), after.copied());
+                    self.changes.insert((at, host, cid.clone()), after.copied());
                 }
             }
         }
-        self.current = next;
     }
 }

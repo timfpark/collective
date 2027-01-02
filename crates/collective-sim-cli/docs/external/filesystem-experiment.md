@@ -91,6 +91,10 @@ to cross-check the sizing and file index layouts on real hardware.
 
 ## Personal web
 
+The [two-home report](./personal-web-experiment.md#verify-file-access-across-two-homes)
+opens a subset of these paths across physical simulator slots. It checks
+what survives losing a disk or a home, not just a reader's cache.
+
 For a real application rather than a simulated peer, the
 [mount companion](./mount-benchmark.md) exports the same questions,
 checks the answers and reports native times separately.
