@@ -84,6 +84,8 @@ Run `cargo test --locked -p collective-fs --lib candidate` for the
 Only that test build includes the [candidate](../../src/candidate/mod.rs).
 Neither format policy enables it for callers. Do not save, cite or serve
 these objects. The preview still uses drafts.
+The [offline compatibility matrix](../../../../spec/README.md#offline-edition-compatibility-matrix)
+uses synthetic readers and writers, not released filesystem versions.
 
 - [Import](../../src/candidate/build.rs) accepts relative paths and byte
   buffers. An [edit](../../src/candidate/reader/edit.rs) returns a new

@@ -42,12 +42,13 @@ the frozen object framing. Its [offline examples](./vectors/candidate-public-fil
 use a test namespace only. They do not change the preview or authorize
 durable filesystem writes.
 
-Run the [independent Node.js 24 tests](./verifiers/filesystem.test.mjs)
-and the [test-only Rust candidate](../crates/collective-fs/docs/external/README.md#offline-public-filesystem-candidate)
+Run the independent Node.js 24 [object](./verifiers/filesystem.test.mjs)
+and [edition](./verifiers/filesystem-history.test.mjs) tests and the
+[test-only Rust candidate](../crates/collective-fs/docs/external/README.md#offline-public-filesystem-candidate)
 against the same inputs:
 
 ```sh
-node --test spec/verifiers/filesystem.test.mjs
+node --test spec/verifiers/filesystem*.test.mjs
 cargo test --locked --offline -p collective-fs --lib candidate
 ./tools/check-spec-conformance
 ./tools/check
@@ -63,11 +64,11 @@ the requested paths, pages and ranges. A missing page cannot prove absence.
 `./tools/check-spec-conformance` runs these tests separately from the
 [original fixture checks](./verifiers/candidate-public-filesystem.test.mjs).
 The independent tests use neither their helpers nor Rust. `./tools/check`
-also runs Rust. Any disagreement fails conformance. Rust checks edit
-histories too; independent historical reads and edit comparisons (F5b)
-and [#352](https://github.com/timfpark/collective/issues/352)'s
-[review of final bytes](../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers)
-remain required.
+also runs Rust. Any disagreement disqualifies the candidate. For
+[#352](https://github.com/timfpark/collective/issues/352), rebuild from
+logical inputs with the proposed bindings, including cuts that depend
+on child CIDs, both commits and the mixed tree. Repeat all checks and
+reject the stand-ins before [human review of the exact final bytes](../docs/adrs/0027-durable-public-object-profile.md#qualifying-a-candidate-without-reserving-identifiers).
 
 ### Candidate filesystem conformance record
 
@@ -78,22 +79,60 @@ cases, 28 builds and 81 proof traces, including failed visits. The base
 examples (`560caa0faf44e9369c4149edd446a4230788305f`) and the Rust
 candidate (`bad276b17da31cafb17fdc26861719d3ab0d709c`).
 
+For #718 (F5b), the base `149ca2321f0e52603a490c5bb449fde8b923db7e`
+includes the F5a verifier and the unchanged public object and history
+formats from `73b6c1f2c7d6631f761c11e718389529fd29fca6`. The tested
+reader/writer revisions, including the tests, are Git trees
+`d3a616bae37c9e91020575f2e3de817d948d996a` (Rust candidate) and
+`1086ce916e1abb684a75eddae9dd64704aa06cc0` (Node.js verifiers).
+
 | Input | SHA-256 |
 | --- | --- |
 | Candidate specification | `0d348250d3bc9266079c634c0cd9d8bacf076427716f6d97b5c0bac5695ac815` |
 | Test bindings | `95d1ae58e20116df246c2d49a4fadd128308bdd908d4200473bea734c8a5d424` |
 | Manifest | `f5c76a8c5d3f936d0e4efacd37a05be3ac139e328c81a807a4ffdb57af3165cd` |
-| Entire vector directory (219 tracked files) | `235acc870a5bc35871bc7b71afecfee2257856b2d7c82044cb7c27ead94a056b` |
+| F5a vector directory (219 tracked files) | `235acc870a5bc35871bc7b71afecfee2257856b2d7c82044cb7c27ead94a056b` |
+| F5b [edition inputs](./vectors/candidate-public-filesystem-v1/editions.json) | `79130c3be107c09340a9e48865769e0cc94a2541fa560991da9e7627a450a107` |
+| F5b vector directory (220 tracked files) | `a187a3971793e3def75c9e312b802be0c3d3b6a2a3aa703b20124348a7c5f2dc` |
 
-Reproduce the digests from the repository root. The last command hashes
-the checksum lines in bytewise path order, including the vector guide.
+Run from the repository root at F5b. For the earlier directory digest,
+run the last command inside the vector directory at the F5a revision.
+It hashes the checksum lines in bytewise path order, including the guide.
 
 ```sh
+git rev-parse HEAD:crates/collective-fs/src/candidate HEAD:spec/verifiers
 shasum -a 256 spec/formats/candidate-public-filesystem-v1.md
 cd spec/vectors/candidate-public-filesystem-v1
-shasum -a 256 bindings.json manifest.json
+shasum -a 256 bindings.json manifest.json editions.json
 git ls-files | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256
 ```
+
+### Offline edition compatibility matrix
+
+Node.js 26.15.1 and Rust 1.100.0 agreed on every cell below. Each
+implementation reproduced the same exact writer bytes and read the
+original fixtures offline. The [two reader configurations](./vectors/candidate-public-filesystem-v1/README.md#offline-editions-and-compatibility)
+model an upgrade for this first release. There is no released predecessor.
+Neither the preview nor the extra test schema is a migration path.
+
+| Writer and input | Candidate reader | Upgraded test reader |
+| --- | --- | --- |
+| Candidate: `wide` commit | Original 16,384 bytes | Same bytes and citation |
+| Candidate: `split` commit without its parent | Original bytes plus `7f` | Same edited bytes and citation |
+| Test writer: mixed directory | Opens `previous/archive/clip.bin`; `UnsupportedSchema` at `note` with CID and full triple | Opens both, including `note` (`1891`) |
+| Mixed directory with damaged `note` | `CorruptLocalData` | `CorruptLocalData` |
+
+No read changed the retained bytes. The distinct data roots shared
+all 13 objects under `archive/album`. Both implementations rejected
+tampering and draft identifiers and refused to infer absence from a
+missing page.
+
+Both passed the [exact history gate](./vectors/candidate-public-filesystem-v1/README.md#exact-history-gate):
+two histories, 21 edits, all 11 checkpoints. After each edit the root
+and **every reachable CID and raw byte**, including interior indexes,
+matched both a clean import and the committed graph. This comparison
+starts at the data root, excluding commits, unreachable objects, other
+policies, randomized private ciphertext and external shard coverings.
 
 ## Check public object reads
 

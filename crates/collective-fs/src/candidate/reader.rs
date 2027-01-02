@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use collective_object::{Cid, ObjectBounds, ObjectError, ObjectRef};
 
-use super::{Child, Entity, EntryKind, Error, POLICY, Span, malformed, path_components};
+use super::{Child, Entity, EntryKind, Error, POLICY, SchemaSet, Span, malformed, path_components};
 use crate::RequiredRefs;
 pub use directory::Listing;
 use directory::Pages;
@@ -67,6 +67,7 @@ pub struct Reader<F> {
     root: Cid,
     limits: Limits,
     fetch: F,
+    schemas: SchemaSet,
 }
 
 impl<F, B, E> Reader<F>
@@ -79,7 +80,13 @@ where
             root,
             limits,
             fetch,
+            schemas: SchemaSet::Candidate,
         }
+    }
+
+    pub(super) fn with_schemas(mut self, schemas: SchemaSet) -> Self {
+        self.schemas = schemas;
+        self
     }
 
     fn walk(&mut self) -> Walk<'_, F> {
@@ -87,6 +94,7 @@ where
             root: &self.root,
             fetch: &mut self.fetch,
             remaining: self.limits,
+            schemas: self.schemas,
             claims: BTreeMap::new(),
         }
     }
@@ -166,6 +174,7 @@ struct Walk<'a, F> {
     root: &'a Cid,
     fetch: &'a mut F,
     remaining: Limits,
+    schemas: SchemaSet,
     claims: BTreeMap<Cid, Claim>,
 }
 
@@ -205,18 +214,17 @@ where
         if bytes.len() <= ObjectBounds::PUBLIC_V1.max_raw_object_bytes {
             charge(&mut self.remaining.max_bytes, bytes.len() as u64)?;
         }
-        let entity =
-            Entity::decode(&ObjectRef::public(cid.clone()), bytes).map_err(
-                |error| match error {
-                    Error::Object { source, .. } if local && source.is_peer_fault() => {
-                        ReadError::CorruptLocalData {
-                            cid: cid.clone(),
-                            source,
-                        }
+        let entity = Entity::decode(&ObjectRef::public(cid.clone()), bytes, self.schemas).map_err(
+            |error| match error {
+                Error::Object { source, .. } if local && source.is_peer_fault() => {
+                    ReadError::CorruptLocalData {
+                        cid: cid.clone(),
+                        source,
                     }
-                    other => invalid(other),
-                },
-            )?;
+                }
+                other => invalid(other),
+            },
+        )?;
         check_role(&entity).map_err(invalid)?;
         charge(
             &mut self.remaining.max_work,

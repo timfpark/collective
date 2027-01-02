@@ -1,6 +1,7 @@
 //! The only I/O here is reading the checked-in examples. Select and pin
 //! the isolated table before opening the manifest or any object.
 
+mod editions;
 mod history;
 mod reads;
 
@@ -333,7 +334,7 @@ fn every_object_matches_fields_bytes_links_cid_or_first_failure() {
             } else {
                 ObjectRef::public(expected.clone())
             };
-            let decoded = Entity::decode(&reference, &raw);
+            let decoded = Entity::decode(&reference, &raw, SchemaSet::Candidate);
             let host = verify_and_decode_envelope(expected, &raw, &ObjectBounds::PUBLIC_V1, POLICY);
             if let Some(links) = row.get("links") {
                 assert_eq!(

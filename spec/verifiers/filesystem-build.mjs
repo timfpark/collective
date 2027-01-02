@@ -133,13 +133,33 @@ export class FilesystemBuild {
     bound("DirectoryNames", count, "build");
     if (!count) return this.put({ schema: "directory", entries: [] });
     const empty = this.file([]);
+    return this.pack(count, (start, n) => numberedEntries(start, n, empty));
+  }
+
+  directory(entries) {
+    bound("DirectoryNames", entries.length, "build");
+    const names = new Set();
+    const kinds = new Map();
+    for (const { name, kind, cid } of entries) {
+      assert.equal(components(name).length, 1);
+      assert(!names.has(name.toLowerCase()), `Duplicate name: ${name}`);
+      names.add(name.toLowerCase());
+      if (kinds.has(cid)) assert.equal(kinds.get(cid), kind);
+      kinds.set(cid, kind);
+    }
+    const sorted = entries.toSorted((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    return this.pack(sorted.length, (start, n) => sorted.slice(start, start + n));
+  }
+
+  // The million-name example supplies one page at a time.
+  pack(count, take) {
     if (count <= limits.DirectoryEntries) {
-      return this.put({ schema: "directory", entries: numberedEntries(0, count, empty) });
+      return this.put({ schema: "directory", entries: take(0, count) });
     }
     const page = value => ({ ...pageExtent(value), cid: this.put(value) });
     let level = [];
     for (let start = 0; start < count; start += limits.LeafEntries) {
-      const entries = numberedEntries(start, Math.min(limits.LeafEntries, count - start), empty);
+      const entries = take(start, Math.min(limits.LeafEntries, count - start));
       level.push(page({ schema: "directory-leaf", entries }));
     }
     for (let height = 1; level.length > 1; height++) {

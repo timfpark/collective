@@ -240,7 +240,7 @@ class FilesystemInput extends Input {
 }
 
 export class FilesystemReader {
-  constructor(objects, table) {
+  constructor(objects, table, { testInlineV2 = false } = {}) {
     assert.deepEqual(table, {
       table_version: 1, status: "test-only", object_bindings: "../public-object-v1/bindings.json",
       symbols: { FS_NS: namespace },
@@ -248,12 +248,15 @@ export class FilesystemReader {
     });
     this.objects = objects;
     this.namespace = namespace;
+    this.testInlineV2 = testInlineV2;
   }
 
   decode(envelope, { keyed, output_limit, role, claims } = {}) {
     const { raw, cid, links, envelopeLength } = envelope;
     const { schema, fields } = this.objects.entity(envelope, { keyed, output_limit });
-    if (schema.namespace_uuid !== namespace || schema.version !== "1" || !types.includes(schema.type)) {
+    const inlineV2 = this.testInlineV2 && schema.type === "inline-file" && schema.version === "2";
+    if (schema.namespace_uuid !== namespace || !types.includes(schema.type) ||
+        (schema.version !== "1" && !inlineV2)) {
       throw new VerificationError(6, "UnsupportedSchema", { cid, ...schema });
     }
     if (schema.type === "file-index") {
@@ -261,6 +264,7 @@ export class FilesystemReader {
       bound("IndexEntityBytes", raw.length - envelopeLength - 4);
     }
     const input = new FilesystemInput(fields, 6, this.objects.ids);
+    if (inlineV2) requireValid(input.byte() === 0);
     const value = input.fields(schema.type);
     input.end();
     checkLinks(links, [...input.claims.keys()].sort());
